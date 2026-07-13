@@ -1,0 +1,73 @@
+import AppKit
+import SwiftUI
+
+@main
+struct GargantuaApplication: App {
+    @NSApplicationDelegateAdaptor(GargantuaApplicationDelegate.self) private var appDelegate
+    @StateObject private var model = BrowserAppModel()
+
+    var body: some Scene {
+        WindowGroup("Gargantua") {
+            BrowserShellView()
+                .environmentObject(model)
+                .frame(minWidth: 920, minHeight: 620)
+                .task {
+                    appDelegate.model = model
+                    await model.bootstrap()
+                }
+                .onOpenURL { url in Task { await model.handleExternalInput(url) } }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("新しいタブ") { Task { await model.newTab() } }
+                    .keyboardShortcut("t", modifiers: .command)
+                Button("アドレスを開く") {
+                    NotificationCenter.default.post(name: .focusGargantuaAddress, object: nil)
+                }
+                .keyboardShortcut("l", modifiers: .command)
+            }
+            CommandMenu("開発") {
+                Button("開発者ツール") {
+                    Task {
+                        guard let tabID = model.selectedTabID else { return }
+                        do {
+                            try await model.openDeveloperTools(tabID: tabID)
+                        } catch {
+                            model.alertMessage = error.localizedDescription
+                        }
+                    }
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(model.selectedTabID == nil)
+            }
+        }
+
+        Settings {
+            GargantuaSettingsView()
+                .environmentObject(model)
+                .frame(minWidth: 780, minHeight: 620)
+        }
+    }
+}
+
+@MainActor
+final class GargantuaApplicationDelegate: NSObject, NSApplicationDelegate {
+    weak var model: BrowserAppModel?
+    private var terminationInProgress = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model else { return .terminateNow }
+        guard !terminationInProgress else { return .terminateLater }
+        terminationInProgress = true
+        Task {
+            await model.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+
+extension Notification.Name {
+    static let focusGargantuaAddress = Notification.Name("org.gargantua.focus-address")
+}

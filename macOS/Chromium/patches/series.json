@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "patches": [
+    {
+      "id": "cef-profile-unpacked-extension-loader",
+      "target": "cef",
+      "file": "0001-cef-profile-unpacked-extension-loader.patch",
+      "sha256": "089f50dc93a4df50e5f10487052c1146dc777c895bd3386630ea17fc139825d5"
+    }
+  ]
+}

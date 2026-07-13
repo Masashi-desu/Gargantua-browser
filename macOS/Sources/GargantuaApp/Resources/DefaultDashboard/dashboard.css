@@ -1,0 +1,16 @@
+:root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif; background: #0b0d10; color: #f5f2ea; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 70% 10%, #26342f 0, transparent 36%), linear-gradient(140deg, #10151a, #08090b 58%); }
+main { width: min(880px, calc(100% - 64px)); margin: 0 auto; padding: 10vh 0 64px; }
+.mark { width: 54px; height: 54px; display: grid; place-items: center; border: 1px solid #9be6b7; border-radius: 16px; color: #9be6b7; font: 600 27px/1 Georgia, serif; box-shadow: 0 0 40px #76d99c22; }
+.eyebrow { margin: 34px 0 8px; color: #8d9c96; font-size: 11px; letter-spacing: .22em; }
+h1 { margin: 0; font: 500 clamp(48px, 8vw, 86px)/.95 Georgia, serif; letter-spacing: -.05em; }
+.lead { max-width: 560px; margin: 26px 0 42px; color: #aeb8b4; font-size: 17px; line-height: 1.7; }
+.grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+button { appearance: none; display: grid; grid-template-columns: 32px 1fr; gap: 2px 12px; text-align: left; padding: 20px; color: inherit; background: #ffffff08; border: 1px solid #ffffff12; border-radius: 14px; cursor: pointer; transition: .18s ease; }
+button:hover { background: #9be6b710; border-color: #9be6b74a; transform: translateY(-1px); }
+button span { grid-row: 1 / 3; color: #9be6b7; font-size: 20px; }
+button strong { font-weight: 550; }
+button small { color: #7f8c87; }
+#result { min-height: 30px; margin-top: 18px; color: #9be6b7; white-space: pre-wrap; }
+@media (max-width: 620px) { .grid { grid-template-columns: 1fr; } main { width: min(100% - 32px, 880px); } }

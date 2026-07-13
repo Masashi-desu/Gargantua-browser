@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "product": "Gargantua custom CEF",
+  "cef": {
+    "repository": "https://github.com/chromiumembedded/cef.git",
+    "branch": "7871",
+    "commit": "b88780525f76c1c1d67d30b87e3b16bb37955175",
+    "version": "150.0.11+gb887805+chromium-150.0.7871.115"
+  },
+  "chromium": {
+    "checkout": "refs/tags/150.0.7871.115",
+    "commit": "25f5b661e5b08141ec24b17d1ce96c5ceb5828da",
+    "version": "150.0.7871.115"
+  },
+  "automation": {
+    "url": "https://raw.githubusercontent.com/chromiumembedded/cef/b88780525f76c1c1d67d30b87e3b16bb37955175/tools/automate/automate-git.py",
+    "sha256": "fe0c880fd2a91ac3ab4c82301f596295cecc1901e503507e36300a5b58578dcd"
+  },
+  "patchSeries": "Chromium/patches/series.json"
+}

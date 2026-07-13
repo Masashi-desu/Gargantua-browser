@@ -1,0 +1,116 @@
+name: Gargantua
+
+options:
+  minimumXcodeGenVersion: 2.45.4
+  xcodeVersion: "16.0"
+  projectFormat: xcode16_0
+  deploymentTarget:
+    macOS: "14.0"
+  developmentLanguage: ja
+  createIntermediateGroups: true
+  groupSortPosition: top
+  localPackagesGroup: Packages
+
+configs:
+  Debug: debug
+  Release: release
+
+packages:
+  GargantuaPackage:
+    path: .
+    group: Packages
+
+fileGroups:
+  - Package.swift
+  - README.md
+  - Makefile
+  - Packaging
+  - Documentation
+  - scripts
+  - CEFBridge
+  - project.yml
+  - .xcodegen-version
+  - .xcodegen-sha256
+
+targets:
+  Gargantua:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Sources/GargantuaApp
+        excludes:
+          - Resources
+      - path: Sources/GargantuaApp/Resources/DefaultDashboard
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: GargantuaPackage
+        product: GargantuaCore
+      - package: GargantuaPackage
+        product: GargantuaData
+      - package: GargantuaPackage
+        product: GargantuaEngine
+      - package: GargantuaPackage
+        product: GargantuaRuntime
+      - package: GargantuaPackage
+        product: GargantuaNetworkService
+      - package: GargantuaPackage
+        product: GargantuaAutomation
+      - package: GargantuaPackage
+        product: GargantuaDashboard
+      - package: GargantuaPackage
+        product: GargantuaExtensions
+      - package: GargantuaPackage
+        product: GargantuaWorkspace
+    settings:
+      base:
+        PRODUCT_NAME: Gargantua
+        PRODUCT_BUNDLE_IDENTIFIER: org.gargantua.browser
+        INFOPLIST_FILE: Packaging/Gargantua-Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: Packaging/Gargantua.preview.entitlements
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: YES
+        OTHER_CODE_SIGN_FLAGS: "--options=runtime"
+        # A split debug dylib cannot satisfy same-Team library validation when both sides are
+        # intentionally ad-hoc signed. Keep Cmd+R portable without weakening Hardened Runtime.
+        ENABLE_DEBUG_DYLIB: NO
+        ENABLE_APP_SANDBOX: NO
+        # The post-build step reads the verified CEF cache and writes nested signed code into the
+        # app bundle. Xcode's user-script sandbox cannot express that dynamic framework layout.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+        GCC_TREAT_WARNINGS_AS_ERRORS: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+    postBuildScripts:
+      - name: Embed pinned CEF runtime
+        basedOnDependencyAnalysis: false
+        script: |
+          CODE_SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}" \
+            "${SRCROOT}/scripts/embed-cef.sh" \
+            "${TARGET_BUILD_DIR}/${WRAPPER_NAME}" \
+            "${NATIVE_ARCH_ACTUAL}" \
+            Release
+
+schemes:
+  Gargantua:
+    build:
+      targets:
+        Gargantua: all
+    run:
+      config: Debug
+      executable: Gargantua
+    profile:
+      config: Release
+      executable: Gargantua
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+    management:
+      shared: true
+      orderHint: 0

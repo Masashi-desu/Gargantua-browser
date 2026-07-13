@@ -1,0 +1,128 @@
+// swift-tools-version: 6.0
+
+import PackageDescription
+
+let package = Package(
+    name: "Gargantua",
+    defaultLocalization: "ja",
+    platforms: [.macOS(.v14)],
+    products: [
+        // Product names must not differ only by case on the default macOS filesystem; the CLI
+        // intentionally owns `gargantua`, while packaging renames this binary to `Gargantua`.
+        .executable(name: "GargantuaBrowser", targets: ["GargantuaApp"]),
+        .executable(name: "gargantua-agent-server", targets: ["GargantuaAgentServer"]),
+        .executable(name: "gargantua", targets: ["GargantuaCLI"]),
+        .executable(name: "gargantua-mcp", targets: ["GargantuaMCP"]),
+        .library(name: "GargantuaCore", targets: ["GargantuaCore"]),
+        .library(name: "GargantuaData", targets: ["GargantuaData"]),
+        .library(name: "GargantuaEngine", targets: ["GargantuaEngine"]),
+        .library(name: "GargantuaNetworkService", targets: ["GargantuaNetworkService"]),
+        .library(name: "GargantuaAutomation", targets: ["GargantuaAutomation"]),
+        .library(name: "GargantuaDashboard", targets: ["GargantuaDashboard"]),
+        .library(name: "GargantuaExtensions", targets: ["GargantuaExtensions"]),
+        .library(name: "GargantuaWorkspace", targets: ["GargantuaWorkspace"]),
+        .library(name: "GargantuaRuntime", targets: ["GargantuaRuntime"]),
+    ],
+    targets: [
+        // macOS ships and services libsqlite3. Avoid Homebrew pkg-config here: a dylib built for a
+        // newer OS would silently raise Gargantua's deployment target.
+        .systemLibrary(name: "CSQLite"),
+        .target(name: "GargantuaCore"),
+        .target(
+            name: "GargantuaData",
+            dependencies: ["GargantuaCore", "CSQLite"]
+        ),
+        .target(
+            name: "GargantuaEngine",
+            dependencies: ["GargantuaCore"]
+        ),
+        .target(
+            name: "GargantuaNetworkService",
+            dependencies: ["GargantuaCore", "GargantuaData"]
+        ),
+        .target(
+            name: "GargantuaExtensions",
+            dependencies: ["GargantuaCore", "GargantuaData"]
+        ),
+        .target(
+            name: "GargantuaWorkspace",
+            dependencies: ["GargantuaCore"]
+        ),
+        .target(name: "GargantuaAutomation"),
+        .target(
+            name: "GargantuaDashboard",
+            dependencies: ["GargantuaCore", "GargantuaAutomation"]
+        ),
+        .target(
+            name: "GargantuaRuntime",
+            dependencies: [
+                "GargantuaCore", "GargantuaData", "GargantuaEngine",
+                "GargantuaNetworkService", "GargantuaAutomation",
+                "GargantuaExtensions", "GargantuaWorkspace",
+            ]
+        ),
+        .executableTarget(
+            name: "GargantuaApp",
+            dependencies: [
+                "GargantuaCore", "GargantuaData", "GargantuaEngine", "GargantuaRuntime",
+                "GargantuaNetworkService", "GargantuaAutomation",
+                "GargantuaDashboard", "GargantuaExtensions", "GargantuaWorkspace",
+            ],
+            resources: [.process("Resources")]
+        ),
+        .executableTarget(
+            name: "GargantuaAgentServer",
+            dependencies: [
+                "GargantuaCore", "GargantuaData", "GargantuaAutomation", "GargantuaRuntime",
+                "GargantuaNetworkService", "GargantuaWorkspace",
+            ]
+        ),
+        .executableTarget(
+            name: "GargantuaCLI",
+            dependencies: ["GargantuaAutomation"]
+        ),
+        .executableTarget(
+            name: "GargantuaMCP",
+            dependencies: ["GargantuaAutomation"]
+        ),
+        .testTarget(
+            name: "GargantuaCoreTests",
+            dependencies: ["GargantuaCore"]
+        ),
+        .testTarget(
+            name: "GargantuaDataTests",
+            dependencies: ["GargantuaData", "GargantuaCore"]
+        ),
+        .testTarget(
+            name: "GargantuaEngineTests",
+            dependencies: ["GargantuaEngine", "GargantuaCore", "GargantuaDashboard"]
+        ),
+        .testTarget(
+            name: "GargantuaNetworkServiceTests",
+            dependencies: ["GargantuaNetworkService"]
+        ),
+        .testTarget(
+            name: "GargantuaAutomationTests",
+            dependencies: ["GargantuaAutomation"]
+        ),
+        .testTarget(
+            name: "GargantuaDashboardTests",
+            dependencies: ["GargantuaDashboard", "GargantuaCore"]
+        ),
+        .testTarget(
+            name: "GargantuaExtensionsTests",
+            dependencies: ["GargantuaExtensions", "GargantuaCore", "GargantuaData"]
+        ),
+        .testTarget(
+            name: "GargantuaWorkspaceTests",
+            dependencies: ["GargantuaWorkspace", "GargantuaCore"]
+        ),
+        .testTarget(
+            name: "GargantuaRuntimeTests",
+            dependencies: [
+                "GargantuaRuntime", "GargantuaCore", "GargantuaData",
+                "GargantuaAutomation", "GargantuaEngine", "GargantuaExtensions", "GargantuaWorkspace",
+            ]
+        ),
+    ]
+)

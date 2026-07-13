@@ -1,0 +1,82 @@
+.PHONY: build test app cef cef-fetch cef-manifest-verify cef-source-verify cef-custom cef-custom-conformance cef-custom-release cef-custom-promote xcodegen xcodegen-check xcode-generate xcode-check xcode-build xcode-open quality clean
+
+build: xcode-check
+	swift build
+
+test: xcode-check
+	swift test
+
+app: xcode-check
+	./scripts/build-app.sh
+
+cef-fetch:
+	./scripts/fetch-cef.sh
+
+cef-manifest-verify:
+	./scripts/verify-cef-artifact-manifest.py
+
+cef:
+	./scripts/build-cef-bridge.sh
+
+cef-source-verify:
+	./scripts/verify-custom-cef-source.py
+
+cef-custom: cef-source-verify
+	./scripts/build-custom-cef.sh
+
+cef-custom-conformance: cef-source-verify
+	@test -n "$(GARGANTUA_CUSTOM_CEF_DISTRIBUTION_ROOT)" || \
+	  (echo "set GARGANTUA_CUSTOM_CEF_DISTRIBUTION_ROOT" >&2; exit 64)
+	@test -n "$(GARGANTUA_CUSTOM_CEF_CONFORMANCE_RECEIPT)" || \
+	  (echo "set GARGANTUA_CUSTOM_CEF_CONFORMANCE_RECEIPT" >&2; exit 64)
+	./scripts/run-custom-cef-conformance.py \
+	  "$(GARGANTUA_CUSTOM_CEF_DISTRIBUTION_ROOT)" \
+	  --architecture "$(or $(ARCH),$(shell uname -m))" \
+	  --receipt "$(GARGANTUA_CUSTOM_CEF_CONFORMANCE_RECEIPT)"
+
+cef-custom-release: cef-source-verify
+	@test -n "$(GARGANTUA_CUSTOM_CEF_WORK_ROOT)" || \
+	  (echo "set GARGANTUA_CUSTOM_CEF_WORK_ROOT" >&2; exit 64)
+	@test -n "$(GARGANTUA_CUSTOM_CEF_RELEASE_ROOT)" || \
+	  (echo "set GARGANTUA_CUSTOM_CEF_RELEASE_ROOT" >&2; exit 64)
+	@test -n "$(GARGANTUA_CUSTOM_CEF_ARTIFACT_BASE_URL)" || \
+	  (echo "set GARGANTUA_CUSTOM_CEF_ARTIFACT_BASE_URL" >&2; exit 64)
+	./scripts/prepare-custom-cef-release.py \
+	  --work-root "$(GARGANTUA_CUSTOM_CEF_WORK_ROOT)" \
+	  --output "$(GARGANTUA_CUSTOM_CEF_RELEASE_ROOT)" \
+	  --base-url "$(GARGANTUA_CUSTOM_CEF_ARTIFACT_BASE_URL)"
+
+cef-custom-promote: cef-source-verify
+	@test -n "$(GARGANTUA_CUSTOM_CEF_CANDIDATE_MANIFEST)" || \
+	  (echo "set GARGANTUA_CUSTOM_CEF_CANDIDATE_MANIFEST" >&2; exit 64)
+	./scripts/promote-custom-cef-manifest.py \
+	  "$(GARGANTUA_CUSTOM_CEF_CANDIDATE_MANIFEST)"
+
+xcode-generate:
+	./scripts/generate-xcode-project.sh
+
+xcode-check:
+	./scripts/check-xcode-project.sh
+
+xcodegen: xcode-generate
+
+xcodegen-check: xcode-check
+
+xcode-build: xcode-check
+	xcodebuild -project Gargantua.xcodeproj -scheme Gargantua -destination 'platform=macOS' -derivedDataPath DerivedData build
+
+xcode-open: xcode-check
+	open Gargantua.xcodeproj
+
+quality: xcode-check
+	./scripts/verify-custom-cef-source.py
+	./scripts/verify-cef-artifact-manifest.py
+	./scripts/test-custom-cef-tooling.py
+	swift build -Xswiftc -warnings-as-errors
+	swift test -Xswiftc -warnings-as-errors
+	xcodebuild -project Gargantua.xcodeproj -scheme Gargantua -destination 'platform=macOS' -derivedDataPath DerivedData build
+	./scripts/verify-xcode-app.sh DerivedData/Build/Products/Debug/Gargantua.app
+
+clean:
+	swift package clean
+	rm -rf DerivedData

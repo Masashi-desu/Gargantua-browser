@@ -1,0 +1,2820 @@
+import AppKit
+import Combine
+import CryptoKit
+import Foundation
+import GargantuaAutomation
+import GargantuaCore
+import GargantuaDashboard
+import GargantuaEngine
+import GargantuaExtensions
+import GargantuaNetworkService
+import GargantuaRuntime
+import GargantuaWorkspace
+import WebKit
+
+@MainActor
+final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePageAutomation,
+    RuntimeProfileLifecycle, EnginePermissionHandling, EngineDownloadHandling {
+    struct PendingExternalOpen: Identifiable {
+        let id: UUID
+        let request: ExternalOpenRequest
+        let suggestedEngine: RenderingEngineID?
+        let allowedProfileIDs: Set<ProfileID>
+        let expiresAt: Date
+    }
+
+    struct WorkspaceEditorPresentation: Identifiable, Equatable {
+        let id: UUID
+        let workspaceID: WorkspaceID
+        let profileID: ProfileID
+        let displayName: String
+        let endpoint: URL
+    }
+
+    enum MediaPermissionPromptChoice {
+        case allowOnce
+        case alwaysAllow
+        case alwaysDeny
+    }
+
+    enum ProfileBrowserSetting {
+        case webKitJavaScript
+        case webKitLinkPreviews
+        case webKitMediaAutoplay
+        case webKitDeveloperTools
+        case webKitExtensions
+        case chromeJavaScript
+        case chromeImages
+        case chromeLocalStorage
+        case chromeDeveloperTools
+        case chromeExtensions
+
+        var engineID: RenderingEngineID {
+            switch self {
+            case .webKitJavaScript, .webKitLinkPreviews, .webKitMediaAutoplay,
+                 .webKitDeveloperTools, .webKitExtensions:
+                .webkit
+            case .chromeJavaScript, .chromeImages, .chromeLocalStorage,
+                 .chromeDeveloperTools, .chromeExtensions:
+                .chromium
+            }
+        }
+    }
+
+    private struct MediaPermissionWaiter {
+        let request: EngineMediaPermissionRequest
+        let continuation: CheckedContinuation<EnginePermissionDecision, Never>
+        let timeoutTask: Task<Void, Never>
+    }
+
+    private struct ProxyCreation {
+        let id: UUID
+        let task: Task<(LoopbackHTTPProxy, LoopbackHTTPProxy.Endpoint), Error>
+    }
+
+    private struct DashboardBrokerLease {
+        let dashboardID: DashboardID
+        let assetRevision: String
+        let root: URL
+        let broker: DashboardAssetBroker
+        let transport: DashboardTransport
+    }
+
+    private struct DashboardBrokerCreation {
+        let id: UUID
+        let dashboardID: DashboardID
+        let assetRevision: String
+        let root: URL
+        let task: Task<(DashboardAssetBroker, DashboardTransport), Error>
+    }
+
+    private enum EngineSwitchPhase {
+        case loading
+        case committing
+    }
+
+    private struct PendingEngineSwitch {
+        let plan: EngineSwitchPlan
+        let replacement: any RenderingEngineSession
+        var phase: EngineSwitchPhase
+    }
+
+    private struct ChromiumExtensionSynchronization {
+        let revision: String
+        let task: Task<Void, any Error>
+    }
+
+    @Published private(set) var snapshot = BrowserStateSnapshot()
+    @Published var activeProfileID: ProfileID?
+    @Published var selectedTabID: TabID?
+    @Published var addressText = ""
+    @Published var showProfileChooser = false
+    @Published var showCreateProfile = false
+    @Published var pendingExternalOpen: PendingExternalOpen?
+    @Published var pendingMediaPermission: EngineMediaPermissionRequest?
+    @Published var activeWorkspaceEditor: WorkspaceEditorPresentation?
+    @Published var alertMessage: String?
+    @Published private(set) var automationEndpoint: String?
+    @Published private(set) var automationTokenFile: String?
+    @Published private(set) var mcpTokenFile: String?
+    @Published private(set) var workspaceGrants: [WorkspaceGrant] = []
+    @Published private(set) var workspaceAvailability: [WorkspaceID: Bool] = [:]
+    @Published private(set) var workspaceEditorStatuses: [OpenVSCodeServerStatus] = []
+    @Published private(set) var managedExtensions: [ManagedExtension] = []
+    @Published private(set) var isBootstrapping = true
+
+    let engineRegistry = EngineRegistry()
+    private(set) var runtime: GargantuaRuntime?
+    /// Session replacement is UI state: Core may publish the committed engine before this
+    /// dictionary is swapped, so the surface itself must emit a second observation.
+    @Published private var sessions: [TabID: any RenderingEngineSession] = [:]
+    private var loadedURLs: [TabID: URL] = [:]
+    private var initialNavigationRequests: [TabID: EngineNavigationRequest] = [:]
+    private var activeNavigationIDs: [TabID: UUID] = [:]
+    private var lastFinishedNavigations: [TabID: EngineNavigation] = [:]
+    private var engineEventTasks: [TabID: Task<Void, Never>] = [:]
+    private var pendingSwitches: [TabID: PendingEngineSwitch] = [:]
+    private var engineSwitchOperationTabIDs: Set<TabID> = []
+    private var runtimeEventsTask: Task<Void, Never>?
+    private var isShuttingDown = false
+    private var activeEngineSwitchCount = 0
+    private var engineSwitchDrainWaiters: [CheckedContinuation<Void, Never>] = []
+    private var automationServer: LocalAutomationServer?
+    private var automationInstanceID: UUID?
+    private var automationDiscoveryURL: URL?
+    private var networkService: NetworkService?
+    private var sharedNetworkCache: SharedHTTPCache?
+    private var profileProxies: [ProfileID: LoopbackHTTPProxy] = [:]
+    private var proxyEndpoints: [ProfileID: LoopbackHTTPProxy.Endpoint] = [:]
+    private var proxyCreationTasks: [ProfileID: ProxyCreation] = [:]
+    private var dashboardBrokers: [ProfileID: DashboardBrokerLease] = [:]
+    private var dashboardBrokerCreationTasks: [ProfileID: DashboardBrokerCreation] = [:]
+    private var deletingProfileIDs: Set<ProfileID> = []
+    private var deferredExternalOpenRequests: [(URL, ExternalOpenSource)] = []
+    private var externalSelectionQueue: [PendingExternalOpen] = []
+    private var externalRequestAwaitingProfileCreation: ExternalOpenRequest?
+    private static let maximumDeferredExternalOpens = 32
+    private static let maximumPendingExternalSelections = 32
+    private static let externalSelectionLifetime: TimeInterval = 2 * 60
+    private var activeMediaPermissionWaiter: MediaPermissionWaiter?
+    private var mediaPermissionQueue: [MediaPermissionWaiter] = []
+    private static let maximumPendingMediaPermissions = 8
+    private static let mediaPermissionPromptTimeout: Duration = .seconds(30)
+    private var sessionCreationTasks: [TabID: (UUID, Task<Void, Error>)] = [:]
+    private var chromiumExtensionSynchronizationTasks: [ProfileID: ChromiumExtensionSynchronization] = [:]
+    private var chromiumExtensionSynchronizationRevisions: [ProfileID: String] = [:]
+
+    var profiles: [BrowserProfile] { snapshot.profiles }
+    var activeProfile: BrowserProfile? { profiles.first { $0.id == activeProfileID } }
+    var activeTabs: [BrowserTab] {
+        snapshot.tabs.filter { $0.profileID == activeProfileID }.sorted { $0.createdAt < $1.createdAt }
+    }
+    var selectedTab: BrowserTab? { snapshot.tabs.first { $0.id == selectedTabID } }
+    var selectedSession: (any RenderingEngineSession)? { selectedTabID.flatMap { sessions[$0] } }
+    var availableEngines: [EngineDescriptor] { engineRegistry.availableDescriptors }
+    var selectedBookmark: Bookmark? {
+        guard let tab = selectedTab, let url = tab.url else { return nil }
+        return snapshot.bookmarks.first { $0.profileID == tab.profileID && $0.url == url }
+    }
+
+    init() {
+        engineRegistry.register(WebKitEngineAdapter())
+        engineRegistry.register(ChromiumEngineAdapter())
+    }
+
+    deinit {
+        runtimeEventsTask?.cancel()
+    }
+
+    func bootstrap() async {
+        guard runtime == nil else { return }
+        do {
+            let root = try Self.applicationSupportRoot()
+            let runtime = try await GargantuaRuntime.open(at: root)
+            let cache = try SharedHTTPCache(
+                root: root.appendingPathComponent("Network/HTTP", isDirectory: true)
+            )
+            sharedNetworkCache = cache
+            networkService = NetworkService(cache: cache)
+            try await runtime.ensureLocalOwnerAutomationGrant()
+            self.runtime = runtime
+            await runtime.setPageAutomation(self)
+            await runtime.setProfileLifecycle(self)
+            await runtime.registerEngines(engineRegistry.descriptors)
+            snapshot = await runtime.snapshot()
+            for profile in snapshot.profiles { try await ensureDashboard(for: profile) }
+            snapshot = await runtime.snapshot()
+            observeRuntime(runtime)
+            try await startAutomationServer(runtime: runtime, root: root)
+            showProfileChooser = true
+            let deferred = deferredExternalOpenRequests
+            deferredExternalOpenRequests.removeAll()
+            for (url, source) in deferred { await handleExternalURL(url, source: source) }
+        } catch {
+            runtimeEventsTask?.cancel()
+            runtimeEventsTask = nil
+            await automationServer?.stop()
+            automationServer = nil
+            await stopAllDashboardBrokers()
+            if let automationInstanceID {
+                LocalAutomationDiscovery.remove(ifOwnedBy: automationInstanceID, from: automationDiscoveryURL)
+                self.automationInstanceID = nil
+                automationDiscoveryURL = nil
+            }
+            if let runtime {
+                await runtime.setPageAutomation(nil)
+                await runtime.setProfileLifecycle(nil)
+                await runtime.shutdownWorkspaceServices()
+            }
+            runtime = nil
+            sharedNetworkCache = nil
+            networkService = nil
+            alertMessage = "起動に失敗しました: \(error.localizedDescription)"
+        }
+        isBootstrapping = false
+    }
+
+    func shutdown() async {
+        guard !isShuttingDown else { return }
+        isShuttingDown = true
+        runtimeEventsTask?.cancel()
+        runtimeEventsTask = nil
+        for task in engineEventTasks.values { task.cancel() }
+        engineEventTasks.removeAll()
+        let creations = Array(sessionCreationTasks.values.map(\.1))
+        sessionCreationTasks.removeAll()
+        for task in creations { task.cancel() }
+        let proxyCreations = Array(proxyCreationTasks.values)
+        proxyCreationTasks.removeAll()
+        for creation in proxyCreations { creation.task.cancel() }
+        let activeSessions = Array(sessions.values) + pendingSwitches.values.map(\.replacement)
+        sessions.removeAll()
+        pendingSwitches.removeAll()
+        engineSwitchOperationTabIDs.removeAll()
+        for session in activeSessions { await session.close() }
+        await stopAllDashboardBrokers()
+        await engineRegistry.shutdownAll()
+        for creation in proxyCreations {
+            if let (proxy, _) = try? await creation.task.value { await proxy.stop() }
+        }
+        for task in creations { _ = try? await task.value }
+        await waitForEngineSwitchDrain()
+        let proxies = Array(profileProxies.values)
+        profileProxies.removeAll()
+        proxyEndpoints.removeAll()
+        for proxy in proxies { await proxy.stop() }
+        cancelMediaPermissionRequests { _ in true }
+        activeWorkspaceEditor = nil
+        await runtime?.shutdownWorkspaceServices()
+        await automationServer?.stop()
+        automationServer = nil
+        if let automationInstanceID {
+            LocalAutomationDiscovery.remove(ifOwnedBy: automationInstanceID, from: automationDiscoveryURL)
+            self.automationInstanceID = nil
+            automationDiscoveryURL = nil
+        }
+    }
+
+    func createProfile(name: String, engineID: RenderingEngineID) async {
+        guard let runtime else { return }
+        do {
+            try requireDashboardEngine(engineID)
+            let profile = try await runtime.createProfile(name: name, preferredEngine: engineID)
+            try await ensureDashboard(for: profile)
+            showCreateProfile = false
+            try await activateProfile(profile.id)
+            if let request = externalRequestAwaitingProfileCreation {
+                externalRequestAwaitingProfileCreation = nil
+                let tab = try await runtime.completeExternalOpen(
+                    request: request,
+                    profileID: profile.id,
+                    engineID: engineID
+                )
+                activeProfileID = tab.profileID
+                selectedTabID = tab.id
+                initialNavigationRequests[tab.id] = .init(
+                    url: request.url,
+                    transition: .external,
+                    historyPolicy: .record
+                )
+                try await ensureSession(for: tab.id)
+            }
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func activateProfile(_ profileID: ProfileID) async throws {
+        guard let runtime else { return }
+        let liveSnapshot = await runtime.snapshot()
+        guard let profile = liveSnapshot.profiles.first(where: { $0.id == profileID }) else {
+            throw BrowserCoreError.missingProfile(profileID)
+        }
+        let existingSelected = liveSnapshot.windows
+            .filter({ $0.profileID == profileID })
+            .sorted(by: { $0.updatedAt < $1.updatedAt })
+            .last?.selectedTabID
+        let fallbackTabID = liveSnapshot.tabs
+            .filter({ $0.profileID == profileID })
+            .sorted(by: { $0.createdAt < $1.createdAt })
+            .last?.id
+        let targetTabID: TabID
+        var createdTabID: TabID?
+        if let existingSelected,
+           liveSnapshot.tabs.contains(where: { $0.id == existingSelected }) {
+            targetTabID = existingSelected
+        } else if let fallbackTabID {
+            targetTabID = fallbackTabID
+        } else {
+            try requireDashboardEngine(profile.preferredEngine)
+            let tab = try await runtime.openTab(
+                profileID: profileID,
+                url: dashboardURL(profileID),
+                engineID: profile.preferredEngine
+            )
+            targetTabID = tab.id
+            createdTabID = tab.id
+        }
+        do {
+            try await ensureSession(for: targetTabID)
+            try await runtime.selectTab(targetTabID)
+        } catch {
+            if let createdTabID {
+                if let session = sessions.removeValue(forKey: createdTabID) { await session.close() }
+                try? await runtime.closeTab(createdTabID)
+                snapshot = await runtime.snapshot()
+            }
+            throw error
+        }
+        activeProfileID = profileID
+        selectedTabID = targetTabID
+        showProfileChooser = false
+        syncAddress()
+        await refreshProfileIntegrations()
+    }
+
+    func selectTab(_ tabID: TabID) async {
+        guard let runtime else { return }
+        do {
+            try await ensureSession(for: tabID)
+            try await runtime.selectTab(tabID)
+            selectedTabID = tabID
+            syncAddress()
+        } catch { alertMessage = error.localizedDescription }
+    }
+
+    func newTab() async {
+        guard let runtime, let profileID = activeProfileID else {
+            showProfileChooser = true
+            return
+        }
+        do {
+            let previousSelectedTabID = selectedTabID
+            guard let profile = (await runtime.snapshot()).profiles.first(where: { $0.id == profileID }) else {
+                throw BrowserCoreError.missingProfile(profileID)
+            }
+            try requireDashboardEngine(profile.preferredEngine)
+            let tab = try await runtime.openTab(
+                profileID: profileID,
+                url: dashboardURL(profileID),
+                engineID: profile.preferredEngine
+            )
+            selectedTabID = tab.id
+            do {
+                try await ensureSession(for: tab.id)
+            } catch {
+                selectedTabID = previousSelectedTabID
+                try? await runtime.closeTab(tab.id)
+                snapshot = await runtime.snapshot()
+                throw error
+            }
+            syncAddress()
+        } catch { alertMessage = error.localizedDescription }
+    }
+
+    func closeTab(_ tabID: TabID) async {
+        guard let runtime else { return }
+        guard pendingSwitches[tabID]?.phase != .committing,
+              !engineSwitchOperationTabIDs.contains(tabID) else {
+            alertMessage = "ブラウザ切替の確定中です。完了後にタブを閉じてください。"
+            return
+        }
+        do {
+            var releasedDashboardProfileID: ProfileID?
+            cancelMediaPermissionRequests { $0.tabID == tabID }
+            if let pending = pendingSwitches.removeValue(forKey: tabID) {
+                (pending.replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
+                await pending.replacement.close()
+                await runtime.cancelEngineSwitch(pending.plan)
+            }
+            if let session = sessions.removeValue(forKey: tabID) {
+                if session.configuration.dashboard != nil {
+                    releasedDashboardProfileID = session.configuration.profileID
+                }
+                await session.close()
+            }
+            loadedURLs.removeValue(forKey: tabID)
+            initialNavigationRequests.removeValue(forKey: tabID)
+            activeNavigationIDs.removeValue(forKey: tabID)
+            lastFinishedNavigations.removeValue(forKey: tabID)
+            engineEventTasks.removeValue(forKey: tabID)?.cancel()
+            try await runtime.closeTab(tabID)
+            if let releasedDashboardProfileID {
+                await stopDashboardBrokerIfUnused(for: releasedDashboardProfileID)
+            }
+            let remaining = activeTabs.filter { $0.id != tabID }
+            if selectedTabID == tabID {
+                selectedTabID = remaining.last?.id
+                if let selectedTabID { try await ensureSession(for: selectedTabID) }
+            }
+            if remaining.isEmpty { await newTab() }
+        } catch { alertMessage = error.localizedDescription }
+    }
+
+    func navigateAddress() async {
+        guard let tab = selectedTab, let runtime else { return }
+        guard let url = Self.url(from: addressText) else {
+            alertMessage = "URLまたは検索語を入力してください。"
+            return
+        }
+        guard pendingSwitches[tab.id] == nil,
+              !engineSwitchOperationTabIDs.contains(tab.id) else {
+            alertMessage = "ブラウザ切替の完了後に移動してください。"
+            return
+        }
+        do {
+            let decision = await runtime.resolveAddressNavigation(url: url, currentProfileID: tab.profileID)
+            let targetProfileID: ProfileID
+            let ruledEngineID: RenderingEngineID?
+            switch decision {
+            case let .resolved(profileID, engineID, _):
+                targetProfileID = profileID
+                ruledEngineID = engineID
+            case .conflictingRules:
+                alertMessage = "同じ優先度のURLルールが競合しています。設定で使用するプロフィールとブラウザを一意にしてください。"
+                return
+            }
+            guard let targetProfile = (await runtime.snapshot()).profiles.first(where: { $0.id == targetProfileID }) else {
+                throw BrowserCoreError.missingProfile(targetProfileID)
+            }
+            let targetEngineID = AddressNavigationEnginePolicy.resolve(
+                ruledEngineID: ruledEngineID,
+                currentProfileID: tab.profileID,
+                currentEngineID: tab.engineID,
+                targetProfileID: targetProfileID,
+                targetPreferredEngineID: targetProfile.preferredEngine
+            )
+            guard let adapter = engineRegistry.adapter(for: targetEngineID), adapter.isAvailable else {
+                throw RenderingEngineError.unavailable(
+                    engineRegistry.adapter(for: targetEngineID)?.unavailabilityReason ?? "Engine unavailable"
+                )
+            }
+            let request = EngineNavigationRequest(
+                url: url,
+                transition: .typed,
+                historyPolicy: .record,
+                replaySafety: .safeGET
+            )
+            if targetProfileID == tab.profileID, targetEngineID == tab.engineID,
+               let session = sessions[tab.id],
+               session.configuration.dashboard == nil {
+                try await session.navigate(request)
+                return
+            }
+            guard !(await runtime.hasActiveDownload(tabID: tab.id)) else {
+                throw GargantuaRuntimeError.unavailable(
+                    "Finish or cancel the active download before routing this tab to another engine"
+                )
+            }
+
+            let previousProfileID = activeProfileID
+            let previousSelectedTabID = selectedTabID
+            let replacement = try await runtime.openTab(
+                profileID: targetProfileID,
+                url: url,
+                engineID: targetEngineID
+            )
+            initialNavigationRequests[replacement.id] = request
+            activeProfileID = targetProfileID
+            selectedTabID = replacement.id
+            do {
+                try await ensureSession(for: replacement.id)
+            } catch {
+                initialNavigationRequests.removeValue(forKey: replacement.id)
+                if let failedSession = sessions.removeValue(forKey: replacement.id) {
+                    await failedSession.close()
+                }
+                try? await runtime.closeTab(replacement.id)
+                activeProfileID = previousProfileID
+                selectedTabID = previousSelectedTabID
+                snapshot = await runtime.snapshot()
+                syncAddress()
+                throw error
+            }
+            if targetProfileID == tab.profileID {
+                try await closeReplacedTab(tab.id)
+            }
+        } catch { alertMessage = error.localizedDescription }
+    }
+
+    /// Closes a source tab after a routed replacement is already live. It deliberately avoids the
+    /// user-close fallback that creates a dashboard based on a possibly stale published snapshot.
+    private func closeReplacedTab(_ tabID: TabID) async throws {
+        guard let runtime else { return }
+        guard pendingSwitches[tabID]?.phase != .committing,
+              !engineSwitchOperationTabIDs.contains(tabID) else {
+            throw GargantuaRuntimeError.unavailable("Engine-switch commit is in progress")
+        }
+        cancelMediaPermissionRequests { $0.tabID == tabID }
+        if let pending = pendingSwitches.removeValue(forKey: tabID) {
+            (pending.replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
+            await pending.replacement.close()
+            await runtime.cancelEngineSwitch(pending.plan)
+        }
+        var releasedDashboardProfileID: ProfileID?
+        if let session = sessions.removeValue(forKey: tabID) {
+            if session.configuration.dashboard != nil {
+                releasedDashboardProfileID = session.configuration.profileID
+            }
+            await session.close()
+        }
+        loadedURLs.removeValue(forKey: tabID)
+        initialNavigationRequests.removeValue(forKey: tabID)
+        activeNavigationIDs.removeValue(forKey: tabID)
+        lastFinishedNavigations.removeValue(forKey: tabID)
+        engineEventTasks.removeValue(forKey: tabID)?.cancel()
+        try await runtime.closeTab(tabID)
+        snapshot = await runtime.snapshot()
+        if let releasedDashboardProfileID {
+            await stopDashboardBrokerIfUnused(for: releasedDashboardProfileID)
+        }
+    }
+
+    func reload() async {
+        do { try await selectedSession?.reload() }
+        catch { alertMessage = error.localizedDescription }
+    }
+
+    func goBack() async {
+        do { try await selectedSession?.goBack() }
+        catch { alertMessage = error.localizedDescription }
+    }
+
+    func goForward() async {
+        do { try await selectedSession?.goForward() }
+        catch { alertMessage = error.localizedDescription }
+    }
+
+    func toggleBookmark() async {
+        guard let runtime, let tab = selectedTab, let url = tab.url,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+        do {
+            if let existing = selectedBookmark {
+                try await runtime.deleteBookmark(existing.id)
+            } else {
+                _ = try await runtime.addBookmark(
+                    profileID: tab.profileID,
+                    url: url,
+                    title: tab.title
+                )
+            }
+        } catch { alertMessage = error.localizedDescription }
+    }
+
+    func deleteBookmark(_ id: BookmarkID) async {
+        do { try await runtime?.deleteBookmark(id) }
+        catch { alertMessage = error.localizedDescription }
+    }
+
+    func clearHistory() async {
+        guard let profileID = activeProfileID else { return }
+        do { try await runtime?.clearHistory(profileID: profileID) }
+        catch { alertMessage = error.localizedDescription }
+    }
+
+    func switchEngine(to target: RenderingEngineID) async {
+        guard !isShuttingDown, let runtime, let tab = selectedTab,
+              !deletingProfileIDs.contains(tab.profileID), target != tab.engineID else { return }
+        guard !(await runtime.hasActiveDownload(tabID: tab.id)) else {
+            alertMessage = "ダウンロード中はブラウザを切り替えられません。完了またはキャンセル後に再試行してください。"
+            return
+        }
+        guard let scheme = tab.url?.scheme?.lowercased(),
+              ["http", "https", "gargantua-dashboard"].contains(scheme) else {
+            alertMessage = "このページではブラウザを切り替えられません。"
+            return
+        }
+        guard pendingSwitches[tab.id] == nil,
+              !engineSwitchOperationTabIDs.contains(tab.id) else {
+            alertMessage = "このタブではブラウザ切替がすでに進行中です。"
+            return
+        }
+        guard let adapter = engineRegistry.adapter(for: target), adapter.isAvailable else {
+            alertMessage = engineRegistry.adapter(for: target)?.unavailabilityReason ?? "Engine unavailable"
+            return
+        }
+        if scheme == "gargantua-dashboard" {
+            let capabilities = adapter.descriptor.capabilities
+            guard capabilities.contains(.dashboardRendering), capabilities.contains(.dashboardAPI) else {
+                alertMessage = "選択したブラウザはダッシュボードまたは権限機能に対応していません。"
+                return
+            }
+        }
+        engineSwitchOperationTabIDs.insert(tab.id)
+        activeEngineSwitchCount += 1
+        defer {
+            engineSwitchOperationTabIDs.remove(tab.id)
+            activeEngineSwitchCount = max(0, activeEngineSwitchCount - 1)
+            if activeEngineSwitchCount == 0 {
+                let waiters = engineSwitchDrainWaiters
+                engineSwitchDrainWaiters.removeAll()
+                for waiter in waiters { waiter.resume() }
+            }
+        }
+        var plan: EngineSwitchPlan?
+        var replacement: (any RenderingEngineSession)?
+        do {
+            let sharedResources = await sharedNetworkCache?.references(
+                partition: tab.profileID.description
+            ) ?? []
+            if !sharedResources.isEmpty, let url = tab.url {
+                try await runtime.updateNavigation(
+                    tabID: tab.id,
+                    url: url,
+                    title: tab.title,
+                    loadingState: tab.loadingState,
+                    sharedResources: sharedResources
+                )
+            }
+            let createdPlan = try await runtime.prepareEngineSwitch(tabID: tab.id, to: target)
+            plan = createdPlan
+            let session = try await makeSession(for: tab, engineID: target)
+            replacement = session
+            guard !isShuttingDown, !deletingProfileIDs.contains(tab.profileID),
+                  !Task.isCancelled else { throw CancellationError() }
+            pendingSwitches[tab.id] = PendingEngineSwitch(
+                plan: createdPlan,
+                replacement: session,
+                phase: .loading
+            )
+            session.eventHandler = eventHandler(
+                tabID: tab.id,
+                sessionID: session.sessionID,
+                pendingPlanID: createdPlan.id
+            )
+            try await session.navigate(.init(
+                url: createdPlan.url,
+                transition: .external,
+                historyPolicy: .suppress
+            ))
+        } catch {
+            if let replacement { await replacement.close() }
+            if let plan {
+                pendingSwitches.removeValue(forKey: tab.id)
+                await runtime.cancelEngineSwitch(plan)
+            }
+            alertMessage = "ブラウザ切替に失敗しました: \(error.localizedDescription)"
+        }
+    }
+
+    func handleExternalURL(_ url: URL, source: ExternalOpenSource = .externalApplication(bundleIdentifier: nil)) async {
+        guard let runtime else {
+            guard deferredExternalOpenRequests.count < Self.maximumDeferredExternalOpens else {
+                alertMessage = "外部URL要求が上限に達したため、新しい要求を拒否しました。"
+                return
+            }
+            deferredExternalOpenRequests.append((url, source))
+            return
+        }
+        do {
+            let result = try await runtime.requestExternalOpen(.init(url: url, source: source))
+            if let tab = result.0 {
+                activeProfileID = tab.profileID
+                selectedTabID = tab.id
+                showProfileChooser = false
+                initialNavigationRequests[tab.id] = .init(
+                    url: url,
+                    transition: .external,
+                    historyPolicy: .record
+                )
+                try await ensureSession(for: tab.id)
+            }
+        } catch { alertMessage = error.localizedDescription }
+    }
+
+    /// Resolves Finder/AirDrop internet-location documents without granting a page access to the
+    /// local file. Only their bounded URL field is read before the normal profile chooser runs.
+    func handleExternalInput(
+        _ input: URL,
+        source: ExternalOpenSource = .externalApplication(bundleIdentifier: nil)
+    ) async {
+        do {
+            await handleExternalURL(try Self.externalWebURL(from: input), source: source)
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func completeExternalOpen(profileID: ProfileID, engineID: RenderingEngineID?) async {
+        guard let runtime, let pending = pendingExternalOpen else { return }
+        guard pending.expiresAt > Date() else {
+            cancelExternalOpen(pending.id)
+            alertMessage = "外部URL要求の有効期限が切れました。もう一度開いてください。"
+            return
+        }
+        guard pending.allowedProfileIDs.contains(profileID) else {
+            alertMessage = "この要求では選択できないプロフィールです。"
+            return
+        }
+        do {
+            let tab = try await runtime.completeExternalOpen(
+                request: pending.request,
+                profileID: profileID,
+                engineID: engineID ?? pending.suggestedEngine
+            )
+            pendingExternalOpen = nil
+            presentNextExternalSelection()
+            activeProfileID = tab.profileID
+            selectedTabID = tab.id
+            initialNavigationRequests[tab.id] = .init(
+                url: pending.request.url,
+                transition: .external,
+                historyPolicy: .record
+            )
+            try await ensureSession(for: tab.id)
+        } catch { alertMessage = error.localizedDescription }
+    }
+
+    func cancelExternalOpen(_ requestID: UUID) {
+        guard pendingExternalOpen?.id == requestID else { return }
+        pendingExternalOpen = nil
+        presentNextExternalSelection()
+    }
+
+    func createProfileForExternalOpen(_ requestID: UUID) {
+        guard profiles.isEmpty,
+              let pending = pendingExternalOpen,
+              pending.id == requestID,
+              pending.expiresAt > Date() else {
+            cancelExternalOpen(requestID)
+            return
+        }
+        externalRequestAwaitingProfileCreation = pending.request
+        pendingExternalOpen = nil
+        showProfileChooser = true
+    }
+
+    func externalOpenSourceDescription(_ source: ExternalOpenSource) -> String {
+        switch source {
+        case .airDrop: "AirDrop"
+        case .externalApplication(let bundleIdentifier): bundleIdentifier ?? "外部アプリ"
+        case .cli(let clientID): clientID.map { "CLI (\($0))" } ?? "CLI"
+        case .httpAPI(let clientID): "HTTP API (\(clientID))"
+        case .mcp(let agentID): "MCP (\(agentID))"
+        case .extensionProcess(let id): "拡張機能 (\(id.rawValue))"
+        case .other(let value): value
+        }
+    }
+
+    func session(for tabID: TabID) -> (any RenderingEngineSession)? { sessions[tabID] }
+
+    func setDashboardPermission(_ scope: PermissionScope, granted: Bool) async {
+        guard let runtime, let profileID = activeProfileID else { return }
+        do { try await runtime.setDashboardPermission(profileID: profileID, permission: scope, granted: granted) }
+        catch { alertMessage = error.localizedDescription }
+    }
+
+    func chooseDashboardDirectory() async {
+        guard let runtime, let profileID = activeProfileID else { return }
+        let panel = NSOpenPanel()
+        panel.title = "ダッシュボードのHTML/CSS/JavaScriptを選択"
+        panel.prompt = "検証して適用"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard await panel.begin() == .OK, let sourceRoot = panel.url else { return }
+        do {
+            guard !pendingSwitches.values.contains(where: {
+                $0.replacement.configuration.profileID == profileID
+            }), !engineSwitchOperationTabIDs.contains(where: { tabID in
+                snapshot.tabs.first(where: { $0.id == tabID })?.profileID == profileID
+            }) else {
+                throw GargantuaRuntimeError.unavailable(
+                    "ブラウザ切替の完了後にダッシュボードを更新してください。"
+                )
+            }
+            _ = try await runtime.importDashboardAssets(profileID: profileID, from: sourceRoot)
+            let dashboardTabs = snapshot.tabs.filter {
+                $0.profileID == profileID && $0.url?.scheme == "gargantua-dashboard"
+            }.map(\.id)
+            let configuredSessionTabs = sessions.compactMap { tabID, session in
+                session.configuration.profileID == profileID && session.configuration.dashboard != nil
+                    ? tabID
+                    : nil
+            }
+            let tabsToRecreate = Set(dashboardTabs).union(configuredSessionTabs)
+            // A dashboard-capable session can retain the old physical URL in its native back/
+            // forward list after navigating to the web. Recreate every such session before the
+            // revision broker is revoked so no released port/token can be revisited.
+            for tabID in tabsToRecreate {
+                if let session = sessions.removeValue(forKey: tabID) { await session.close() }
+                loadedURLs.removeValue(forKey: tabID)
+                initialNavigationRequests.removeValue(forKey: tabID)
+                activeNavigationIDs.removeValue(forKey: tabID)
+                lastFinishedNavigations.removeValue(forKey: tabID)
+                engineEventTasks.removeValue(forKey: tabID)?.cancel()
+            }
+            await stopDashboardBroker(for: profileID)
+            snapshot = await runtime.snapshot()
+            if let selectedTabID, tabsToRecreate.contains(selectedTabID) {
+                try await ensureSession(for: selectedTabID)
+            }
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func setSitePermission(origin: String, scope: PermissionScope, allowed: Bool) async {
+        guard let runtime, let profileID = activeProfileID else { return }
+        do {
+            try await runtime.setSitePermission(
+                profileID: profileID,
+                origin: origin,
+                scope: scope,
+                decision: allowed ? .allow : .deny
+            )
+        } catch { alertMessage = error.localizedDescription }
+    }
+
+    func setDefaultProfile(_ enabled: Bool) async {
+        guard let runtime else { return }
+        do { try await runtime.setExplicitDefaultProfile(enabled ? activeProfileID : nil) }
+        catch { alertMessage = error.localizedDescription }
+    }
+
+    func renameActiveProfile(to name: String) async {
+        guard let runtime, var profile = activeProfile else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        profile.name = trimmed
+        profile.updatedAt = Date()
+        do { try await runtime.updateProfile(profile) }
+        catch { alertMessage = error.localizedDescription }
+    }
+
+    func setPreferredEngine(_ engineID: RenderingEngineID) async {
+        guard let runtime, var profile = activeProfile else { return }
+        profile.preferredEngine = engineID
+        profile.updatedAt = Date()
+        do { try await runtime.updateProfile(profile) }
+        catch { alertMessage = error.localizedDescription }
+    }
+
+    func setProfileBrowserSetting(_ setting: ProfileBrowserSetting, enabled: Bool) async {
+        guard let runtime, var profile = activeProfile else { return }
+        switch setting {
+        case .webKitJavaScript:
+            profile.browserSettings.webKit.javaScriptEnabled = enabled
+        case .webKitLinkPreviews:
+            profile.browserSettings.webKit.linkPreviewsEnabled = enabled
+        case .webKitMediaAutoplay:
+            profile.browserSettings.webKit.mediaAutoplayEnabled = enabled
+        case .webKitDeveloperTools:
+            profile.browserSettings.webKit.developerToolsEnabled = enabled
+        case .webKitExtensions:
+            profile.browserSettings.webKit.extensionsEnabled = enabled
+        case .chromeJavaScript:
+            profile.browserSettings.chrome.javaScriptEnabled = enabled
+        case .chromeImages:
+            profile.browserSettings.chrome.imagesEnabled = enabled
+        case .chromeLocalStorage:
+            profile.browserSettings.chrome.localStorageEnabled = enabled
+        case .chromeDeveloperTools:
+            profile.browserSettings.chrome.developerToolsEnabled = enabled
+        case .chromeExtensions:
+            profile.browserSettings.chrome.extensionsEnabled = enabled
+        }
+        profile.updatedAt = Date()
+        do {
+            try await runtime.updateProfile(profile)
+            snapshot = await runtime.snapshot()
+            try await recreateSessions(profileID: profile.id, engineID: setting.engineID)
+            await refreshProfileIntegrations()
+        } catch {
+            alertMessage = "ブラウザ設定を適用できませんでした: \(error.localizedDescription)"
+        }
+    }
+
+    func extensionsEnabled(for engineID: RenderingEngineID, profileID: ProfileID?) -> Bool {
+        guard let profileID,
+              let profile = profiles.first(where: { $0.id == profileID }) else { return false }
+        return profile.browserSettings.extensionsEnabled(for: engineID)
+    }
+
+    func deleteActiveProfile() async {
+        guard let runtime, let profileID = activeProfileID else { return }
+        do {
+            try await runtime.deleteProfile(profileID)
+            activeProfileID = nil
+            selectedTabID = nil
+            showProfileChooser = true
+        } catch { alertMessage = error.localizedDescription }
+    }
+
+    func addHostRule(host: String, profileID: ProfileID, engineID: RenderingEngineID?) async {
+        guard let runtime else { return }
+        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty, !normalized.contains("/") else {
+            alertMessage = "ホスト名を入力してください（例: example.com）。"
+            return
+        }
+        do {
+            _ = try await runtime.saveURLRule(.init(
+                pattern: .host(normalized, includeSubdomains: true),
+                profileID: profileID,
+                engineID: engineID,
+                priority: 100,
+                wasExplicitlyApproved: true
+            ))
+        } catch { alertMessage = error.localizedDescription }
+    }
+
+    func deleteURLRule(_ id: URLRuleID) async {
+        do { try await runtime?.deleteURLRule(id) }
+        catch { alertMessage = error.localizedDescription }
+    }
+
+    // MARK: Workspace management
+
+    func refreshProfileIntegrations() async {
+        guard let runtime, let profileID = activeProfileID else {
+            workspaceGrants = []
+            workspaceAvailability = [:]
+            workspaceEditorStatuses = []
+            managedExtensions = []
+            return
+        }
+        workspaceGrants = await runtime.workspaceGrants(profileID: profileID)
+        var availability: [WorkspaceID: Bool] = [:]
+        for grant in workspaceGrants {
+            availability[grant.id] = await runtime.workspaces.isAvailable(grant.id)
+        }
+        workspaceAvailability = availability
+        workspaceEditorStatuses = await runtime.workspaceEditorStatuses(profileID: profileID)
+        do {
+            // The common manager shows globally installed packages as well as the binding for the
+            // selected profile. This lets a user attach one audited package to another profile
+            // without importing an untracked duplicate.
+            managedExtensions = try await runtime.extensionInventory()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func chooseWorkspace(fullAccess: Bool) async {
+        guard let runtime, let profileID = activeProfileID else { return }
+        let panel = NSOpenPanel()
+        panel.title = "ワークスペースを選択"
+        panel.prompt = "このディレクトリを許可"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        guard await panel.begin() == .OK, let root = panel.url else { return }
+        let permissions: WorkspacePermission = fullAccess
+            ? [.list, .read, .search, .write, .terminal, .editor]
+            : .readOnly
+        do {
+            _ = try await runtime.registerUserSelectedWorkspace(
+                profileID: profileID,
+                root: root,
+                permissions: permissions
+            )
+            await refreshProfileIntegrations()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func setWorkspaceFullAccess(_ workspaceID: WorkspaceID, enabled: Bool) async {
+        guard let runtime else { return }
+        let permissions: WorkspacePermission = enabled
+            ? [.list, .read, .search, .write, .terminal, .editor]
+            : .readOnly
+        do {
+            _ = try await runtime.updateWorkspaceGrant(id: workspaceID, permissions: permissions)
+            await refreshProfileIntegrations()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func revokeWorkspace(_ workspaceID: WorkspaceID) async {
+        guard let runtime else { return }
+        do {
+            if activeWorkspaceEditor?.workspaceID == workspaceID { activeWorkspaceEditor = nil }
+            try await runtime.revokeWorkspace(workspaceID)
+            await refreshProfileIntegrations()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func chooseWorkspaceEditorExecutable() async {
+        guard let runtime else { return }
+        let panel = NSOpenPanel()
+        panel.title = "OpenVSCode Server実行ファイルを選択"
+        panel.prompt = "検証して設定"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard await panel.begin() == .OK, let executable = panel.url else { return }
+        do {
+            let digest = try await Task.detached(priority: .utility) {
+                SHA256.hash(data: try Data(contentsOf: executable, options: .mappedIfSafe))
+                    .map { String(format: "%02x", $0) }
+                    .joined()
+            }.value
+            try await runtime.configureWorkspaceEditor(executable: executable, expectedSHA256: digest)
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func startWorkspaceEditor(_ grant: WorkspaceGrant) async {
+        guard let runtime else { return }
+        do {
+            let session = try await runtime.startWorkspaceEditor(workspaceID: grant.id)
+            activeWorkspaceEditor = WorkspaceEditorPresentation(
+                id: session.id,
+                workspaceID: grant.id,
+                profileID: grant.profileID,
+                displayName: grant.displayName,
+                endpoint: session.endpoint
+            )
+            await refreshProfileIntegrations()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func stopWorkspaceEditor(_ workspaceID: WorkspaceID) async {
+        guard let runtime else { return }
+        await runtime.stopWorkspaceEditor(workspaceID: workspaceID)
+        if activeWorkspaceEditor?.workspaceID == workspaceID { activeWorkspaceEditor = nil }
+        await refreshProfileIntegrations()
+    }
+
+    func workspaceEditorIsRunning(_ workspaceID: WorkspaceID) -> Bool {
+        workspaceEditorStatuses.contains { $0.workspaceID == workspaceID && $0.isRunning }
+    }
+
+    func workspaceIsAvailable(_ workspaceID: WorkspaceID) -> Bool {
+        workspaceAvailability[workspaceID] == true
+    }
+
+    // MARK: Extension management
+
+    func chooseAndInstallExtension(format: ExtensionFormat, identifier: String) async {
+        guard let runtime, let profileID = activeProfileID else { return }
+        let normalizedID = identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalizedID.isEmpty else {
+            alertMessage = "拡張機能IDを入力してください（例: org.example.extension）。"
+            return
+        }
+        let id = ExtensionID(rawValue: normalizedID)
+        if let existing = managedExtensions.first(where: { $0.installation.manifest.id == id }) {
+            guard existing.installation.binding(profileID: profileID) == nil else {
+                alertMessage = "この拡張機能は現在のプロフィールに追加済みです。"
+                return
+            }
+            do {
+                _ = try await runtime.installExtension(id, for: profileID)
+                await refreshProfileIntegrations()
+            } catch {
+                alertMessage = error.localizedDescription
+            }
+            return
+        }
+
+        let panel = NSOpenPanel()
+        panel.title = "拡張機能パッケージを選択"
+        panel.prompt = "検証して取り込む"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard await panel.begin() == .OK, let packageRoot = panel.url else { return }
+        do {
+            _ = try await runtime.installExtension(
+                format: format,
+                id: id,
+                from: packageRoot,
+                for: profileID
+            )
+            await refreshProfileIntegrations()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func attachExtension(_ id: ExtensionID) async {
+        guard let runtime, let profileID = activeProfileID else { return }
+        do {
+            _ = try await runtime.installExtension(id, for: profileID)
+            await refreshProfileIntegrations()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func setExtensionEnabled(
+        _ id: ExtensionID,
+        enabled: Bool,
+        engineID: RenderingEngineID
+    ) async {
+        guard let runtime, let profileID = activeProfileID else { return }
+        do {
+            if enabled {
+                _ = try await runtime.enableExtension(id, profileID: profileID, engineID: engineID)
+            } else {
+                _ = try await runtime.disableExtension(id, profileID: profileID)
+            }
+            try await recreateSessions(profileID: profileID, engineID: engineID)
+            await refreshProfileIntegrations()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func setExtensionPermission(
+        _ permission: ExtensionPermission,
+        for id: ExtensionID,
+        granted: Bool
+    ) async {
+        guard let runtime, let profileID = activeProfileID else { return }
+        do {
+            if granted {
+                _ = try await runtime.grantExtensionPermission(permission, to: id, profileID: profileID)
+            } else {
+                _ = try await runtime.revokeExtensionPermission(permission, from: id, profileID: profileID)
+            }
+            await refreshProfileIntegrations()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func removeExtensionFromActiveProfile(_ id: ExtensionID) async {
+        guard let runtime, let profileID = activeProfileID else { return }
+        do {
+            if let item = managedExtensions.first(where: { $0.installation.manifest.id == id }),
+               let binding = item.installation.binding(profileID: profileID),
+               binding.isEnabled,
+               let engineID = binding.engineID {
+                _ = try await runtime.disableExtension(id, profileID: profileID)
+                try await recreateSessions(profileID: profileID, engineID: engineID)
+            }
+            _ = try await runtime.uninstallExtension(id, from: profileID)
+            await refreshProfileIntegrations()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func uninstallExtensionGlobally(_ id: ExtensionID) async {
+        guard let runtime else { return }
+        do {
+            try await runtime.uninstallExtension(id)
+            await refreshProfileIntegrations()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: DashboardAPIHandling
+
+    func handleDashboardCall(
+        _ call: DashboardAPICall,
+        context: DashboardAPICallContext
+    ) async throws -> GargantuaCore.JSONValue {
+        guard let runtime else { throw GargantuaRuntimeError.unavailable("Runtime unavailable") }
+        let current = await runtime.snapshot()
+        guard sessions[context.tabID]?.sessionID == context.sessionID,
+              let tab = current.tabs.first(where: { $0.id == context.tabID }),
+              tab.profileID == context.profileID,
+              tab.url?.scheme?.lowercased() == "gargantua-dashboard",
+              let dashboard = current.dashboards.first(where: { $0.profileID == context.profileID }),
+              dashboard.id == context.dashboardID,
+              dashboard.assetRevision == context.assetRevision else {
+            throw GargantuaRuntimeError.unavailable("Dashboard is not registered")
+        }
+        let profileID = context.profileID
+        func require(_ permission: PermissionScope) throws {
+            guard dashboard.grantedPermissions.contains(permission) else {
+                throw GargantuaRuntimeError.unavailable("Dashboard permission required: \(permission.rawValue)")
+            }
+        }
+        switch call.method {
+        case "bookmarks.list":
+            try require(.bookmarksRead)
+            return .array(current.bookmarks.filter { $0.profileID == profileID }.map {
+                .object(["title": .string($0.title), "url": $0.url.map { .string($0.absoluteString) } ?? .null])
+            })
+        case "history.list":
+            try require(.historyRead)
+            return .array(current.history.filter { $0.profileID == profileID }.suffix(100).reversed().map {
+                .object(["title": .string($0.title), "url": .string($0.url.absoluteString)])
+            })
+        case "tabs.list":
+            try require(.tabsRead)
+            return .array(current.tabs.filter { $0.profileID == profileID }.map { tab in
+                .object([
+                    "id": .string(tab.id.description),
+                    "windowId": .string(tab.windowID.description),
+                    "title": .string(tab.title),
+                    "url": tab.url.map { .string($0.absoluteString) } ?? .null,
+                    "engineId": .string(tab.engineID.rawValue),
+                    "loadingState": .string(tab.loadingState.rawValue),
+                    "pinned": .bool(tab.isPinned),
+                    "muted": .bool(tab.isMuted),
+                ])
+            })
+        case "workspace.list":
+            try require(.workspaceRead)
+            return .array((await runtime.workspaceGrants(profileID: profileID)).map { grant in
+                .object([
+                    "id": .string(grant.id.rawValue),
+                    "name": .string(grant.displayName),
+                    "canWrite": .bool(grant.permissions.contains(.write)),
+                    "canSearch": .bool(grant.permissions.contains(.search)),
+                ])
+            })
+        case "workspace.tree":
+            try require(.workspaceRead)
+            guard case let .object(arguments) = call.arguments,
+                  case let .string(workspaceValue)? = arguments["workspaceId"] else {
+                throw GargantuaRuntimeError.missingArgument("workspaceId")
+            }
+            let workspaceID = WorkspaceID(rawValue: workspaceValue)
+            guard (await runtime.workspaceGrants(profileID: profileID)).contains(where: { $0.id == workspaceID }) else {
+                throw GargantuaRuntimeError.boundaryViolation("workspace does not belong to dashboard profile")
+            }
+            let relativePath: String
+            if case let .string(value)? = arguments["path"] { relativePath = value }
+            else { relativePath = "" }
+            let entries = try await runtime.workspaces.tree(
+                workspaceID,
+                at: relativePath,
+                maximumDepth: 4,
+                limit: 500
+            )
+            return .array(entries.map { entry in
+                .object([
+                    "path": .string(entry.relativePath),
+                    "isDirectory": .bool(entry.isDirectory),
+                    "isSymbolicLink": .bool(entry.isSymbolicLink),
+                    "byteCount": entry.byteCount.map { .number(Double($0)) } ?? .null,
+                ])
+            })
+        case "workspace.read":
+            try require(.workspaceRead)
+            guard case let .object(arguments) = call.arguments,
+                  case let .string(workspaceValue)? = arguments["workspaceId"],
+                  case let .string(relativePath)? = arguments["path"] else {
+                throw GargantuaRuntimeError.missingArgument("workspaceId/path")
+            }
+            let workspaceID = WorkspaceID(rawValue: workspaceValue)
+            guard (await runtime.workspaceGrants(profileID: profileID)).contains(where: { $0.id == workspaceID }) else {
+                throw GargantuaRuntimeError.boundaryViolation("workspace does not belong to dashboard profile")
+            }
+            let data = try await runtime.workspaces.read(workspaceID, relativePath: relativePath)
+            if let string = String(data: data, encoding: .utf8) {
+                return .object(["encoding": .string("utf8"), "data": .string(string)])
+            }
+            return .object(["encoding": .string("base64"), "data": .string(data.base64EncodedString())])
+        case "workspace.search":
+            try require(.workspaceRead)
+            guard case let .object(arguments) = call.arguments,
+                  case let .string(workspaceValue)? = arguments["workspaceId"],
+                  case let .string(query)? = arguments["query"] else {
+                throw GargantuaRuntimeError.missingArgument("workspaceId/query")
+            }
+            let workspaceID = WorkspaceID(rawValue: workspaceValue)
+            guard (await runtime.workspaceGrants(profileID: profileID)).contains(where: { $0.id == workspaceID }) else {
+                throw GargantuaRuntimeError.boundaryViolation("workspace does not belong to dashboard profile")
+            }
+            let matches = try await runtime.workspaces.search(workspaceID, query: query, limit: 100)
+            return .array(matches.map { match in
+                .object([
+                    "path": .string(match.relativePath),
+                    "line": .number(Double(match.line)),
+                    "column": .number(Double(match.column)),
+                    "preview": .string(match.preview),
+                ])
+            })
+        case "workspace.write":
+            try require(.workspaceWrite)
+            guard case let .object(arguments) = call.arguments,
+                  case let .string(workspaceValue)? = arguments["workspaceId"],
+                  case let .string(relativePath)? = arguments["path"],
+                  case let .string(contents)? = arguments["contents"] else {
+                throw GargantuaRuntimeError.missingArgument("workspaceId/path/contents")
+            }
+            let workspaceID = WorkspaceID(rawValue: workspaceValue)
+            guard (await runtime.workspaceGrants(profileID: profileID)).contains(where: { $0.id == workspaceID }) else {
+                throw GargantuaRuntimeError.boundaryViolation("workspace does not belong to dashboard profile")
+            }
+            try await runtime.workspaces.write(
+                workspaceID,
+                relativePath: relativePath,
+                data: Data(contents.utf8)
+            )
+            return .object(["written": .bool(true)])
+        case "data.get":
+            try require(.structuredDataRead)
+            guard case let .object(arguments) = call.arguments,
+                  case let .string(key)? = arguments["key"] else {
+                throw GargantuaRuntimeError.missingArgument("key")
+            }
+            let namespaceText: String
+            if case let .string(value)? = arguments["namespace"] { namespaceText = value }
+            else { namespaceText = "dashboard.\(dashboard.id.description)" }
+            let namespace = try DataNamespace(rawValue: namespaceText)
+            let repository = await runtime.repository
+            let record = try await repository.arbitraryData(
+                profileID: profileID,
+                namespace: namespace,
+                owner: .dashboard(dashboard.id),
+                key: key
+            )
+            return record?.value ?? .null
+        case "data.put":
+            try require(.structuredDataWrite)
+            guard case let .object(arguments) = call.arguments,
+                  case let .string(key)? = arguments["key"],
+                  let value = arguments["value"] else {
+                throw GargantuaRuntimeError.missingArgument("key/value")
+            }
+            let namespaceText: String
+            if case let .string(namespace)? = arguments["namespace"] { namespaceText = namespace }
+            else { namespaceText = "dashboard.\(dashboard.id.description)" }
+            let namespace = try DataNamespace(rawValue: namespaceText)
+            let repository = await runtime.repository
+            let existing = try await repository.arbitraryData(
+                profileID: profileID,
+                namespace: namespace,
+                owner: .dashboard(dashboard.id),
+                key: key
+            )
+            let record = ArbitraryDataRecord(
+                id: existing?.id ?? ArbitraryDataRecordID(),
+                namespace: namespace,
+                key: key,
+                owner: .dashboard(dashboard.id),
+                profileID: profileID,
+                permissions: [.structuredDataRead, .structuredDataWrite],
+                schemaVersion: existing?.schemaVersion ?? 1,
+                value: value,
+                createdAt: existing?.createdAt ?? Date(),
+                updatedAt: Date()
+            )
+            try await repository.putArbitraryData(record)
+            return .object(["id": .string(record.id.description)])
+        case "agent.status":
+            try require(.agentOperate)
+            return .object([
+                "endpoint": automationEndpoint.map(GargantuaCore.JSONValue.string) ?? .null,
+                "connected": .bool(automationEndpoint != nil),
+            ])
+        default:
+            throw GargantuaRuntimeError.unavailable("Unknown dashboard API method: \(call.method)")
+        }
+    }
+
+    // MARK: RuntimePageAutomation
+
+    func snapshot(tabID: TabID) async throws -> EnginePageSnapshot {
+        guard let session = sessions[tabID] else { throw GargantuaRuntimeError.unavailable("Tab engine unavailable") }
+        return try await session.snapshot()
+    }
+
+    func evaluate(tabID: TabID, source: String) async throws -> GargantuaCore.JSONValue {
+        guard let session = sessions[tabID] else { throw GargantuaRuntimeError.unavailable("Tab engine unavailable") }
+        return try await session.evaluateJavaScript(source)
+    }
+
+    func interact(tabID: TabID, action: GargantuaCore.JSONValue) async throws -> GargantuaCore.JSONValue {
+        guard let session = sessions[tabID], case let .object(values) = action else {
+            throw GargantuaRuntimeError.unavailable("Invalid interaction")
+        }
+        guard case let .string(operation)? = values["operation"] else {
+            throw GargantuaRuntimeError.missingArgument("operation")
+        }
+        if operation == "click", case let .string(selector)? = values["selector"] {
+            let encoded = String(data: try JSONEncoder().encode(selector), encoding: .utf8)!
+            _ = try await session.evaluateJavaScript("document.querySelector(\(encoded))?.click(); true")
+            return .object(["performed": .bool(true)])
+        }
+        if operation == "type",
+           case let .string(selector)? = values["selector"],
+           case let .string(value)? = values["value"] {
+            let encodedSelector = String(data: try JSONEncoder().encode(selector), encoding: .utf8)!
+            let encodedValue = String(data: try JSONEncoder().encode(value), encoding: .utf8)!
+            _ = try await session.evaluateJavaScript(#"""
+            (() => {
+              const element = document.querySelector(\#(encodedSelector));
+              if (!element) return false;
+              element.focus(); element.value = \#(encodedValue);
+              element.dispatchEvent(new Event('input', {bubbles:true}));
+              element.dispatchEvent(new Event('change', {bubbles:true}));
+              return true;
+            })()
+            """#)
+            return .object(["performed": .bool(true)])
+        }
+        if operation == "scroll" {
+            let amount: String
+            if case let .string(value)? = values["value"], Double(value) != nil { amount = value }
+            else { amount = "600" }
+            _ = try await session.evaluateJavaScript("window.scrollBy({top: \(amount), behavior: 'smooth'}); true")
+            return .object(["performed": .bool(true)])
+        }
+        throw GargantuaRuntimeError.unavailable("Supported interactions are click, type, and scroll")
+    }
+
+    func openDeveloperTools(tabID: TabID) async throws {
+        guard let session = sessions[tabID] else {
+            throw GargantuaRuntimeError.unavailable("Tab engine unavailable")
+        }
+        if let presenter = session as? any EngineDeveloperToolsPresenting {
+            try presenter.showDeveloperTools()
+            return
+        }
+        throw GargantuaRuntimeError.unavailable("This engine does not expose developer tools")
+    }
+
+    // MARK: EnginePermissionHandling
+
+    func decideMediaCapturePermission(
+        for request: EngineMediaPermissionRequest
+    ) async -> EnginePermissionDecision {
+        guard let runtime, mediaPermissionContextIsCurrent(request) else { return .deny }
+        let scopes = Set(request.kinds.map(permissionScope(for:)))
+        guard !scopes.isEmpty else { return .deny }
+        do {
+            let dispositions = try await runtime.sitePermissionDecisions(
+                profileID: request.profileID,
+                origin: request.requestingOrigin.serialized,
+                scopes: scopes
+            )
+            guard mediaPermissionContextIsCurrent(request) else { return .deny }
+            if dispositions.values.contains(.deny) { return .deny }
+            if scopes.allSatisfy({ dispositions[$0] == .allow }) { return .grant }
+        } catch {
+            alertMessage = error.localizedDescription
+            return .deny
+        }
+        return await withCheckedContinuation { continuation in
+            guard mediaPermissionContextIsCurrent(request) else {
+                continuation.resume(returning: .deny)
+                return
+            }
+            let pendingCount = mediaPermissionQueue.count + (activeMediaPermissionWaiter == nil ? 0 : 1)
+            guard pendingCount < Self.maximumPendingMediaPermissions else {
+                continuation.resume(returning: .deny)
+                return
+            }
+            let timeoutTask = Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: Self.mediaPermissionPromptTimeout)
+                } catch {
+                    return
+                }
+                self?.completeMediaPermission(requestID: request.id, decision: .deny)
+            }
+            let waiter = MediaPermissionWaiter(
+                request: request,
+                continuation: continuation,
+                timeoutTask: timeoutTask
+            )
+            if activeMediaPermissionWaiter == nil {
+                activeMediaPermissionWaiter = waiter
+                pendingMediaPermission = request
+            } else {
+                mediaPermissionQueue.append(waiter)
+            }
+        }
+    }
+
+    func mediaCapturePermissionContextDidChange(
+        sessionID: UUID,
+        tabID: TabID,
+        navigationGeneration: UInt64?
+    ) {
+        cancelMediaPermissionRequests { request in
+            request.sessionID == sessionID
+                && request.tabID == tabID
+                && (navigationGeneration == nil || request.navigationGeneration != navigationGeneration)
+        }
+    }
+
+    func resolveMediaPermission(_ choice: MediaPermissionPromptChoice) async {
+        guard let waiter = activeMediaPermissionWaiter else { return }
+        let request = waiter.request
+        guard mediaPermissionContextIsCurrent(request) else {
+            completeMediaPermission(requestID: request.id, decision: .deny)
+            return
+        }
+
+        let decision: EnginePermissionDecision
+        let persistentDecision: PermissionDecision?
+        switch choice {
+        case .allowOnce:
+            decision = .grant
+            persistentDecision = nil
+        case .alwaysAllow:
+            decision = .grant
+            persistentDecision = .allow
+        case .alwaysDeny:
+            decision = .deny
+            persistentDecision = .deny
+        }
+
+        if let persistentDecision {
+            guard let runtime else {
+                completeMediaPermission(requestID: request.id, decision: .deny)
+                return
+            }
+            do {
+                try await runtime.setSitePermissions(
+                    profileID: request.profileID,
+                    origin: request.requestingOrigin.serialized,
+                    scopes: Set(request.kinds.map(permissionScope(for:))),
+                    decision: persistentDecision
+                )
+            } catch {
+                alertMessage = error.localizedDescription
+                completeMediaPermission(requestID: request.id, decision: .deny)
+                return
+            }
+        }
+
+        guard activeMediaPermissionWaiter?.request.id == request.id else { return }
+        guard mediaPermissionContextIsCurrent(request) else {
+            completeMediaPermission(requestID: request.id, decision: .deny)
+            return
+        }
+        completeMediaPermission(requestID: request.id, decision: decision)
+    }
+
+    private func permissionScope(for kind: EngineMediaCaptureKind) -> PermissionScope {
+        switch kind {
+        case .camera: .cameraCapture
+        case .microphone: .microphoneCapture
+        }
+    }
+
+    private func mediaPermissionContextIsCurrent(_ request: EngineMediaPermissionRequest) -> Bool {
+        guard request.isTopLevelSameOriginRequest,
+              let session = sessions[request.tabID],
+              session.sessionID == request.sessionID,
+              session.engineID == request.engineID,
+              let context = session as? any EngineMediaPermissionContextProviding,
+              context.navigationGeneration == request.navigationGeneration,
+              context.isMediaCapturePermissionContextCurrent(request),
+              let tab = snapshot.tabs.first(where: { $0.id == request.tabID }),
+              tab.profileID == request.profileID,
+              tab.engineID == request.engineID,
+              let currentURL = loadedURLs[request.tabID] ?? tab.url,
+              EngineWebOrigin(url: currentURL) == request.topLevelOrigin else { return false }
+        return true
+    }
+
+    private func completeMediaPermission(requestID: UUID, decision: EnginePermissionDecision) {
+        if let active = activeMediaPermissionWaiter, active.request.id == requestID {
+            active.timeoutTask.cancel()
+            activeMediaPermissionWaiter = nil
+            pendingMediaPermission = nil
+            active.continuation.resume(returning: decision)
+            promoteNextMediaPermission()
+            return
+        }
+        guard let index = mediaPermissionQueue.firstIndex(where: { $0.request.id == requestID }) else { return }
+        let queued = mediaPermissionQueue.remove(at: index)
+        queued.timeoutTask.cancel()
+        queued.continuation.resume(returning: decision)
+    }
+
+    private func promoteNextMediaPermission() {
+        while activeMediaPermissionWaiter == nil, !mediaPermissionQueue.isEmpty {
+            let next = mediaPermissionQueue.removeFirst()
+            guard mediaPermissionContextIsCurrent(next.request) else {
+                next.timeoutTask.cancel()
+                next.continuation.resume(returning: .deny)
+                continue
+            }
+            activeMediaPermissionWaiter = next
+            pendingMediaPermission = next.request
+        }
+    }
+
+    // MARK: EngineDownloadHandling
+
+    func lease(for request: EngineDownloadRequest) async -> EngineDownloadLease? {
+        guard let runtime,
+              sessions[request.tabID]?.sessionID == request.sessionID,
+              sessions[request.tabID]?.engineID == request.engineID else { return nil }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = request.suggestedFilename
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.title = "ダウンロード先を選択"
+        let response = await panel.begin()
+        guard response == .OK, let destination = panel.url else {
+            await runtime.declineDownload(request)
+            return nil
+        }
+        do {
+            let bookmark = try? destination.bookmarkData(
+                options: .withSecurityScope,
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+            return try await runtime.beginDownload(
+                request,
+                destination: destination,
+                securityScopedBookmarkData: bookmark
+            )
+        } catch {
+            alertMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func download(
+        _ request: EngineDownloadRequest,
+        leaseToken: String,
+        didProgressTo receivedBytes: Int64,
+        totalBytes: Int64?
+    ) async {
+        guard let runtime else { return }
+        do {
+            try await runtime.updateDownloadProgress(
+                id: request.id,
+                leaseToken: leaseToken,
+                receivedBytes: receivedBytes,
+                totalBytes: totalBytes
+            )
+        } catch DownloadBrokerError.unknownOrConsumedLease {
+            // A late KVO update after finish/cancel carries no authority and is intentionally ignored.
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func downloadDidFinish(_ request: EngineDownloadRequest, leaseToken: String) async {
+        guard let runtime else { return }
+        do { try await runtime.finishDownload(id: request.id, leaseToken: leaseToken) }
+        catch { alertMessage = "ダウンロードの保存に失敗しました: \(error.localizedDescription)" }
+    }
+
+    func download(
+        _ request: EngineDownloadRequest,
+        leaseToken: String,
+        didFail message: String,
+        resumeData: Data?
+    ) async {
+        guard let runtime else { return }
+        do {
+            try await runtime.failDownload(
+                id: request.id,
+                leaseToken: leaseToken,
+                message: message,
+                resumeData: resumeData
+            )
+        } catch { alertMessage = error.localizedDescription }
+    }
+
+    func downloadDidCancel(
+        _ request: EngineDownloadRequest,
+        leaseToken: String,
+        resumeData: Data?
+    ) async {
+        guard let runtime else { return }
+        do {
+            try await runtime.cancelDownload(
+                id: request.id,
+                leaseToken: leaseToken,
+                resumeData: resumeData
+            )
+        } catch DownloadBrokerError.unknownOrConsumedLease {
+            // Runtime teardown may already have fail-closed the lease.
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: RuntimeProfileLifecycle
+
+    func prepareForProfileDeletion(_ profileID: ProfileID) async throws {
+        guard !pendingSwitches.values.contains(where: {
+            $0.replacement.configuration.profileID == profileID && $0.phase == .committing
+        }), !engineSwitchOperationTabIDs.contains(where: { tabID in
+            snapshot.tabs.first(where: { $0.id == tabID })?.profileID == profileID
+        }) else {
+            throw GargantuaRuntimeError.unavailable(
+                "Engine-switch commit is in progress for this profile"
+            )
+        }
+        deletingProfileIDs.insert(profileID)
+        cancelMediaPermissionRequests { $0.profileID == profileID }
+        let liveSnapshot = await runtime?.snapshot() ?? snapshot
+        let tabIDs = Set(liveSnapshot.tabs.filter { $0.profileID == profileID }.map(\.id))
+        let creations = tabIDs.compactMap { tabID -> Task<Void, Error>? in
+            guard let creation = sessionCreationTasks.removeValue(forKey: tabID) else { return nil }
+            creation.1.cancel()
+            return creation.1
+        }
+        for tabID in tabIDs {
+            if let pending = pendingSwitches.removeValue(forKey: tabID) {
+                await pending.replacement.close()
+                await runtime?.cancelEngineSwitch(pending.plan)
+            }
+            if let session = sessions.removeValue(forKey: tabID) { await session.close() }
+            loadedURLs.removeValue(forKey: tabID)
+            initialNavigationRequests.removeValue(forKey: tabID)
+            activeNavigationIDs.removeValue(forKey: tabID)
+            lastFinishedNavigations.removeValue(forKey: tabID)
+            engineEventTasks.removeValue(forKey: tabID)?.cancel()
+        }
+        chromiumExtensionSynchronizationTasks.removeValue(forKey: profileID)?.task.cancel()
+        chromiumExtensionSynchronizationRevisions.removeValue(forKey: profileID)
+        if let creation = proxyCreationTasks.removeValue(forKey: profileID) {
+            creation.task.cancel()
+            if let (proxy, _) = try? await creation.task.value { await proxy.stop() }
+        }
+        for creation in creations { _ = try? await creation.value }
+        await waitForEngineSwitchDrain()
+        await stopDashboardBroker(for: profileID)
+        if let proxy = profileProxies.removeValue(forKey: profileID) { await proxy.stop() }
+        proxyEndpoints.removeValue(forKey: profileID)
+        try await sharedNetworkCache?.removePartition(profileID.description)
+        try await WKWebsiteDataStore.remove(forIdentifier: profileID.rawValue)
+        if activeProfileID == profileID {
+            activeProfileID = nil
+            selectedTabID = nil
+            showProfileChooser = true
+        }
+    }
+
+    func profileDeletionDidFinish(_ profileID: ProfileID, succeeded: Bool) async {
+        deletingProfileIDs.remove(profileID)
+    }
+
+    private func cancelMediaPermissionRequests(
+        where shouldCancel: (EngineMediaPermissionRequest) -> Bool
+    ) {
+        let activeIDs = activeMediaPermissionWaiter.map { shouldCancel($0.request) ? [$0.request.id] : [] } ?? []
+        let queuedIDs = mediaPermissionQueue.filter { shouldCancel($0.request) }.map(\.request.id)
+        for requestID in activeIDs + queuedIDs {
+            completeMediaPermission(requestID: requestID, decision: .deny)
+        }
+    }
+
+    // MARK: Internals
+
+    private func observeRuntime(_ runtime: GargantuaRuntime) {
+        runtimeEventsTask = Task { [weak self] in
+            let stream = await runtime.events()
+            for await event in stream {
+                guard let self else { return }
+                switch event {
+                case let .stateChanged(snapshot):
+                    self.snapshot = snapshot
+                    self.syncAddress()
+                    await self.applyRemoteNavigationIfNeeded(snapshot)
+                case let .profileSelectionRequired(id, request, decision):
+                    let suggested: RenderingEngineID?
+                    let allowed: Set<ProfileID>
+                    if case let .requiresUserSelection(profileIDs, engine, _) = decision {
+                        suggested = engine
+                        allowed = Set(profileIDs)
+                    } else {
+                        suggested = nil
+                        allowed = []
+                    }
+                    let pending = PendingExternalOpen(
+                        id: id,
+                        request: request,
+                        suggestedEngine: suggested,
+                        allowedProfileIDs: allowed,
+                        expiresAt: Date().addingTimeInterval(Self.externalSelectionLifetime)
+                    )
+                    if self.pendingExternalOpen == nil {
+                        // A cold launch may already be presenting the ordinary profile chooser.
+                        // Show exactly one consent surface; the external chooser provides its own
+                        // explicit create-profile path when no profile exists yet.
+                        self.showProfileChooser = false
+                        self.pendingExternalOpen = pending
+                    } else if self.externalSelectionQueue.count + 1 < Self.maximumPendingExternalSelections {
+                        self.externalSelectionQueue.append(pending)
+                    } else {
+                        self.alertMessage = "外部URL選択要求が上限に達したため、新しい要求を拒否しました。"
+                    }
+                case .serverStopRequested:
+                    await self.automationServer?.stop()
+                    self.automationServer = nil
+                    self.automationEndpoint = nil
+                    if let instanceID = self.automationInstanceID {
+                        LocalAutomationDiscovery.remove(ifOwnedBy: instanceID, from: self.automationDiscoveryURL)
+                        self.automationInstanceID = nil
+                        self.automationDiscoveryURL = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private func applyRemoteNavigationIfNeeded(_ snapshot: BrowserStateSnapshot) async {
+        for tab in snapshot.tabs where tab.loadingState == .loading {
+            guard let url = tab.url, loadedURLs[tab.id] != url else { continue }
+            do {
+                if sessions[tab.id] == nil {
+                    initialNavigationRequests[tab.id] = .init(
+                        url: url,
+                        transition: .external,
+                        historyPolicy: .record
+                    )
+                    try await ensureSession(for: tab.id)
+                } else {
+                    loadedURLs[tab.id] = url
+                    try await sessions[tab.id]?.navigate(.init(
+                        url: url,
+                        transition: .external,
+                        historyPolicy: .record
+                    ))
+                }
+            } catch { alertMessage = error.localizedDescription }
+        }
+    }
+
+    private func ensureSession(for tabID: TabID) async throws {
+        guard !isShuttingDown else { throw RenderingEngineError.sessionClosed }
+        if let profileID = snapshot.tabs.first(where: { $0.id == tabID })?.profileID,
+           deletingProfileIDs.contains(profileID) {
+            throw RenderingEngineError.sessionClosed
+        }
+        if sessions[tabID] != nil { return }
+        if let existing = sessionCreationTasks[tabID] {
+            try await existing.1.value
+            return
+        }
+        let operationID = UUID()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { throw CancellationError() }
+            try Task.checkCancellation()
+            try await self.createSession(for: tabID)
+        }
+        sessionCreationTasks[tabID] = (operationID, task)
+        do {
+            try await task.value
+            if sessionCreationTasks[tabID]?.0 == operationID {
+                sessionCreationTasks.removeValue(forKey: tabID)
+            }
+        } catch {
+            if sessionCreationTasks[tabID]?.0 == operationID {
+                sessionCreationTasks.removeValue(forKey: tabID)
+            }
+            if let runtime,
+               let tab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }),
+               tab.url?.scheme?.lowercased() == "gargantua-dashboard" {
+                await stopDashboardBrokerIfUnused(for: tab.profileID)
+            }
+            throw error
+        }
+    }
+
+    private func requireDashboardEngine(_ engineID: RenderingEngineID) throws {
+        guard let adapter = engineRegistry.adapter(for: engineID), adapter.isAvailable else {
+            throw RenderingEngineError.unavailable(
+                engineRegistry.adapter(for: engineID)?.unavailabilityReason ?? "Engine unavailable"
+            )
+        }
+        let capabilities = adapter.descriptor.capabilities
+        guard capabilities.contains(.dashboardRendering), capabilities.contains(.dashboardAPI) else {
+            throw RenderingEngineError.unsupportedCapability(.dashboardRendering)
+        }
+    }
+
+    private func createSession(for tabID: TabID) async throws {
+        guard let tab = (await runtime?.snapshot())?.tabs.first(where: { $0.id == tabID }) else {
+            throw BrowserCoreError.missingTab(tabID)
+        }
+        let session = try await makeSession(for: tab, engineID: tab.engineID)
+        guard !isShuttingDown, !Task.isCancelled else {
+            await session.close()
+            throw RenderingEngineError.sessionClosed
+        }
+        session.eventHandler = eventHandler(tabID: tabID, sessionID: session.sessionID, pendingPlanID: nil)
+        sessions[tabID] = session
+        if session.configuration.dashboard != nil {
+            (session as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = true
+        }
+        do {
+            if let url = tab.url {
+                loadedURLs[tabID] = url
+                let request = initialNavigationRequests.removeValue(forKey: tabID)
+                    ?? EngineNavigationRequest(url: url, historyPolicy: .suppress)
+                try await session.navigate(request)
+            }
+        } catch {
+            (session as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
+            sessions.removeValue(forKey: tabID)
+            loadedURLs.removeValue(forKey: tabID)
+            await session.close()
+            throw error
+        }
+    }
+
+    private func makeSession(for tab: BrowserTab, engineID: RenderingEngineID) async throws -> any RenderingEngineSession {
+        guard !isShuttingDown, !deletingProfileIDs.contains(tab.profileID), let runtime else {
+            throw RenderingEngineError.sessionClosed
+        }
+        let liveSnapshot = await runtime.snapshot()
+        guard let profile = liveSnapshot.profiles.first(where: { $0.id == tab.profileID }),
+              let adapter = engineRegistry.adapter(for: engineID), adapter.isAvailable else {
+            throw RenderingEngineError.unavailable(engineRegistry.adapter(for: engineID)?.unavailabilityReason ?? "Engine unavailable")
+        }
+        let profileRoot = await runtime.profileStorageRoot(profile.id)
+        let dashboardConfiguration: EngineDashboardConfiguration?
+        if tab.url?.scheme?.lowercased() == "gargantua-dashboard" {
+            let capabilities = adapter.descriptor.capabilities
+            guard capabilities.contains(.dashboardRendering), capabilities.contains(.dashboardAPI),
+                  let dashboard = liveSnapshot.dashboards.first(where: { $0.profileID == profile.id }) else {
+                throw RenderingEngineError.unsupportedCapability(.dashboardRendering)
+            }
+            let root = dashboardAssetRoot(profileRoot: profileRoot, dashboard: dashboard)
+            let transport = try await dashboardTransport(
+                profileID: profile.id,
+                dashboard: dashboard,
+                root: root
+            )
+            guard let value = EngineDashboardConfiguration(
+                dashboardID: dashboard.id,
+                profileID: profile.id,
+                assetRevision: dashboard.assetRevision,
+                logicalBaseURL: transport.logicalBaseURL,
+                transportBaseURL: transport.transportBaseURL
+            ) else {
+                throw RenderingEngineError.invalidResponse
+            }
+            dashboardConfiguration = value
+        } else {
+            dashboardConfiguration = nil
+        }
+        let proxy = try await engineProxy(for: profile.id)
+        let contentPreferences = EngineContentPreferences(profile: profile, engineID: engineID)
+        let developerToolsEnabled = engineID == .chromium
+            ? profile.browserSettings.chrome.developerToolsEnabled
+            : profile.browserSettings.webKit.developerToolsEnabled
+        let session = try await adapter.makeSession(configuration: .init(
+            tabID: tab.id,
+            profileID: profile.id,
+            isEphemeral: profile.isEphemeral,
+            storageRoot: profileRoot,
+            proxy: proxy,
+            enablesDeveloperTools: developerToolsEnabled,
+            contentPreferences: contentPreferences,
+            dashboard: dashboardConfiguration
+        ))
+        do {
+            try await synchronizeChromiumExtensions(
+                in: session,
+                profile: profile,
+                dashboardConfiguration: dashboardConfiguration,
+                runtime: runtime
+            )
+        } catch {
+            await session.close()
+            throw error
+        }
+        guard !isShuttingDown, !deletingProfileIDs.contains(tab.profileID), !Task.isCancelled else {
+            await session.close()
+            throw RenderingEngineError.sessionClosed
+        }
+        if dashboardConfiguration != nil {
+            guard let dashboardSession = session as? any DashboardAPIEngineSession else {
+                await session.close()
+                throw RenderingEngineError.unsupportedCapability(.dashboardAPI)
+            }
+            dashboardSession.dashboardAPIHandler = self
+            dashboardSession.isDashboardAPIEnabled = false
+        }
+        if let webKit = session as? WebKitEngineSession {
+            webKit.permissionHandler = self
+            webKit.downloadHandler = self
+        }
+        return session
+    }
+
+    private func synchronizeChromiumExtensions(
+        in session: any RenderingEngineSession,
+        profile: BrowserProfile,
+        dashboardConfiguration: EngineDashboardConfiguration?,
+        runtime: GargantuaRuntime
+    ) async throws {
+        guard session.engineID == .chromium,
+              !profile.isEphemeral,
+              dashboardConfiguration == nil,
+              let loader = session as? any ChromiumExtensionLoadingSession,
+              engineRegistry.adapter(for: .chromium)?.descriptor.capabilities
+                .contains(.chromiumExtensionLoading) == true else { return }
+
+        let inventory = try await runtime.extensionInventory(profileID: profile.id)
+        let nativeExtensions = inventory.filter { item in
+            item.installation.manifest.format == .chromium
+                && item.profileBinding?.engineID == .chromium
+        }.sorted {
+            $0.installation.manifest.id.rawValue < $1.installation.manifest.id.rawValue
+        }
+        let revision = ([profile.browserSettings.chrome.extensionsEnabled.description] + nativeExtensions.map { item in
+            let binding = item.profileBinding
+            return [
+                item.installation.manifest.id.rawValue,
+                item.installation.root.standardizedFileURL.path,
+                String(item.installation.updatedAt.timeIntervalSinceReferenceDate),
+                binding?.isEnabled.description ?? "false",
+                binding?.engineID?.rawValue ?? "none",
+            ].joined(separator: "|")
+        }).joined(separator: "\n")
+        if chromiumExtensionSynchronizationRevisions[profile.id] == revision { return }
+        if let pending = chromiumExtensionSynchronizationTasks[profile.id] {
+            try await pending.task.value
+            if pending.revision == revision,
+               chromiumExtensionSynchronizationRevisions[profile.id] == revision {
+                return
+            }
+        }
+
+        let task = Task { @MainActor in
+            try await loader.disableAllUnpackedExtensions()
+            for item in nativeExtensions {
+                let enabled = profile.browserSettings.chrome.extensionsEnabled
+                    && item.profileBinding?.isEnabled == true
+                _ = try await loader.setUnpackedExtension(
+                    at: item.installation.root,
+                    enabled: enabled
+                )
+            }
+            chromiumExtensionSynchronizationRevisions[profile.id] = revision
+        }
+        chromiumExtensionSynchronizationTasks[profile.id] = .init(revision: revision, task: task)
+        defer {
+            if chromiumExtensionSynchronizationTasks[profile.id]?.revision == revision {
+                chromiumExtensionSynchronizationTasks.removeValue(forKey: profile.id)
+            }
+        }
+        try await task.value
+    }
+
+    private func waitForEngineSwitchDrain() async {
+        guard activeEngineSwitchCount > 0 else { return }
+        await withCheckedContinuation { continuation in
+            engineSwitchDrainWaiters.append(continuation)
+        }
+    }
+
+    private func recreateSessions(profileID: ProfileID, engineID: RenderingEngineID) async throws {
+        guard !pendingSwitches.values.contains(where: {
+            $0.replacement.configuration.profileID == profileID
+                && $0.replacement.engineID == engineID
+        }), !engineSwitchOperationTabIDs.contains(where: { tabID in
+            snapshot.tabs.first(where: { $0.id == tabID })?.profileID == profileID
+        }) else {
+            throw GargantuaRuntimeError.unavailable("ブラウザ切替の完了後に設定を変更してください。")
+        }
+
+        let liveSnapshot = await runtime?.snapshot() ?? snapshot
+        let affectedTabIDs: Set<TabID> = Set(liveSnapshot.tabs.compactMap { tab -> TabID? in
+            guard tab.profileID == profileID,
+                  tab.engineID == engineID,
+                  sessions[tab.id] != nil || sessionCreationTasks[tab.id] != nil else { return nil }
+            return tab.id
+        })
+        let creations: [Task<Void, Error>] = affectedTabIDs.compactMap { tabID -> Task<Void, Error>? in
+            guard let creation = sessionCreationTasks.removeValue(forKey: tabID) else { return nil }
+            creation.1.cancel()
+            return creation.1
+        }
+        for tabID in affectedTabIDs {
+            if let session = sessions.removeValue(forKey: tabID) { await session.close() }
+            loadedURLs.removeValue(forKey: tabID)
+            initialNavigationRequests.removeValue(forKey: tabID)
+            activeNavigationIDs.removeValue(forKey: tabID)
+            lastFinishedNavigations.removeValue(forKey: tabID)
+            engineEventTasks.removeValue(forKey: tabID)?.cancel()
+        }
+        for creation in creations { _ = try? await creation.value }
+        snapshot = await runtime?.snapshot() ?? snapshot
+        for tabID in affectedTabIDs where snapshot.tabs.contains(where: { $0.id == tabID }) {
+            try await ensureSession(for: tabID)
+        }
+    }
+
+    private func engineProxy(for profileID: ProfileID) async throws -> EngineProxyConfiguration? {
+        guard !isShuttingDown, !deletingProfileIDs.contains(profileID) else {
+            throw RenderingEngineError.sessionClosed
+        }
+        if let endpoint = proxyEndpoints[profileID] {
+            return .init(host: endpoint.host, port: endpoint.port, bearerToken: endpoint.bearerToken)
+        }
+        guard let networkService else { return nil }
+        let creation: ProxyCreation
+        if let existing = proxyCreationTasks[profileID] {
+            creation = existing
+        } else {
+            let id = UUID()
+            let task = Task { @MainActor () throws -> (LoopbackHTTPProxy, LoopbackHTTPProxy.Endpoint) in
+                let proxy = LoopbackHTTPProxy(
+                    networkService: networkService,
+                    profilePartition: profileID.description
+                )
+                do {
+                    let endpoint = try await proxy.start()
+                    try Task.checkCancellation()
+                    return (proxy, endpoint)
+                } catch {
+                    await proxy.stop()
+                    throw error
+                }
+            }
+            creation = ProxyCreation(id: id, task: task)
+            proxyCreationTasks[profileID] = creation
+        }
+        do {
+            let (proxy, endpoint) = try await creation.task.value
+            if let installed = profileProxies[profileID],
+               let installedEndpoint = proxyEndpoints[profileID] {
+                if installed !== proxy { await proxy.stop() }
+                return .init(
+                    host: installedEndpoint.host,
+                    port: installedEndpoint.port,
+                    bearerToken: installedEndpoint.bearerToken
+                )
+            }
+            guard proxyCreationTasks[profileID]?.id == creation.id,
+                  !isShuttingDown,
+                  !deletingProfileIDs.contains(profileID) else {
+                await proxy.stop()
+                throw RenderingEngineError.sessionClosed
+            }
+            proxyCreationTasks.removeValue(forKey: profileID)
+            profileProxies[profileID] = proxy
+            proxyEndpoints[profileID] = endpoint
+            return .init(host: endpoint.host, port: endpoint.port, bearerToken: endpoint.bearerToken)
+        } catch {
+            if proxyCreationTasks[profileID]?.id == creation.id {
+                proxyCreationTasks.removeValue(forKey: profileID)
+            }
+            throw error
+        }
+    }
+
+    private func eventHandler(
+        tabID: TabID,
+        sessionID: UUID,
+        pendingPlanID: EngineSwitchID?
+    ) -> EngineEventHandler {
+        { [weak self] event in
+            guard let self else { return }
+            let predecessor = self.engineEventTasks[tabID]
+            let task = Task { @MainActor [weak self] in
+                await predecessor?.value
+                guard let self else { return }
+                await self.handleEngineEvent(
+                    event,
+                    tabID: tabID,
+                    sessionID: sessionID,
+                    pendingPlanID: pendingPlanID
+                )
+            }
+            self.engineEventTasks[tabID] = task
+        }
+    }
+
+    private func handleEngineEvent(
+        _ event: EngineEvent,
+        tabID: TabID,
+        sessionID: UUID,
+        pendingPlanID: EngineSwitchID?
+    ) async {
+        guard !isShuttingDown, !Task.isCancelled, let runtime else { return }
+        let pendingSwitch = pendingPlanID != nil
+        if !pendingSwitch, sessions[tabID]?.sessionID != sessionID { return }
+        if let pendingPlanID {
+            guard let pending = pendingSwitches[tabID],
+                  pending.plan.id == pendingPlanID,
+                  pending.replacement.sessionID == sessionID else { return }
+        }
+        switch event {
+        case let .navigationStarted(navigation):
+            if !pendingSwitch,
+               let tab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }) {
+                activeNavigationIDs[tabID] = navigation.id
+                // Mark this as engine-originated before publishing Core state; otherwise the state
+                // observer would mistake it for an automation command and navigate a second time.
+                loadedURLs[tabID] = navigation.url
+                do {
+                    try await runtime.updateNavigation(
+                        tabID: tabID,
+                        url: navigation.url,
+                        title: tab.title,
+                        loadingState: .loading,
+                        navigationID: navigation.id,
+                        replaySafety: navigation.replaySafety
+                    )
+                } catch { alertMessage = error.localizedDescription }
+            }
+
+        case let .navigationRedirected(navigation, _):
+            guard !pendingSwitch, activeNavigationIDs[tabID] == navigation.id,
+                  let tab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }) else { break }
+            loadedURLs[tabID] = navigation.url
+            do {
+                try await runtime.updateNavigation(
+                    tabID: tabID,
+                    url: navigation.url,
+                    title: tab.title,
+                    loadingState: .loading,
+                    navigationID: navigation.id,
+                    replaySafety: navigation.replaySafety
+                )
+            } catch { alertMessage = error.localizedDescription }
+
+        case let .navigationCommitted(navigation):
+            guard !pendingSwitch, activeNavigationIDs[tabID] == navigation.id,
+                  let tab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }) else { break }
+            loadedURLs[tabID] = navigation.url
+            do {
+                try await runtime.updateNavigation(
+                    tabID: tabID,
+                    url: navigation.url,
+                    title: tab.title,
+                    loadingState: .interactive,
+                    navigationID: navigation.id,
+                    replaySafety: navigation.replaySafety
+                )
+            } catch { alertMessage = error.localizedDescription }
+
+        case let .navigationFinished(navigation, title):
+            if let pendingPlanID,
+               var pending = pendingSwitches[tabID],
+               pending.plan.id == pendingPlanID,
+               pending.replacement.sessionID == sessionID,
+               pending.phase == .loading {
+                pending.phase = .committing
+                pendingSwitches[tabID] = pending
+                let plan = pending.plan
+                let replacement = pending.replacement
+                do {
+                    guard navigation.url == plan.url else {
+                        throw GargantuaRuntimeError.unavailable(
+                            "The replacement engine finished on a different URL"
+                        )
+                    }
+                    let currentSnapshot = await runtime.snapshot()
+                    let resolvedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let committedTitle = resolvedTitle?.isEmpty == false
+                        ? resolvedTitle!
+                        : (currentSnapshot.tabs.first(where: { $0.id == tabID })?.title
+                            ?? navigation.url.host ?? "")
+                    let dashboardExpectation = replacement.configuration.dashboard.map {
+                        DashboardRevisionExpectation(
+                            profileID: $0.profileID,
+                            dashboardID: $0.dashboardID,
+                            assetRevision: $0.assetRevision
+                        )
+                    }
+                    try await runtime.commitEngineSwitch(
+                        plan,
+                        expectedDashboard: dashboardExpectation
+                    )
+                    guard !isShuttingDown,
+                          let current = pendingSwitches[tabID],
+                          current.plan.id == plan.id,
+                          current.replacement.sessionID == replacement.sessionID,
+                          current.phase == .committing else {
+                        return
+                    }
+                    let old = sessions[tabID]
+                    (old as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
+                    sessions[tabID] = replacement
+                    (replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = true
+                    loadedURLs[tabID] = navigation.url
+                    pendingSwitches.removeValue(forKey: tabID)
+                    if let old { await old.close() }
+                    do {
+                        try await runtime.updateNavigation(
+                            tabID: tabID,
+                            url: navigation.url,
+                            title: committedTitle,
+                            loadingState: .complete,
+                            navigationID: navigation.id,
+                            replaySafety: navigation.replaySafety
+                        )
+                    } catch {
+                        // The engine swap is already committed and live. Keep the target session;
+                        // closing it here would make Core and the visible surface disagree.
+                        alertMessage = error.localizedDescription
+                    }
+                } catch {
+                    if let current = pendingSwitches[tabID],
+                       current.plan.id == plan.id,
+                       current.replacement.sessionID == replacement.sessionID {
+                        pendingSwitches.removeValue(forKey: tabID)
+                        (replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
+                        await replacement.close()
+                        await runtime.cancelEngineSwitch(plan)
+                    }
+                    alertMessage = error.localizedDescription
+                }
+            } else {
+                guard activeNavigationIDs[tabID] == navigation.id else { break }
+                let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedTitle = trimmedTitle?.isEmpty == false
+                    ? trimmedTitle!
+                    : (navigation.url.host ?? navigation.url.absoluteString)
+                let recordable = ["http", "https"].contains(navigation.url.scheme?.lowercased() ?? "")
+                let transition = navigation.historyPolicy == .record && recordable
+                    ? navigation.transition
+                    : nil
+                do {
+                    try await runtime.updateNavigation(
+                        tabID: tabID,
+                        url: navigation.url,
+                        title: resolvedTitle,
+                        loadingState: .complete,
+                        transition: transition,
+                        navigationID: navigation.id,
+                        replaySafety: navigation.replaySafety
+                    )
+                    lastFinishedNavigations[tabID] = navigation
+                    activeNavigationIDs.removeValue(forKey: tabID)
+                    loadedURLs[tabID] = navigation.url
+                } catch { alertMessage = error.localizedDescription }
+            }
+
+        case let .navigationFailed(navigation, message):
+            if let pendingPlanID,
+               let pending = pendingSwitches[tabID],
+               pending.plan.id == pendingPlanID,
+               pending.replacement.sessionID == sessionID {
+                pendingSwitches.removeValue(forKey: tabID)
+                (pending.replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
+                await pending.replacement.close()
+                await runtime.cancelEngineSwitch(pending.plan)
+            } else if let navigation, !pendingSwitch,
+                      activeNavigationIDs[tabID] == navigation.id,
+                      let tab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }) {
+                do {
+                    try await runtime.updateNavigation(
+                        tabID: tabID,
+                        url: navigation.url,
+                        title: tab.title,
+                        loadingState: .failed,
+                        navigationID: navigation.id,
+                        replaySafety: navigation.replaySafety
+                    )
+                    activeNavigationIDs.removeValue(forKey: tabID)
+                } catch { alertMessage = error.localizedDescription }
+            }
+            alertMessage = message
+
+        case let .processTerminated(reason):
+            if let pendingPlanID,
+               let pending = pendingSwitches[tabID],
+               pending.plan.id == pendingPlanID,
+               pending.replacement.sessionID == sessionID {
+                pendingSwitches.removeValue(forKey: tabID)
+                (pending.replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
+                await pending.replacement.close()
+                await runtime.cancelEngineSwitch(pending.plan)
+            }
+            alertMessage = reason
+
+        case let .stateChanged(state) where pendingSwitch && (state == .crashed || state == .closed):
+            if let pendingPlanID,
+               let pending = pendingSwitches[tabID],
+               pending.plan.id == pendingPlanID,
+               pending.replacement.sessionID == sessionID {
+                pendingSwitches.removeValue(forKey: tabID)
+                (pending.replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
+                await pending.replacement.close()
+                await runtime.cancelEngineSwitch(pending.plan)
+                alertMessage = "切替先のブラウザが読み込み中に終了しました。"
+            }
+
+        case let .titleChanged(title, navigationID):
+            let currentSnapshot = await runtime.snapshot()
+            guard !title.isEmpty,
+                  sessions[tabID]?.sessionID == sessionID,
+                  let tab = currentSnapshot.tabs.first(where: { $0.id == tabID }),
+                  let url = tab.url else { break }
+            let finished = lastFinishedNavigations[tabID]
+            let updatesRecordedHistory = navigationID != nil
+                && finished?.id == navigationID
+                && finished?.historyPolicy == .record
+                && ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+            do {
+                try await runtime.updateNavigation(
+                    tabID: tabID,
+                    url: url,
+                    title: title,
+                    loadingState: tab.loadingState,
+                    transition: updatesRecordedHistory ? finished?.transition : nil,
+                    navigationID: navigationID,
+                    replaySafety: finished?.replaySafety
+                )
+            } catch { alertMessage = error.localizedDescription }
+
+        case let .popupRequested(url):
+            guard !pendingSwitch,
+                  let sourceTab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }),
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { break }
+            do {
+                let tab = try await runtime.openTab(
+                    profileID: sourceTab.profileID,
+                    url: url,
+                    engineID: sourceTab.engineID
+                )
+                initialNavigationRequests[tab.id] = .init(
+                    url: url,
+                    transition: .link,
+                    historyPolicy: .record
+                )
+                selectedTabID = tab.id
+                try await ensureSession(for: tab.id)
+            } catch { alertMessage = error.localizedDescription }
+
+        default:
+            break
+        }
+    }
+
+    private func ensureDashboard(for profile: BrowserProfile) async throws {
+        guard let runtime else { return }
+        let requestedPermissions: Set<PermissionScope> = [
+            .bookmarksRead, .historyRead, .workspaceRead, .workspaceWrite, .tabsRead,
+            .structuredDataRead, .structuredDataWrite, .agentOperate,
+        ]
+        if let existing = (await runtime.snapshot()).dashboards.first(where: { $0.profileID == profile.id }) {
+            if requestedPermissions.isSubset(of: existing.requestedPermissions) { return }
+            _ = try await runtime.configureDashboard(
+                profileID: profile.id,
+                name: existing.name,
+                entryPoint: existing.entryPoint,
+                assetRevision: existing.assetRevision,
+                requestedPermissions: existing.requestedPermissions.union(requestedPermissions)
+            )
+            return
+        }
+        let resourceBundle = Self.applicationResourceBundle
+        let profileRoot = await runtime.profileStorageRoot(profile.id)
+        let target = profileRoot.appendingPathComponent("Dashboards/Default", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        for (name, ext) in [("index", "html"), ("dashboard", "css"), ("dashboard", "js")] {
+            let destination = target.appendingPathComponent("\(name).\(ext)")
+            if !FileManager.default.fileExists(atPath: destination.path),
+               let source = resourceBundle.url(forResource: name, withExtension: ext, subdirectory: "DefaultDashboard")
+                    ?? resourceBundle.url(forResource: name, withExtension: ext) {
+                try FileManager.default.copyItem(at: source, to: destination)
+            }
+        }
+        _ = try await runtime.configureDashboard(
+            profileID: profile.id,
+            assetRevision: "starter-1",
+            requestedPermissions: requestedPermissions
+        )
+    }
+
+    private func dashboardAssetRoot(profileRoot: URL, dashboard: DashboardDefinition) -> URL {
+        guard dashboard.assetRevision != "starter-1",
+              UUID(uuidString: dashboard.assetRevision) != nil else {
+            return profileRoot.appendingPathComponent("Dashboards/Default", isDirectory: true)
+        }
+        return profileRoot
+            .appendingPathComponent("Dashboards/Revisions", isDirectory: true)
+            .appendingPathComponent(dashboard.assetRevision.lowercased(), isDirectory: true)
+    }
+
+    private func dashboardTransport(
+        profileID: ProfileID,
+        dashboard: DashboardDefinition,
+        root: URL
+    ) async throws -> DashboardTransport {
+        let normalizedRoot = root.standardizedFileURL.resolvingSymlinksInPath()
+        if let lease = dashboardBrokers[profileID],
+           lease.dashboardID == dashboard.id,
+           lease.assetRevision == dashboard.assetRevision,
+           lease.root == normalizedRoot {
+            return lease.transport
+        }
+
+        if let creation = dashboardBrokerCreationTasks[profileID],
+           creation.dashboardID == dashboard.id,
+           creation.assetRevision == dashboard.assetRevision,
+           creation.root == normalizedRoot {
+            let result = try await creation.task.value
+            if let lease = dashboardBrokers[profileID],
+               lease.dashboardID == dashboard.id,
+               lease.assetRevision == dashboard.assetRevision,
+               lease.root == normalizedRoot {
+                return lease.transport
+            }
+            guard dashboardBrokerCreationTasks[profileID]?.id == creation.id else {
+                await result.0.stop()
+                throw RenderingEngineError.sessionClosed
+            }
+            return try await installDashboardBroker(
+                result,
+                profileID: profileID,
+                dashboard: dashboard,
+                root: normalizedRoot,
+                creationID: creation.id
+            )
+        }
+
+        if let stale = dashboardBrokerCreationTasks.removeValue(forKey: profileID) {
+            stale.task.cancel()
+            if let result = try? await stale.task.value { await result.0.stop() }
+        }
+        let creationID = UUID()
+        let entryPoint = dashboard.entryPoint
+        let task = Task { () throws -> (DashboardAssetBroker, DashboardTransport) in
+            let broker = DashboardAssetBroker(
+                profileID: profileID,
+                root: normalizedRoot,
+                entryPoint: entryPoint
+            )
+            do {
+                return (broker, try await broker.start())
+            } catch {
+                await broker.stop()
+                throw error
+            }
+        }
+        dashboardBrokerCreationTasks[profileID] = DashboardBrokerCreation(
+            id: creationID,
+            dashboardID: dashboard.id,
+            assetRevision: dashboard.assetRevision,
+            root: normalizedRoot,
+            task: task
+        )
+        do {
+            let result = try await task.value
+            if let lease = dashboardBrokers[profileID],
+               lease.dashboardID == dashboard.id,
+               lease.assetRevision == dashboard.assetRevision,
+               lease.root == normalizedRoot {
+                return lease.transport
+            }
+            return try await installDashboardBroker(
+                result,
+                profileID: profileID,
+                dashboard: dashboard,
+                root: normalizedRoot,
+                creationID: creationID
+            )
+        } catch {
+            if dashboardBrokerCreationTasks[profileID]?.id == creationID {
+                dashboardBrokerCreationTasks.removeValue(forKey: profileID)
+            }
+            throw error
+        }
+    }
+
+    private func installDashboardBroker(
+        _ result: (DashboardAssetBroker, DashboardTransport),
+        profileID: ProfileID,
+        dashboard: DashboardDefinition,
+        root: URL,
+        creationID: UUID
+    ) async throws -> DashboardTransport {
+        guard dashboardBrokerCreationTasks[profileID]?.id == creationID,
+              !isShuttingDown,
+              !deletingProfileIDs.contains(profileID),
+              let runtime,
+              let current = (await runtime.snapshot()).dashboards.first(where: { $0.profileID == profileID }),
+              current.id == dashboard.id,
+              current.assetRevision == dashboard.assetRevision else {
+            await result.0.stop()
+            throw RenderingEngineError.sessionClosed
+        }
+        dashboardBrokerCreationTasks.removeValue(forKey: profileID)
+        let previous = dashboardBrokers.updateValue(
+            DashboardBrokerLease(
+                dashboardID: dashboard.id,
+                assetRevision: dashboard.assetRevision,
+                root: root,
+                broker: result.0,
+                transport: result.1
+            ),
+            forKey: profileID
+        )
+        if let previous, previous.broker !== result.0 { await previous.broker.stop() }
+        return result.1
+    }
+
+    private func stopDashboardBrokerIfUnused(for profileID: ProfileID) async {
+        guard dashboardBrokers[profileID] != nil || dashboardBrokerCreationTasks[profileID] != nil,
+              !sessions.values.contains(where: {
+                  $0.configuration.profileID == profileID && $0.configuration.dashboard != nil
+              }),
+              !pendingSwitches.values.contains(where: {
+                  $0.replacement.configuration.profileID == profileID
+                      && $0.replacement.configuration.dashboard != nil
+              }) else { return }
+        let liveSnapshot = await runtime?.snapshot() ?? snapshot
+        let creatingDashboardSession = sessionCreationTasks.keys.contains { tabID in
+            liveSnapshot.tabs.contains(where: {
+                $0.id == tabID
+                    && $0.profileID == profileID
+                    && $0.url?.scheme?.lowercased() == "gargantua-dashboard"
+            })
+        }
+        let switchingDashboardTab = engineSwitchOperationTabIDs.contains { tabID in
+            liveSnapshot.tabs.contains(where: {
+                $0.id == tabID
+                    && $0.profileID == profileID
+                    && $0.url?.scheme?.lowercased() == "gargantua-dashboard"
+            })
+        }
+        guard !creatingDashboardSession,
+              !switchingDashboardTab,
+              !sessions.values.contains(where: {
+                  $0.configuration.profileID == profileID && $0.configuration.dashboard != nil
+              }),
+              !pendingSwitches.values.contains(where: {
+                  $0.replacement.configuration.profileID == profileID
+                      && $0.replacement.configuration.dashboard != nil
+              }) else { return }
+        await stopDashboardBroker(for: profileID)
+    }
+
+    private func stopDashboardBroker(for profileID: ProfileID) async {
+        if let creation = dashboardBrokerCreationTasks.removeValue(forKey: profileID) {
+            creation.task.cancel()
+            if let result = try? await creation.task.value { await result.0.stop() }
+        }
+        if let lease = dashboardBrokers.removeValue(forKey: profileID) {
+            await lease.broker.stop()
+        }
+    }
+
+    private func stopAllDashboardBrokers() async {
+        let creations = Array(dashboardBrokerCreationTasks.values)
+        dashboardBrokerCreationTasks.removeAll()
+        for creation in creations { creation.task.cancel() }
+        for creation in creations {
+            if let result = try? await creation.task.value { await result.0.stop() }
+        }
+        let leases = Array(dashboardBrokers.values)
+        dashboardBrokers.removeAll()
+        for lease in leases { await lease.broker.stop() }
+    }
+
+    private func startAutomationServer(runtime: GargantuaRuntime, root: URL) async throws {
+        let tokenURL = root.appendingPathComponent("automation-token")
+        let mcpTokenURL = root.appendingPathComponent("automation-mcp-token")
+        let token = try SecureTokenFile.loadOrCreate(at: tokenURL)
+        let mcpToken = try SecureTokenFile.loadOrCreate(at: mcpTokenURL)
+        let principal = AutomationPrincipal(
+            id: "local-owner",
+            kind: .commandLine,
+            displayName: "Local Gargantua owner",
+            scopes: [.all]
+        )
+        let mcpPrincipal = AutomationPrincipal(
+            id: "local-mcp-readonly",
+            kind: .mcpAgent,
+            displayName: "Local Gargantua MCP (read only)",
+            scopes: [
+                .serverRead, .profileRead, .tabRead, .pageRead, .pageCapture,
+                .dataRead, .workspaceRead,
+            ]
+        )
+        let authenticator = try InMemoryBearerTokenAuthenticator(tokens: [
+            (token, principal), (mcpToken, mcpPrincipal),
+        ])
+        let repository = await runtime.repository
+        let audit = RuntimeAutomationAuditSink(repository: repository)
+        let dispatcher = AutomationRPCDispatcher(handler: runtime, auditSink: audit)
+        let configuredPort = ProcessInfo.processInfo.environment["GARGANTUA_API_PORT"].flatMap(UInt16.init) ?? 0
+        let instanceID = UUID()
+        let server = LocalAutomationServer(
+            configuration: .init(port: configuredPort, requiredInstanceID: instanceID),
+            authenticator: authenticator,
+            dispatcher: dispatcher,
+            auditSink: audit
+        )
+        let endpoint = try await server.start()
+        automationServer = server
+        automationInstanceID = instanceID
+        automationEndpoint = endpoint.url.absoluteString
+        automationTokenFile = tokenURL.path
+        mcpTokenFile = mcpTokenURL.path
+        let discoveryURL = root.appendingPathComponent("automation.json")
+        try LocalAutomationDiscovery.write(
+            .init(instanceID: instanceID, endpoint: endpoint.url),
+            to: discoveryURL
+        )
+        automationDiscoveryURL = discoveryURL
+    }
+
+    private func syncAddress() {
+        guard let tab = selectedTab else { addressText = ""; return }
+        addressText = tab.url?.scheme == "gargantua-dashboard" ? "" : tab.url?.absoluteString ?? ""
+    }
+
+    private func presentNextExternalSelection() {
+        repeat {
+            pendingExternalOpen = externalSelectionQueue.isEmpty ? nil : externalSelectionQueue.removeFirst()
+        } while (pendingExternalOpen?.expiresAt ?? .distantFuture) <= Date()
+    }
+
+    private func dashboardURL(_ profileID: ProfileID) -> URL {
+        URL(string: "gargantua-dashboard://\(profileID.description)/index.html")!
+    }
+
+    private static func url(from input: String) -> URL? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+        if let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased() ?? "") { return url }
+        if value.contains(".") && !value.contains(" ") { return URL(string: "https://\(value)") }
+        var components = URLComponents(string: "https://www.google.com/search")!
+        components.queryItems = [.init(name: "q", value: value)]
+        return components.url
+    }
+
+    private static func externalWebURL(from input: URL) throws -> URL {
+        if let scheme = input.scheme?.lowercased(), ["http", "https"].contains(scheme) {
+            return input
+        }
+        guard input.isFileURL else {
+            throw GargantuaRuntimeError.unavailable("外部入力はHTTP(S) URLのみ開けます。")
+        }
+        let values = try input.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, (values.fileSize ?? 0) <= 1_024 * 1_024 else {
+            throw GargantuaRuntimeError.unavailable("Internet Locationファイルが無効か大きすぎます。")
+        }
+        let data = try Data(contentsOf: input, options: .mappedIfSafe)
+        let candidate: String?
+        switch input.pathExtension.lowercased() {
+        case "webloc":
+            let value = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+            candidate = (value as? [String: Any])?["URL"] as? String
+        case "url":
+            let text = String(data: data, encoding: .utf8)
+            candidate = text?.split(whereSeparator: \.isNewline).first(where: {
+                $0.lowercased().hasPrefix("url=")
+            }).map { String($0.dropFirst(4)) }
+        default:
+            candidate = nil
+        }
+        guard let candidate,
+              candidate.utf8.count <= 16 * 1_024,
+              let url = URL(string: candidate.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+            throw GargantuaRuntimeError.unavailable("Internet Locationに有効なHTTP(S) URLがありません。")
+        }
+        return url
+    }
+
+    private static func applicationSupportRoot() throws -> URL {
+        if let override = ProcessInfo.processInfo.environment["GARGANTUA_HOME"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true).standardizedFileURL
+        }
+        let base = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        return base.appendingPathComponent("Gargantua", isDirectory: true)
+    }
+
+    private static var applicationResourceBundle: Bundle {
+        if let resources = Bundle.main.resourceURL,
+           let packaged = Bundle(
+               url: resources.appendingPathComponent("Gargantua_GargantuaApp.bundle", isDirectory: true)
+           ) {
+            return packaged
+        }
+#if SWIFT_PACKAGE
+        return Bundle.module
+#else
+        return Bundle.main
+#endif
+    }
+
+}

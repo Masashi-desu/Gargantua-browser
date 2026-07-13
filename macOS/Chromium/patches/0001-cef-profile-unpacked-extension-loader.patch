@@ -1,0 +1,277 @@
+diff --git a/libcef/browser/request_context_impl.cc b/libcef/browser/request_context_impl.cc
+index 40dc0900a1949564f226c68708c1748d3ff8f646..be73a48615fe7394b49ec5529c1d344fb7c7d62e 100644
+--- a/libcef/browser/request_context_impl.cc
++++ b/libcef/browser/request_context_impl.cc
+@@ -4,9 +4,16 @@
+ 
+ #include "cef/libcef/browser/request_context_impl.h"
+ 
++#include <algorithm>
++#include <set>
++
+ #include "base/atomic_sequence_num.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
+ #include "base/logging.h"
++#include "base/no_destructor.h"
+ #include "base/strings/stringprintf.h"
++#include "base/threading/thread_restrictions.h"
+ #include "cef/libcef/browser/browser_context.h"
+ #include "cef/libcef/browser/context.h"
+ #include "cef/libcef/browser/prefs/pref_helper.h"
+@@ -20,11 +27,16 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/themes/theme_service.h"
+ #include "chrome/browser/themes/theme_service_factory.h"
++#include "components/crx_file/id_util.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/prefs/pref_service.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/child_process_host.h"
+ #include "content/public/browser/ssl_host_state_delegate.h"
++#include "extensions/browser/disable_reason.h"
++#include "extensions/browser/extension_registrar.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/unpacked_installer.h"
+ #include "mojo/public/cpp/bindings/receiver.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "net/dns/host_resolver.h"
+@@ -714,6 +726,238 @@ void CefRequestContextImpl::OnRenderFrameDeleted(
+   browser_context_->OnRenderFrameDeleted(this, global_id, is_main_frame);
+ }
+ 
++namespace {
++
++base::FilePath NormalizeGargantuaPath(const char* value) {
++  base::FilePath path = base::FilePath::FromUTF8Unsafe(value);
++  if (path.EndsWithSeparator()) {
++    path = path.StripTrailingSeparators();
++  }
++  if (!path.IsAbsolute()) {
++    return path;
++  }
++
++  base::ScopedAllowBlockingForTesting allow_blocking;
++  const auto resolved_path = base::MakeAbsoluteFilePath(path);
++  if (!resolved_path.empty()) {
++    return resolved_path;
++  }
++  return path;
++}
++
++constexpr int kGargantuaExtensionLoadPending = 6;
++
++std::set<std::string>& GargantuaPendingExtensionLoads() {
++  static base::NoDestructor<std::set<std::string>> loads;
++  return *loads;
++}
++
++std::set<std::string>& GargantuaFailedExtensionLoads() {
++  static base::NoDestructor<std::set<std::string>> loads;
++  return *loads;
++}
++
++std::string GargantuaExtensionLoadKey(const base::FilePath& cache_path,
++                                      const std::string& extension_id) {
++  return cache_path.AsUTF8Unsafe() + "\n" + extension_id;
++}
++
++void OnGargantuaExtensionLoadComplete(
++    std::string load_key,
++    const extensions::Extension* extension,
++    const base::FilePath&,
++    const std::u16string&) {
++  GargantuaPendingExtensionLoads().erase(load_key);
++  if (extension) {
++    GargantuaFailedExtensionLoads().erase(load_key);
++  } else {
++    GargantuaFailedExtensionLoads().insert(std::move(load_key));
++  }
++}
++
++}  // namespace
++
++extern "C" CEF_EXPORT int gargantua_cef_extension_api_version() {
++  return 1;
++}
++
++extern "C" CEF_EXPORT int gargantua_cef_load_unpacked_extension(
++    const char* cache_path_utf8,
++    const char* extension_root_utf8,
++    char* extension_id_utf8,
++    size_t extension_id_capacity) {
++  constexpr size_t kExtensionIdCapacity = 33;
++
++  if (!cache_path_utf8 || !cache_path_utf8[0] || !extension_root_utf8 ||
++      !extension_root_utf8[0] || !extension_id_utf8 ||
++      extension_id_capacity < kExtensionIdCapacity) {
++    return 1;
++  }
++  if (!CEF_CURRENTLY_ON_UIT()) {
++    return 2;
++  }
++
++  const auto cache_path = NormalizeGargantuaPath(cache_path_utf8);
++  const auto extension_root = NormalizeGargantuaPath(extension_root_utf8);
++  if (!cache_path.IsAbsolute() || !extension_root.IsAbsolute()) {
++    return 1;
++  }
++
++  auto* browser_context = CefBrowserContext::FromCachePath(cache_path);
++  if (!browser_context || !browser_context->IsInitialized()) {
++    return 3;
++  }
++
++  const std::string extension_id =
++      crx_file::id_util::GenerateIdForPath(extension_root);
++  if (extension_id.size() + 1 > extension_id_capacity) {
++    return 5;
++  }
++  std::copy(extension_id.begin(), extension_id.end(), extension_id_utf8);
++  extension_id_utf8[extension_id.size()] = '\0';
++
++  auto* registry =
++      extensions::ExtensionRegistry::Get(browser_context->AsProfile());
++  if (registry && registry->GetExtensionById(
++                      extension_id, extensions::ExtensionRegistry::EVERYTHING)) {
++    return 0;
++  }
++
++  const std::string load_key =
++      GargantuaExtensionLoadKey(cache_path, extension_id);
++  if (GargantuaFailedExtensionLoads().erase(load_key) > 0) {
++    return 4;
++  }
++  if (GargantuaPendingExtensionLoads().contains(load_key)) {
++    return kGargantuaExtensionLoadPending;
++  }
++
++  auto installer =
++      extensions::UnpackedInstaller::Create(browser_context->AsProfile());
++  installer->set_completion_callback(base::BindOnce(
++      &OnGargantuaExtensionLoadComplete, load_key));
++  GargantuaPendingExtensionLoads().insert(load_key);
++  std::string loaded_extension_id;
++  if (!installer->LoadFromCommandLine(extension_root, &loaded_extension_id,
++                                      /*only_allow_apps=*/false) ||
++      loaded_extension_id != extension_id) {
++    GargantuaPendingExtensionLoads().erase(load_key);
++    GargantuaFailedExtensionLoads().insert(load_key);
++    return 4;
++  }
++
++  if (registry && registry->GetExtensionById(
++                      extension_id, extensions::ExtensionRegistry::EVERYTHING)) {
++    GargantuaPendingExtensionLoads().erase(load_key);
++    return 0;
++  }
++  return kGargantuaExtensionLoadPending;
++}
++
++extern "C" CEF_EXPORT int gargantua_cef_set_unpacked_extension_enabled(
++    const char* cache_path_utf8,
++    const char* extension_root_utf8,
++    int enabled,
++    char* extension_id_utf8,
++    size_t extension_id_capacity) {
++  constexpr size_t kExtensionIdCapacity = 33;
++
++  if (!cache_path_utf8 || !cache_path_utf8[0] || !extension_root_utf8 ||
++      !extension_root_utf8[0] || !extension_id_utf8 ||
++      extension_id_capacity < kExtensionIdCapacity ||
++      (enabled != 0 && enabled != 1)) {
++    return 1;
++  }
++  if (!CEF_CURRENTLY_ON_UIT()) {
++    return 2;
++  }
++
++  const auto cache_path = NormalizeGargantuaPath(cache_path_utf8);
++  const auto extension_root = NormalizeGargantuaPath(extension_root_utf8);
++  if (!cache_path.IsAbsolute() || !extension_root.IsAbsolute()) {
++    return 1;
++  }
++
++  auto* browser_context = CefBrowserContext::FromCachePath(cache_path);
++  if (!browser_context || !browser_context->IsInitialized()) {
++    return 3;
++  }
++
++  const std::string extension_id =
++      crx_file::id_util::GenerateIdForPath(extension_root);
++  auto* registry =
++      extensions::ExtensionRegistry::Get(browser_context->AsProfile());
++  const auto* extension = registry ? registry->GetExtensionById(
++      extension_id, extensions::ExtensionRegistry::EVERYTHING) : nullptr;
++  if (enabled) {
++    if (!extension) {
++      return gargantua_cef_load_unpacked_extension(
++          cache_path_utf8, extension_root_utf8, extension_id_utf8,
++          extension_id_capacity);
++    }
++  }
++
++  auto* registrar =
++      extensions::ExtensionRegistrar::Get(browser_context->AsProfile());
++  if (!registry || !registrar || !registrar->IsInitialized()) {
++    return 3;
++  }
++  if (enabled) {
++    registrar->EnableExtension(extension_id);
++  } else if (extension) {
++    registrar->DisableExtension(
++        extension_id,
++        {extensions::disable_reason::DISABLE_USER_ACTION});
++  }
++
++  std::copy(extension_id.begin(), extension_id.end(), extension_id_utf8);
++  extension_id_utf8[extension_id.size()] = '\0';
++  return 0;
++}
++
++extern "C" CEF_EXPORT int gargantua_cef_disable_all_unpacked_extensions(
++    const char* cache_path_utf8,
++    int* disabled_count) {
++  if (!cache_path_utf8 || !cache_path_utf8[0] || !disabled_count) {
++    return 1;
++  }
++  if (!CEF_CURRENTLY_ON_UIT()) {
++    return 2;
++  }
++
++  const auto cache_path = NormalizeGargantuaPath(cache_path_utf8);
++  if (!cache_path.IsAbsolute()) {
++    return 1;
++  }
++
++  auto* browser_context = CefBrowserContext::FromCachePath(cache_path);
++  if (!browser_context || !browser_context->IsInitialized()) {
++    return 3;
++  }
++  auto* registry =
++      extensions::ExtensionRegistry::Get(browser_context->AsProfile());
++  auto* registrar =
++      extensions::ExtensionRegistrar::Get(browser_context->AsProfile());
++  if (!registry || !registrar || !registrar->IsInitialized()) {
++    return 3;
++  }
++
++  std::vector<std::string> extension_ids;
++  for (const auto& extension : registry->enabled_extensions()) {
++    if (extension->location() ==
++        extensions::mojom::ManifestLocation::kCommandLine) {
++      extension_ids.push_back(extension->id());
++    }
++  }
++  for (const auto& extension_id : extension_ids) {
++    registrar->DisableExtension(
++        extension_id,
++        {extensions::disable_reason::DISABLE_USER_ACTION});
++  }
++  *disabled_count = static_cast<int>(extension_ids.size());
++  return 0;
++}
++
+ // static
+ CefRefPtr<CefRequestContextImpl>
+ CefRequestContextImpl::GetOrCreateRequestContext(Config&& config) {

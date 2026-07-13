@@ -1,0 +1,83 @@
+# 初期実装の要件トレーサビリティ
+
+最終更新: 2026-07-13
+
+この表は、コードで動作する初期macOS実装、同梱済みCEFの境界、release前のhardeningを区別する。未同梱のServoを利用可能と偽装せず、対応adapterが実際に接続されたときだけcapabilityを公開する。
+
+## エンジンとBrowser Core
+
+| 要件 | 初期実装 | 状態 |
+|---|---|---|
+| WebKit adapter | `WKWebView`、profile別`WKWebsiteDataStore`、native surface、navigation、permission、download、automation | 動作。ephemeral profileは全tabで一つのnon-persistent storeを共有し、dashboardは通常閲覧storeと分けたrevision別non-persistent storeで描画する |
+| Chromium adapter | 固定・検証済みCEF、versioned C ABI、native child `NSView`、profile別`CefRequestContext`、navigation、input、automation | 動作。外部Chrome、headless screenshot surface、CDP sidecarは使わない。dashboard revisionは通常profileのpersistent contextから分けたin-memory contextで描画する |
+| 配布版Chromium | CEF Framework、Objective-C++ bridge、5種類のHelper app、license、nested signing、capability gate | 開発署名buildとして動作。universal packaging、Developer ID/notarization、App Sandbox適用範囲がrelease gate |
+| engine plugin | manifest DTO、ABI version、length-prefixed message codec、bundle外path拒否、Servo promotion gate | schema/codecのみ。`signatureRequirement`検証、digest list、code identity、host launcher/handshakeは未実装で、discovery結果はEngineRegistryへ接続しない |
+| engine非依存Core | profile、window、tab、history、bookmark、download、permission、dashboard、extension、routing | 動作 |
+| capability | opaqueな`EngineCapability`とformat固有load capability。未接続機能はmanagerで明示拒否 | 動作 |
+| engine switch | sourceを維持した二相commit、同URL、L2参照metadata、失敗rollback、履歴抑止 | HTTP(S)とdashboardで動作。dashboardはlogical URLを維持したままWebKit/Chromium間で再構築する。L2参照はpin/leaseではなく、HTTP proxy cache hitを利用するbest-effort metadata。page単位reuse reportは未実装 |
+| 二層cache | engine native L1 + profile partition付き認証loopback proxy/L2 HTTP cache | HTTP GETの限定実装。`no-store`/private/credential、freshness、対応可能な`Vary`を検査し、206/未知`Vary`は保存しない。top-level-site partition、validator再検証、完全なRFC 9111 corpusは未実装。blind HTTPS CONNECT bodyは共有しない |
+
+## プロフィール、ダッシュボード、データ
+
+| 要件 | 初期実装 | 状態 |
+|---|---|---|
+| 任意数profile | 作成、名前変更、preferred engine、削除、profile別native store/DB/cache/dashboard/extension | 動作。削除中tombstoneで新規tab/data/workspace/processを拒否し、進行中session/proxy/editor/terminalをdrainしてからprivate stateを消す。失敗時はprofileを残してgateを解除し再試行可能。export付き多service transactionとaudit retention policyは未実装 |
+| URL routing | exact/origin/host/path/scheme rule、明示default、競合時chooser | 動作 |
+| 外部URL chooser | app URL event、Finder Internet Location、アプリ内gatewayへ接続したCLI/MCPで、明示rule/defaultがなければchooser。HTTP(S)/host/長さ/credentialをbrokerで再検証し、cancel、0-profile作成導線、要求元表示、queue上限/期限を持つ | アプリ内flowで動作。standalone headless serverにはchooser UIがない |
+| dashboard customization | `index.html`を含むHTML/CSS/JS directoryを検証し、profile専用revisionへ取り込み、profile別loopback originから選択engineへ配信 | WebKit/Chromium双方で動作。WebKit固有内部ページではなく指定engineの通常HTML/JSとして描画する。logical/physical URL mapping、private renderer storage、Host/token/openat/size/deadline/CSP/navigation gateを持つ。asset digestとowner書換不能なimmutable manifestは未実装 |
+| dashboard API | bookmark、history、profile内tab、structured data、workspace tree/read/search/write、agent statusを個別grantでbroker | WebKit reply bridge／Chromium Runtime bindingで動作。live tab/session、profile、dashboard ID、asset revisionを検証し、asset revision更新時はgrantを継承しない。agent invoke、data quotaは未実装 |
+| SQLite | checksum migration、foreign key、profile query boundary、owner/namespace/schema version/permission metadata付き任意JSON | owner/profile/namespaceとoperation scopeは強制。recordごとに任意ACLを設定するAPI、quota/CASは未実装。`data.list/query`はnamespace必須 |
+| browser library | history transition、bookmark、download metadata、権限のprofile永続化と設定UI | 動作 |
+
+## Workspace、外部操作、拡張機能
+
+| 要件 | 初期実装 | 状態 |
+|---|---|---|
+| Workspace Broker | NSOpenPanel、security-scoped bookmark、root FD固定、`openat(O_NOFOLLOW)` component walk、device/inode/hardlink検査、tree/read/write/search/diff | 動作。root device/inodeを永続化し、metadata更新とrevoke rollbackでも元FD authorityを保持する。復元時にidentityを証明できないgrantはstickyな再選択必須状態にし、同pathの別inodeへ自動再bindしない。writeは固定parent FD内のowner-private tempを`fsync`して`renameat`し、既存modeからset-id bitsを除いて保持する。cross-device mountは別root grantがない限り辿らない |
+| terminal | shellを介さないallowlist command、cwd/env/output/time limit、専用grant、workspace/profile別process・子孫追跡とshutdown/revoke回収 | 動作。権限縮小時は新規起動を先にgateして既存processを回収し、再付与の永続化後だけgateを解除する。PIDとkernel start timeを照合して無関係な再利用PIDをsignalしない |
+| OpenVSCode Server | user-selected executableのSHA-256 pin、workspace別process、loopback/random token、`0600` token file、専用アプリ内surface | 動作。binaryの自動取得はしない。起動待機中、権限縮小、shutdown/revoke中の再起動を拒否して確認済み子孫だけを回収する |
+| HTTP/WebSocket | IPv4 loopback、Bearer、instance ID、Host/Origin/peer検査、scope/resource/origin boundary、connection/in-flight/body/frame/assembly/idle/lifetime上限 | 動作。principal/operation別rate quota、handler execution deadline/cancellation、Keychain token rotationは未実装 |
+| CLI/MCP | owner-only token、CLI、read-only MCP既定、mutation tool opt-in | アプリ内gatewayはdiscovery可能。standaloneの別rootは明示endpointが必要。短期step-up token発行は未実装で、`--allow-mutations`だけでは権限を増やさない |
+| page agent | HTML取得、evaluate、click/type/scroll、screenshot、engine capability gate | 動作 |
+| audit | request単位の認証・認可・開始・成功・失敗をSQLiteへ保存し、専用`audit.read` commandで照会 | phase/command/principal ID/remoteは保存。Runtime解決済みのprincipal kind、transport、profile、具体resourceを一つのcanonical traceへ結ぶ処理は未実装で、現状のaction/resource/profile filterは手動追加event以外では限定的 |
+| extension manager | Chromium/WebKit/Gargantua manifest取込、managed copy、profile binding、enable、権限、互換性、update再同意。data/page/workspace/DevToolsとnetwork/agent authorization gateをprofile単位でbroker | manager/brokerは動作。external network/agentの具体clientとGargantua extension hostは未実装 |
+| native extension execution | Chromeはcustom CEF private ABI、WebKitは`WKWebExtensionController`へ接続するformat adapter gate | Chrome側はprofile別設定、managed package同期、全unpacked無効化後の許可済み集合再適用、CEF patch/build/package provenance、実CEF profileでload/実行/profile分離/disable/re-enable/resetを確認するarchitecture別conformance hostとreceipt gateまで実装。現行`cef.version.json`はupstream binaryのためloader capabilityは明示unavailableで、arm64/x86_64 custom artifactの実ビルドとconformance実行後に切替える。WebKit native loaderは未実装 |
+
+## プロセス境界
+
+初期previewで実際に別processになるもの:
+
+- WebKit renderer/network process（WebKit管理）
+- CEF管理のChromium renderer/network/GPU/storage Helper process
+- workspace単位のOpenVSCode Server
+- isolated headless root専用のstandalone Automation/Agent Server、CLI、MCP
+- main appへ動的linkされるCEF bridgeと、署名済みの5種類のCEF Helper app
+
+Core/Data、Network Service、アプリ内Automation Gatewayは初期Swift composition内でactor分離されている。Developer ID配布版でのcode-signing/audit-token強制境界は、公開command schemaを変えずData/Workspace/Automation/Networkの順にNSXPCへ移す。CEFのrenderer/network/GPU/storage分離はCEFの署名済みHelper appが担う。詳細は[ADR-0003](ADR-0003-process-and-ipc.md)と[Roadmap](Roadmap.md)を参照する。
+
+CEFの外部trafficは認証付きloopback proxyを通す。Chromium Network Serviceがbrowser生成前に接続して認証callbackを発火できない場合に限り、socketのTCP tuple、main appの直接child PID、bundle内Helperのexact path、designated code requirement、running code validityを照合してcredentialless requestを許可する。headerがある場合は常にtokenを検証する。
+
+primary data rootにはowner-only process leaseを置き、同一processを含む二つ目のRuntime openを
+SQLite接続・download recovery・cache初期化より前に拒否する。standalone serverのdefault rootは
+アプリrootと分離され、`Gargantua.app`のrootを指定しての起動も拒否される。live browser stateの
+外部操作は必ずアプリ内gatewayへ接続する。
+
+`make app`が生成するartifactはInfo.plistで`GargantuaBuildFlavor=cef`、
+`GargantuaEmbeddedCEF=true`と明示する。CEF revision/SHA-256、license digest、Framework/Helper、
+Keychain service marker、nested signatureをbuildと検証scriptで強制する。Developer ID/notarization、
+universal packaging、App Sandbox適用範囲、engine pluginの署名・digest gateはrelease blockerである。
+
+`Gargantua.xcodeproj`はexact pinしたXcodeGenから生成するnative Application targetを持ち、Cmd+Bで
+UI本体とdashboard資源を含む`Gargantua.app`を生成する。`project.yml`とSwiftPMのApp依存モデル、
+二回生成の決定性、commit対象projectとの差分、実際の`xcodebuild`をCI gateにする。CLI/MCP、
+standalone agent、CEF bridge/Framework/Helperを同梱してnested signingまで検証する完全なbuildは`make app`が担う。
+Team IDを持たないad-hoc Hardened Runtime署名ではXcodeの分割`debug.dylib`をlibrary validationが
+同一teamと認識できないため、native targetは`ENABLE_DEBUG_DYLIB=NO`で単一実行ファイル化する。
+
+## 意図的な非目標
+
+- DOM、JavaScript heap、WebSocket、file input、POST bodyをengine間で移送しない。
+- TLSを終端して全HTTPS responseを強制共有しない。
+- Chrome Web Store/Safari extensionの完全互換を名乗らない。
+- userの既存Chrome profileやDevTools sessionへattachしない。
+- 未検証ServoをWebKit/Chromiumと同格表示しない。

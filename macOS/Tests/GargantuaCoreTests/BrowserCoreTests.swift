@@ -1,0 +1,390 @@
+import Foundation
+import XCTest
+@testable import GargantuaCore
+
+final class BrowserCoreTests: XCTestCase {
+    func testAddressNavigationKeepsCurrentEngineWithinProfileAndUsesExplicitRoutingChoices() {
+        let currentProfileID = ProfileID()
+        let otherProfileID = ProfileID()
+
+        XCTAssertEqual(
+            AddressNavigationEnginePolicy.resolve(
+                ruledEngineID: nil,
+                currentProfileID: currentProfileID,
+                currentEngineID: .chromium,
+                targetProfileID: currentProfileID,
+                targetPreferredEngineID: .webkit
+            ),
+            .chromium,
+            "A dashboard search must remain on the engine selected for its current tab"
+        )
+        XCTAssertEqual(
+            AddressNavigationEnginePolicy.resolve(
+                ruledEngineID: nil,
+                currentProfileID: currentProfileID,
+                currentEngineID: .chromium,
+                targetProfileID: otherProfileID,
+                targetPreferredEngineID: .webkit
+            ),
+            .webkit
+        )
+        XCTAssertEqual(
+            AddressNavigationEnginePolicy.resolve(
+                ruledEngineID: .chromium,
+                currentProfileID: currentProfileID,
+                currentEngineID: .webkit,
+                targetProfileID: otherProfileID,
+                targetPreferredEngineID: .webkit
+            ),
+            .chromium
+        )
+    }
+
+    func testExternalOpenRequiresSelectionWithoutExplicitConfiguration() async throws {
+        let state = EngineIndependentBrowserState()
+        let first = BrowserProfile(name: "Personal", createdAt: Date(timeIntervalSince1970: 1))
+        let second = BrowserProfile(name: "Work", createdAt: Date(timeIntervalSince1970: 2))
+        try await state.addProfile(first)
+        try await state.addProfile(second)
+
+        let request = ExternalOpenRequest(
+            url: try XCTUnwrap(URL(string: "https://example.com")),
+            source: .airDrop
+        )
+        let decision = await state.resolveExternalOpen(request)
+
+        guard case .requiresUserSelection(let ids, let engine, let rule) = decision else {
+            return XCTFail("An unconfigured external open must require user selection")
+        }
+        XCTAssertEqual(ids, [first.id, second.id])
+        XCTAssertNil(engine)
+        XCTAssertNil(rule)
+    }
+
+    func testOnlyExplicitlyApprovedURLRuleIsApplied() async throws {
+        let profile = BrowserProfile(name: "Compatibility")
+        let state = EngineIndependentBrowserState(
+            externalOpenPolicy: ExternalOpenPolicy(urlRuleHandling: .explicitlyEnabled)
+        )
+        try await state.addProfile(profile)
+        let unapproved = URLRoutingRule(
+            pattern: .host("legacy.example", includeSubdomains: true),
+            profileID: profile.id,
+            engineID: .chromium,
+            priority: 100,
+            wasExplicitlyApproved: false
+        )
+        try await state.upsertURLRule(unapproved)
+        let request = ExternalOpenRequest(
+            url: try XCTUnwrap(URL(string: "https://app.legacy.example/path")),
+            source: .externalApplication(bundleIdentifier: "com.example.sender")
+        )
+
+        guard case .requiresUserSelection = await state.resolveExternalOpen(request) else {
+            return XCTFail("Unapproved rules must not route external URLs")
+        }
+
+        var approved = unapproved
+        approved.wasExplicitlyApproved = true
+        try await state.upsertURLRule(approved)
+        let resolved = await state.resolveExternalOpen(request)
+        guard case .resolved(let profileID, let engineID, let ruleID, let reason) = resolved else {
+            return XCTFail("Approved rule should resolve")
+        }
+        XCTAssertEqual(profileID, profile.id)
+        XCTAssertEqual(engineID, .chromium)
+        XCTAssertEqual(ruleID, approved.id)
+        XCTAssertEqual(reason, .explicitURLRule)
+    }
+
+    func testConflictingRulesAtTheSamePriorityRequireSelection() async throws {
+        let state = EngineIndependentBrowserState()
+        let first = BrowserProfile(name: "First")
+        let second = BrowserProfile(name: "Second")
+        try await state.addProfile(first)
+        try await state.addProfile(second)
+        try await state.upsertURLRule(.init(
+            pattern: .host("example.com", includeSubdomains: true),
+            profileID: first.id,
+            priority: 50,
+            wasExplicitlyApproved: true
+        ))
+        try await state.upsertURLRule(.init(
+            pattern: .host("example.com", includeSubdomains: true),
+            profileID: second.id,
+            priority: 50,
+            wasExplicitlyApproved: true
+        ))
+        try await state.setExternalOpenPolicy(.init(urlRuleHandling: .explicitlyEnabled))
+
+        let decision = await state.resolveExternalOpen(.init(
+            url: URL(string: "https://example.com")!,
+            source: .airDrop
+        ))
+        guard case let .requiresUserSelection(ids, _, matchedRule) = decision else {
+            return XCTFail("Conflicting rules must not choose a profile")
+        }
+        XCTAssertEqual(Set(ids), [first.id, second.id])
+        XCTAssertNil(matchedRule)
+    }
+
+    func testEngineSwitchCarriesURLAndSharedResourcesUntilCommit() async throws {
+        let t0 = Date(timeIntervalSince1970: 100)
+        let t1 = Date(timeIntervalSince1970: 101)
+        let t2 = Date(timeIntervalSince1970: 102)
+        let state = EngineIndependentBrowserState()
+        let profile = BrowserProfile(name: "Test", preferredEngine: .webkit, createdAt: t0, updatedAt: t0)
+        try await state.addProfile(profile)
+        let window = try await state.createWindow(profileID: profile.id, at: t0)
+        let tab = try await state.openTab(
+            in: window.id,
+            url: try XCTUnwrap(URL(string: "https://example.com")),
+            at: t0
+        )
+        let resource = SharedResourceReference(
+            cacheKey: "sha256:abc",
+            url: try XCTUnwrap(URL(string: "https://example.com/app.js")),
+            contentHash: "abc",
+            validationTag: "etag"
+        )
+        try await state.updateNavigation(
+            tabID: tab.id,
+            url: try XCTUnwrap(URL(string: "https://example.com/page")),
+            title: "Example",
+            loadingState: .complete,
+            sharedResources: [resource],
+            at: t1
+        )
+
+        let plan = try await state.prepareEngineSwitch(tabID: tab.id, to: .chromium, at: t2)
+        XCTAssertEqual(plan.sourceEngineID, .webkit)
+        XCTAssertEqual(plan.targetEngineID, .chromium)
+        XCTAssertEqual(plan.url.absoluteString, "https://example.com/page")
+        XCTAssertEqual(plan.sharedResources, [resource])
+        let beforeCommit = await state.tab(id: tab.id)
+        XCTAssertEqual(beforeCommit?.engineID, .webkit)
+
+        try await state.commitEngineSwitch(plan, at: t2)
+        let afterCommit = await state.tab(id: tab.id)
+        XCTAssertEqual(afterCommit?.engineID, .chromium)
+    }
+
+    func testDashboardEngineSwitchKeepsItsLogicalURLAndDoesNotCreateHistory() async throws {
+        let state = EngineIndependentBrowserState()
+        let profile = BrowserProfile(name: "Dashboard", preferredEngine: .webkit)
+        try await state.addProfile(profile)
+        let window = try await state.createWindow(profileID: profile.id)
+        let dashboardURL = try XCTUnwrap(URL(
+            string: "gargantua-dashboard://\(profile.id.description)/index.html"
+        ))
+        let tab = try await state.openTab(
+            in: window.id,
+            url: dashboardURL,
+            engineID: .webkit
+        )
+
+        let plan = try await state.prepareEngineSwitch(tabID: tab.id, to: .chromium)
+        XCTAssertEqual(plan.url, dashboardURL)
+        try await state.commitEngineSwitch(plan)
+
+        let snapshot = await state.snapshot()
+        XCTAssertEqual(snapshot.tabs.first(where: { $0.id == tab.id })?.url, dashboardURL)
+        XCTAssertEqual(snapshot.tabs.first(where: { $0.id == tab.id })?.engineID, .chromium)
+        XCTAssertTrue(snapshot.history.isEmpty)
+    }
+
+    func testDashboardEngineSwitchRejectsAReplacedAssetRevisionAtomically() async throws {
+        let state = EngineIndependentBrowserState()
+        let profile = BrowserProfile(name: "Dashboard", preferredEngine: .webkit)
+        try await state.addProfile(profile)
+        let original = DashboardDefinition(
+            profileID: profile.id,
+            name: "Home",
+            assetRevision: "revision-a"
+        )
+        try await state.upsertDashboard(original)
+        let window = try await state.createWindow(profileID: profile.id)
+        let dashboardURL = try XCTUnwrap(URL(
+            string: "gargantua-dashboard://\(profile.id.description)/index.html"
+        ))
+        let tab = try await state.openTab(in: window.id, url: dashboardURL, engineID: .webkit)
+        let plan = try await state.prepareEngineSwitch(tabID: tab.id, to: .chromium)
+
+        var replacement = original
+        replacement.assetRevision = "revision-b"
+        try await state.upsertDashboard(replacement)
+        let expectation = DashboardRevisionExpectation(
+            profileID: profile.id,
+            dashboardID: original.id,
+            assetRevision: "revision-a"
+        )
+
+        do {
+            try await state.commitEngineSwitch(plan, expectedDashboard: expectation)
+            XCTFail("A target built from stale dashboard code must not commit")
+        } catch let error as BrowserCoreError {
+            XCTAssertEqual(error, .staleEngineSwitch(plan.id))
+        }
+        let currentTab = await state.tab(id: tab.id)
+        XCTAssertEqual(currentTab?.engineID, .webkit)
+    }
+
+    func testNavigationInvalidatesPendingEngineSwitch() async throws {
+        let state = EngineIndependentBrowserState()
+        let profile = BrowserProfile(name: "Test")
+        try await state.addProfile(profile)
+        let window = try await state.createWindow(profileID: profile.id)
+        let tab = try await state.openTab(
+            in: window.id,
+            url: try XCTUnwrap(URL(string: "https://example.com"))
+        )
+        let plan = try await state.prepareEngineSwitch(tabID: tab.id, to: .chromium)
+        try await state.updateNavigation(
+            tabID: tab.id,
+            url: try XCTUnwrap(URL(string: "https://example.com/new")),
+            title: "New",
+            loadingState: .complete,
+            sharedResources: []
+        )
+
+        do {
+            try await state.commitEngineSwitch(plan)
+            XCTFail("Stale switch should fail")
+        } catch let error as BrowserCoreError {
+            XCTAssertEqual(error, .staleEngineSwitch(plan.id))
+        }
+    }
+
+    func testExplicitDenyOverridesAllow() throws {
+        let profileID = ProfileID()
+        let actor = ActorIdentity.mcp(agentID: "test-agent")
+        let allow = PermissionGrant(
+            subject: actor,
+            profileID: profileID,
+            scope: .pageControl,
+            resource: .profile(profileID),
+            decision: .allow,
+            grantedBy: .user("owner")
+        )
+        let deny = PermissionGrant(
+            subject: actor,
+            profileID: profileID,
+            scope: .pageControl,
+            resource: .profile(profileID),
+            decision: .deny,
+            grantedBy: .user("owner")
+        )
+
+        let result = PermissionEvaluator.evaluate(
+            subject: actor,
+            profileID: profileID,
+            scope: .pageControl,
+            resource: .tab(TabID()),
+            grants: [allow, deny]
+        )
+        XCTAssertEqual(result, .denied(.explicitlyDenied(deny.id)))
+    }
+
+    func testJSONValueAndNamespaceRoundTrip() throws {
+        let namespace = try DataNamespace(rawValue: "com.example.dashboard")
+        let value = JSONValue.object([
+            "enabled": .bool(true),
+            "items": .array([.number(1), .string("two")])
+        ])
+        let encoder = JSONEncoder()
+        let data = try encoder.encode([namespace.rawValue: value])
+        let decoded = try JSONDecoder().decode([String: JSONValue].self, from: data)
+        XCTAssertEqual(decoded[namespace.rawValue], value)
+        XCTAssertThrowsError(try DataNamespace(rawValue: "invalid namespace"))
+        XCTAssertThrowsError(try DataNamespace(rawValue: "com.example.設定"))
+    }
+
+    func testUnsafeNavigationReplayBlocksEngineSwitchUntilASafeGETCompletes() async throws {
+        let state = EngineIndependentBrowserState()
+        let profile = BrowserProfile(name: "Replay safety")
+        try await state.addProfile(profile)
+        let window = try await state.createWindow(profileID: profile.id)
+        let url = try XCTUnwrap(URL(string: "https://example.com/form-result"))
+        let tab = try await state.openTab(in: window.id, url: url, engineID: .webkit)
+        try await state.updateNavigation(
+            tabID: tab.id,
+            url: url,
+            title: "Submitted",
+            loadingState: .complete,
+            sharedResources: [],
+            replaySafety: .prohibited
+        )
+        do {
+            _ = try await state.prepareEngineSwitch(tabID: tab.id, to: .chromium)
+            XCTFail("POST/form state must not be replayed as GET in another engine")
+        } catch let error as BrowserCoreError {
+            XCTAssertEqual(error, .unsafeNavigationReplay(tab.id, .prohibited))
+        }
+
+        try await state.updateNavigation(
+            tabID: tab.id,
+            url: url,
+            title: "Safe",
+            loadingState: .complete,
+            sharedResources: [],
+            replaySafety: .safeGET
+        )
+        let plan = try await state.prepareEngineSwitch(tabID: tab.id, to: .chromium)
+        XCTAssertEqual(plan.replaySafety, .safeGET)
+    }
+
+    func testAddressNavigationAppliesOnlyUniqueExplicitURLRulesAndNeverExternalDefault() async throws {
+        let current = BrowserProfile(name: "Current", createdAt: Date(timeIntervalSince1970: 1))
+        let work = BrowserProfile(name: "Work", createdAt: Date(timeIntervalSince1970: 2))
+        let unmatched = try XCTUnwrap(URL(string: "https://unmatched.example"))
+        let matched = try XCTUnwrap(URL(string: "https://docs.example/page"))
+        let unique = URLRoutingRule(
+            pattern: .host("docs.example", includeSubdomains: false),
+            profileID: nil,
+            engineID: .chromium,
+            priority: 10,
+            wasExplicitlyApproved: true,
+            createdAt: Date(timeIntervalSince1970: 1)
+        )
+        let noRule = AddressNavigationResolver.resolve(
+            url: unmatched,
+            currentProfileID: current.id,
+            profiles: [current, work],
+            rules: [unique],
+            ruleHandling: .explicitlyEnabled
+        )
+        XCTAssertEqual(noRule, .resolved(profileID: current.id, engineID: nil, matchedRuleID: nil))
+        XCTAssertEqual(
+            AddressNavigationResolver.resolve(
+                url: matched,
+                currentProfileID: current.id,
+                profiles: [current, work],
+                rules: [unique],
+                ruleHandling: .explicitlyEnabled
+            ),
+            .resolved(profileID: current.id, engineID: .chromium, matchedRuleID: unique.id)
+        )
+
+        let conflicting = URLRoutingRule(
+            pattern: .host("docs.example", includeSubdomains: false),
+            profileID: work.id,
+            engineID: .webkit,
+            priority: 10,
+            wasExplicitlyApproved: true,
+            createdAt: Date(timeIntervalSince1970: 2)
+        )
+        let conflict = AddressNavigationResolver.resolve(
+            url: matched,
+            currentProfileID: current.id,
+            profiles: [current, work],
+            rules: [unique, conflicting],
+            ruleHandling: .explicitlyEnabled
+        )
+        guard case let .conflictingRules(profileIDs, suggestedEngine) = conflict else {
+            XCTFail("Expected conflicting top-priority URL rules")
+            return
+        }
+        XCTAssertEqual(profileIDs, [current.id, work.id])
+        XCTAssertNil(suggestedEngine)
+    }
+}

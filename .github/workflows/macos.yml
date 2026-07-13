@@ -1,0 +1,58 @@
+name: macOS
+
+on:
+  push:
+    paths:
+      - "macOS/**"
+      - ".gitattributes"
+      - ".github/workflows/macos.yml"
+  pull_request:
+    paths:
+      - "macOS/**"
+      - ".gitattributes"
+      - ".github/workflows/macos.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-package:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: macOS
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Verify generated Xcode project is current
+        run: make xcodegen-check
+      - name: Inspect generated Xcode project
+        run: xcodebuild -list -json -project Gargantua.xcodeproj
+      - name: Build native Xcode application target
+        run: |
+          xcodebuild \
+            -project Gargantua.xcodeproj \
+            -scheme Gargantua \
+            -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/Gargantua-Xcode" \
+            build
+          XCODE_APP="$RUNNER_TEMP/Gargantua-Xcode/Build/Products/Debug/Gargantua.app"
+          ./scripts/verify-xcode-app.sh "$XCODE_APP"
+      - name: Verify Core dependency boundary
+        run: |
+          if rg -n '^import (AppKit|SwiftUI|WebKit|CSQLite|SQLite3|Network)$' Sources/GargantuaCore; then
+            echo "GargantuaCore imported an OS, UI, engine, database, or transport framework" >&2
+            exit 1
+          fi
+      - name: Build with warnings as errors
+        run: swift build -Xswiftc -warnings-as-errors
+      - name: Test with warnings as errors
+        run: swift test -Xswiftc -warnings-as-errors
+      - name: Build signed preview app
+        run: make app
+      - name: Verify bundle signature and metadata
+        run: |
+          codesign --verify --deep --strict --verbose=2 .build/app/Gargantua.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' .build/app/Gargantua.app/Contents/Info.plist)" = Gargantua

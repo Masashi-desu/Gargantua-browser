@@ -1,0 +1,145 @@
+import Foundation
+import GargantuaCore
+
+public struct StructuredDataQuery: Hashable, Codable, Sendable {
+    public var profileID: ProfileID
+    public var namespace: DataNamespace?
+    public var owner: StructuredDataOwner?
+    public var minimumSchemaVersion: UInt?
+    public var limit: Int
+
+    public init(
+        profileID: ProfileID,
+        namespace: DataNamespace? = nil,
+        owner: StructuredDataOwner? = nil,
+        minimumSchemaVersion: UInt? = nil,
+        limit: Int = 1_000
+    ) {
+        self.profileID = profileID
+        self.namespace = namespace
+        self.owner = owner
+        self.minimumSchemaVersion = minimumSchemaVersion
+        self.limit = limit
+    }
+}
+
+public struct AuditQuery: Hashable, Codable, Sendable {
+    public var profileID: ProfileID?
+    public var actor: ActorIdentity?
+    public var action: String?
+    public var resourceKind: String?
+    public var since: Date?
+    public var until: Date?
+    public var limit: Int
+
+    public init(
+        profileID: ProfileID? = nil,
+        actor: ActorIdentity? = nil,
+        action: String? = nil,
+        resourceKind: String? = nil,
+        since: Date? = nil,
+        until: Date? = nil,
+        limit: Int = 1_000
+    ) {
+        self.profileID = profileID
+        self.actor = actor
+        self.action = action
+        self.resourceKind = resourceKind
+        self.since = since
+        self.until = until
+        self.limit = limit
+    }
+}
+
+public struct SQLiteDatabaseConfiguration: Hashable, Codable, Sendable {
+    public var schemaVersion: Int
+    public var journalMode: String
+    public var synchronousLevel: Int
+    public var foreignKeysEnabled: Bool
+
+    public init(schemaVersion: Int, journalMode: String, synchronousLevel: Int, foreignKeysEnabled: Bool) {
+        self.schemaVersion = schemaVersion
+        self.journalMode = journalMode
+        self.synchronousLevel = synchronousLevel
+        self.foreignKeysEnabled = foreignKeysEnabled
+    }
+}
+
+/// Persistence interface consumed by Browser Core services, independent of SQLite implementation details.
+public protocol BrowserRepository: Sendable {
+    func databaseConfiguration() async throws -> SQLiteDatabaseConfiguration
+
+    func saveProfile(_ value: BrowserProfile) async throws
+    func profile(id: ProfileID) async throws -> BrowserProfile?
+    func profiles() async throws -> [BrowserProfile]
+    func deleteProfile(id: ProfileID) async throws
+
+    func saveWindow(_ value: BrowserWindow) async throws
+    func window(id: WindowID) async throws -> BrowserWindow?
+    func windows(profileID: ProfileID) async throws -> [BrowserWindow]
+    func deleteWindow(id: WindowID) async throws
+
+    func saveTab(_ value: BrowserTab) async throws
+    /// Atomically persists the tab row and the window payload that references it.
+    func saveTab(_ tab: BrowserTab, with window: BrowserWindow) async throws
+    func tab(id: TabID) async throws -> BrowserTab?
+    func tabs(windowID: WindowID) async throws -> [BrowserTab]
+    func deleteTab(id: TabID) async throws
+    /// Atomically removes a tab and persists the owning window's updated tab list.
+    func deleteTab(id: TabID, saving window: BrowserWindow) async throws
+
+    /// Atomically persists the visible tab state and its optional idempotent history entry.
+    func saveNavigation(_ tab: BrowserTab, historyEntry: HistoryEntry?) async throws
+    /// Compensates a Core-side apply failure after a durable navigation write.
+    func restoreNavigation(
+        _ tab: BrowserTab,
+        previousHistoryEntry: HistoryEntry?,
+        removingHistoryEntry id: HistoryEntryID?
+    ) async throws
+
+    func saveHistoryEntry(_ value: HistoryEntry) async throws
+    func history(profileID: ProfileID, limit: Int) async throws -> [HistoryEntry]
+    func deleteHistory(profileID: ProfileID) async throws
+
+    func saveBookmark(_ value: Bookmark) async throws
+    func bookmark(id: BookmarkID) async throws -> Bookmark?
+    func bookmarks(profileID: ProfileID) async throws -> [Bookmark]
+    func deleteBookmark(id: BookmarkID) async throws
+
+    func saveDownload(_ value: BrowserDownload) async throws
+    func download(id: DownloadID) async throws -> BrowserDownload?
+    func downloads(profileID: ProfileID, limit: Int) async throws -> [BrowserDownload]
+
+    func savePermissionGrant(_ value: PermissionGrant) async throws
+    /// Atomically persists all grants, or none if any row fails validation or storage.
+    func savePermissionGrants(_ values: [PermissionGrant]) async throws
+    func permissionGrants() async throws -> [PermissionGrant]
+    func permissionGrants(subject: ActorIdentity, profileID: ProfileID?) async throws -> [PermissionGrant]
+    func deletePermissionGrant(id: PermissionGrantID) async throws
+
+    func saveURLRule(_ value: URLRoutingRule) async throws
+    func urlRules() async throws -> [URLRoutingRule]
+    func deleteURLRule(id: URLRuleID) async throws
+    func saveExternalOpenPolicy(_ value: ExternalOpenPolicy) async throws
+    func externalOpenPolicy() async throws -> ExternalOpenPolicy
+
+    func saveDashboard(_ value: DashboardDefinition) async throws
+    func dashboard(profileID: ProfileID) async throws -> DashboardDefinition?
+
+    func saveExtension(_ value: BrowserExtensionMetadata) async throws
+    func extensions(profileID: ProfileID?) async throws -> [BrowserExtensionMetadata]
+    func deleteExtension(id: ExtensionID) async throws
+
+    func putArbitraryData(_ value: ArbitraryDataRecord) async throws
+    func arbitraryData(
+        profileID: ProfileID,
+        namespace: DataNamespace,
+        owner: StructuredDataOwner,
+        key: String
+    ) async throws -> ArbitraryDataRecord?
+    func arbitraryData(matching query: StructuredDataQuery) async throws -> [ArbitraryDataRecord]
+    func deleteArbitraryData(id: ArbitraryDataRecordID) async throws
+
+    func appendAuditEvent(_ value: AuditEvent) async throws
+    func auditEvents(matching query: AuditQuery) async throws -> [AuditEvent]
+}
