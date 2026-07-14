@@ -1,3 +1,4 @@
+import AppKit
 import GargantuaCore
 import GargantuaEngine
 import SwiftUI
@@ -77,7 +78,7 @@ struct BrowserShellView: View {
         }
         .padding(.leading, 84)
         .padding(.trailing, 12)
-        .frame(width: width, height: 40, alignment: .bottom)
+        .frame(width: width, height: BrowserChromeStyle.titleBarHeight, alignment: .bottom)
         .background {
             ZStack {
                 Rectangle().fill(.ultraThinMaterial)
@@ -86,6 +87,9 @@ struct BrowserShellView: View {
                     startPoint: .leading,
                     endPoint: .trailing
                 )
+                WindowButtonCenteringView(titleBarHeight: BrowserChromeStyle.titleBarHeight)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -93,23 +97,25 @@ struct BrowserShellView: View {
     private var titleBarTabs: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .bottom, spacing: 0) {
-                ForEach(model.activeTabs) { tab in
-                    TabChip(
-                        tab: tab,
-                        isSelected: !model.isSettingsTabSelected && model.selectedTabID == tab.id,
-                        select: { Task { await model.selectTab(tab.id) } },
-                        close: { Task { await model.closeTab(tab.id) } }
-                    )
-                    .padding(.top, 4)
-                }
+                HStack(alignment: .bottom, spacing: BrowserChromeStyle.tabSpacing) {
+                    ForEach(model.activeTabs) { tab in
+                        TabChip(
+                            tab: tab,
+                            isSelected: !model.isSettingsTabSelected && model.selectedTabID == tab.id,
+                            select: { Task { await model.selectTab(tab.id) } },
+                            close: { Task { await model.closeTab(tab.id) } }
+                        )
+                        .padding(.top, 4)
+                    }
 
-                if model.isSettingsTabOpen {
-                    SettingsTabChip(
-                        isSelected: model.isSettingsTabSelected,
-                        select: model.selectSettingsTab,
-                        close: model.closeSettingsTab
-                    )
-                    .padding(.top, 4)
+                    if model.isSettingsTabOpen {
+                        SettingsTabChip(
+                            isSelected: model.isSettingsTabSelected,
+                            select: model.selectSettingsTab,
+                            close: model.closeSettingsTab
+                        )
+                        .padding(.top, 4)
+                    }
                 }
 
                 Button { Task { await model.newTab() } } label: {
@@ -215,16 +221,7 @@ struct BrowserShellView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 5)
-        .background {
-            ZStack {
-                Color(nsColor: .windowBackgroundColor)
-                LinearGradient(
-                    colors: [themeColors.secondary.opacity(0.08), themeColors.tertiary.opacity(0.06)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            }
-        }
+        .background(BrowserChromeStyle.connectedBackground)
     }
 
     private var settingsNavigationBar: some View {
@@ -244,16 +241,7 @@ struct BrowserShellView: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 44)
-        .background {
-            ZStack {
-                Color(nsColor: .windowBackgroundColor)
-                LinearGradient(
-                    colors: [themeColors.secondary.opacity(0.08), themeColors.tertiary.opacity(0.06)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            }
-        }
+        .background(BrowserChromeStyle.connectedBackground)
     }
 
     @ViewBuilder
@@ -347,25 +335,30 @@ private struct TabChip: View {
     let close: () -> Void
 
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: tab.engineID == .chromium ? "circle.hexagongrid" : "safari")
-                .font(.caption)
-                .foregroundStyle(isSelected ? .primary : .secondary)
-            Text(tab.title.isEmpty ? (tab.url?.host ?? "新しいタブ") : tab.title)
-                .font(.caption)
-                .lineLimit(1)
+        HStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: tab.engineID == .chromium ? "circle.hexagongrid" : "safari")
+                    .font(.caption)
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                Text(tab.title.isEmpty ? (tab.url?.host ?? "新しいタブ") : tab.title)
+                    .font(.caption)
+                    .lineLimit(1)
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 8)
             Button(action: close) {
                 Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .opacity(isSelected ? 0.8 : 0.35)
         }
-        .padding(.horizontal, 18)
-        .frame(width: 176, height: 34)
+        .padding(.horizontal, BrowserChromeStyle.tabHorizontalInset)
+        .frame(width: BrowserChromeStyle.tabWidth, height: 34)
         .background {
             if isSelected {
                 ConnectedTabShape()
-                    .fill(Color(nsColor: .windowBackgroundColor))
+                    .fill(BrowserChromeStyle.connectedBackground)
             }
         }
         .contentShape(Rectangle())
@@ -379,25 +372,30 @@ private struct SettingsTabChip: View {
     let close: () -> Void
 
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "gearshape.fill")
-                .font(.caption)
-                .foregroundStyle(isSelected ? .primary : .secondary)
-            Text("設定")
-                .font(.caption)
-                .lineLimit(1)
+        HStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "gearshape.fill")
+                    .font(.caption)
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                Text("設定")
+                    .font(.caption)
+                    .lineLimit(1)
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 8)
             Button(action: close) {
                 Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .opacity(isSelected ? 0.8 : 0.35)
         }
-        .padding(.horizontal, 18)
-        .frame(width: 176, height: 34)
+        .padding(.horizontal, BrowserChromeStyle.tabHorizontalInset)
+        .frame(width: BrowserChromeStyle.tabWidth, height: 34)
         .background {
             if isSelected {
                 ConnectedTabShape()
-                    .fill(Color(nsColor: .windowBackgroundColor))
+                    .fill(BrowserChromeStyle.connectedBackground)
             }
         }
         .contentShape(Rectangle())
@@ -407,9 +405,87 @@ private struct SettingsTabChip: View {
     }
 }
 
+private enum BrowserChromeStyle {
+    static let titleBarHeight: CGFloat = 40
+    static let connectedBackground = Color(nsColor: .windowBackgroundColor)
+    static let tabWidth: CGFloat = 200
+    static let tabSpacing: CGFloat = -8
+    static let tabHorizontalInset: CGFloat = 12
+    static let connectedTabShoulder: CGFloat = 8
+}
+
+private struct WindowButtonCenteringView: NSViewRepresentable {
+    let titleBarHeight: CGFloat
+
+    func makeNSView(context: Context) -> WindowButtonCenteringNSView {
+        let view = WindowButtonCenteringNSView()
+        view.titleBarHeight = titleBarHeight
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowButtonCenteringNSView, context: Context) {
+        nsView.titleBarHeight = titleBarHeight
+        nsView.scheduleCentering()
+    }
+}
+
+private final class WindowButtonCenteringNSView: NSView {
+    fileprivate var titleBarHeight: CGFloat = 0 {
+        didSet {
+            guard abs(oldValue - titleBarHeight) > 0.25 else { return }
+            scheduleCentering()
+        }
+    }
+
+    private var isCenteringScheduled = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        scheduleCentering()
+    }
+
+    override func layout() {
+        super.layout()
+        scheduleCentering()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    fileprivate func scheduleCentering() {
+        guard !isCenteringScheduled else { return }
+        isCenteringScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            isCenteringScheduled = false
+            centerWindowButtons()
+        }
+    }
+
+    private func centerWindowButtons() {
+        guard let window, titleBarHeight > 0 else { return }
+
+        let titleBarCenterInWindow = NSPoint(
+            x: 0,
+            y: window.frame.height - titleBarHeight / 2
+        )
+        let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+
+        for buttonType in buttonTypes {
+            guard let button = window.standardWindowButton(buttonType),
+                  let buttonSuperview = button.superview else { continue }
+            let centerInSuperview = buttonSuperview.convert(titleBarCenterInWindow, from: nil)
+            let targetOriginY = centerInSuperview.y - button.frame.height / 2
+            guard abs(button.frame.minY - targetOriginY) > 0.25 else { continue }
+            button.setFrameOrigin(NSPoint(x: button.frame.minX, y: targetOriginY))
+        }
+    }
+}
+
 private struct ConnectedTabShape: Shape {
     func path(in rect: CGRect) -> Path {
-        let shoulder: CGFloat = 12
+        let shoulder = BrowserChromeStyle.connectedTabShoulder
         let radius: CGFloat = 9
         var path = Path()
 
