@@ -72,7 +72,7 @@ struct BrowserShellView: View {
     private func titleBar(width: CGFloat) -> some View {
         HStack(alignment: .bottom, spacing: 12) {
             titleBarTabs
-            Spacer(minLength: 12)
+                .layoutPriority(1)
             profileButton
                 .padding(.bottom, 5)
         }
@@ -132,7 +132,7 @@ struct BrowserShellView: View {
                 .help("新しいタブ")
             }
         }
-        .frame(minWidth: 260, idealWidth: 560, maxWidth: 720, minHeight: 38, maxHeight: 38)
+        .frame(minWidth: 260, maxWidth: .infinity, minHeight: 38, maxHeight: 38)
     }
 
     private var profileButton: some View {
@@ -425,7 +425,6 @@ private struct WindowButtonCenteringView: NSViewRepresentable {
 
     func updateNSView(_ nsView: WindowButtonCenteringNSView, context: Context) {
         nsView.titleBarHeight = titleBarHeight
-        nsView.scheduleCentering()
     }
 }
 
@@ -446,7 +445,9 @@ private final class WindowButtonCenteringNSView: NSView {
 
     override func layout() {
         super.layout()
-        scheduleCentering()
+        // Keep the custom and AppKit title-bar layouts in the same transaction. Deferring this
+        // until the next run loop makes both positions visible on alternating live-resize frames.
+        centerWindowButtons()
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -466,9 +467,9 @@ private final class WindowButtonCenteringNSView: NSView {
     private func centerWindowButtons() {
         guard let window, titleBarHeight > 0 else { return }
 
-        let titleBarCenterInWindow = NSPoint(
-            x: 0,
-            y: window.frame.height - titleBarHeight / 2
+        let titleBarCenterInWindow = convert(
+            NSPoint(x: bounds.midX, y: bounds.midY),
+            to: nil
         )
         let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
 
