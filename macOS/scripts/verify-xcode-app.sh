@@ -32,13 +32,17 @@ test -f "$APP/Contents/Frameworks/libGargantuaCEFBridge.dylib"
 test -f "$APP/Contents/SharedSupport/CEF/cef.version.json"
 test -f "$APP/Contents/SharedSupport/CEF/LICENSE-CEF.txt"
 
-RENDERER_ENTITLEMENTS=$(mktemp "${TMPDIR:-/tmp}/gargantua-cef-renderer-entitlements.XXXXXX")
+HELPER_ENTITLEMENTS=$(mktemp "${TMPDIR:-/tmp}/gargantua-cef-helper-entitlements.XXXXXX")
 ENTITLEMENTS=
-trap 'rm -f "$ENTITLEMENTS" "$RENDERER_ENTITLEMENTS"' EXIT HUP INT TERM
-codesign -d --entitlements :- \
-  "$APP/Contents/Frameworks/Gargantua Helper (Renderer).app" \
-  > "$RENDERER_ENTITLEMENTS" 2>/dev/null
-grep -q 'com.apple.security.cs.allow-jit' "$RENDERER_ENTITLEMENTS"
+trap 'rm -f "$ENTITLEMENTS" "$HELPER_ENTITLEMENTS"' EXIT HUP INT TERM
+for HELPER in "$APP"/Contents/Frameworks/Gargantua\ Helper*.app
+do
+  codesign -d --entitlements :- "$HELPER" > "$HELPER_ENTITLEMENTS" 2>/dev/null
+  grep -q 'com.apple.security.cs.disable-library-validation' "$HELPER_ENTITLEMENTS"
+  if [ "$(basename -- "$HELPER")" = "Gargantua Helper (Renderer).app" ]; then
+    grep -q 'com.apple.security.cs.allow-jit' "$HELPER_ENTITLEMENTS"
+  fi
+done
 
 codesign --verify --deep --strict --verbose=2 "$APP"
 codesign -d --verbose=4 "$APP" 2>&1 | grep -Eq 'flags=.*runtime'
@@ -51,15 +55,14 @@ fi
 
 ENTITLEMENTS=$(mktemp "${TMPDIR:-/tmp}/gargantua-xcode-entitlements.XXXXXX")
 codesign -d --entitlements :- "$APP" > "$ENTITLEMENTS" 2>/dev/null
-for forbidden_entitlement in \
-  com.apple.security.app-sandbox \
-  com.apple.security.cs.disable-library-validation
-do
-  if grep -q "$forbidden_entitlement" "$ENTITLEMENTS"; then
-    echo "Xcode preview app contains forbidden entitlement: $forbidden_entitlement" >&2
-    exit 1
-  fi
-done
+if grep -q 'com.apple.security.app-sandbox' "$ENTITLEMENTS"; then
+  echo "Xcode preview app unexpectedly enables App Sandbox" >&2
+  exit 1
+fi
+if ! grep -q 'com.apple.security.cs.disable-library-validation' "$ENTITLEMENTS"; then
+  echo "Xcode ad-hoc preview cannot load its separately signed CEF runtime" >&2
+  exit 1
+fi
 
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$INFO_PLIST")" = Gargantua
 test "$(/usr/libexec/PlistBuddy -c 'Print :GargantuaBuildFlavor' "$INFO_PLIST")" = cef

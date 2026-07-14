@@ -81,6 +81,7 @@
 		BA01EE28E976B5549D74CC90 /* BrowserShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserShellView.swift; sourceTree = "<group>"; };
 		C2712CD178A8619AB7889E98 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		C75C517F075A6D51FEF1E713 /* ADR-0004-data-and-network.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "ADR-0004-data-and-network.md"; sourceTree = "<group>"; };
+		C87A719CB4E969D6B15336F0 /* Gargantua.cef-renderer.preview.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Gargantua.cef-renderer.preview.entitlements"; sourceTree = "<group>"; };
 		CAF80BA9A1EE595533A78961 /* Makefile */ = {isa = PBXFileReference; path = Makefile; sourceTree = "<group>"; };
 		CBC0C7C71A8C41F12A463435 /* generate-xcode-project.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "generate-xcode-project.sh"; sourceTree = "<group>"; };
 		D0241A30717A9CC452C0AD6E /* Gargantua.preview.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Gargantua.preview.entitlements; sourceTree = "<group>"; };
@@ -211,6 +212,7 @@
 			children = (
 				1B1171623AFE54F5C86C116C /* Gargantua-Info.plist */,
 				02DAC59C232F572D358026CB /* Gargantua.cef-renderer.entitlements */,
+				C87A719CB4E969D6B15336F0 /* Gargantua.cef-renderer.preview.entitlements */,
 				660B67C5189EAC9034E5FBE3 /* Gargantua.entitlements */,
 				D0241A30717A9CC452C0AD6E /* Gargantua.preview.entitlements */,
 			);

@@ -31,7 +31,7 @@ open DerivedData/Build/Products/Debug/Gargantua.app
 
 `project.yml`を唯一の正本とし、生成された`.pbxproj`やschemeは直接編集しません。source/resource/package product、Info.plist、entitlements、build settingを変更した後は`make xcodegen`を実行し、作業終了前に必ず`make xcodegen-check`を通します。`make quality`はこのfreshness checkに加えてSwiftPMのwarnings-as-errors build/testとXcode App buildを実行します。
 
-Xcode targetは、任意の開発者環境でad-hoc署名＋Hardened RuntimeのCmd+Rを成立させるため、分割Debug Dylibを無効化して単一実行ファイルを生成します。Library Validationを無効化するentitlementは使用しません。このため、Team署名を前提とする新しいSwiftUI Preview実行方式の一部は利用できない場合があります。
+Xcode targetと`make app`のローカルpreviewは、任意の開発者環境でad-hoc署名＋Hardened Runtimeのnative CEFを同じ構成で起動します。Team IDを持たない個別署名ではmain app、CEF bridge/framework、Helperをsame-Teamとして検証できないため、preview専用entitlementだけLibrary Validationを無効化します。Developer ID署名時は全nested codeを同じidentityで署名し、この例外を使わずLibrary Validationを維持します。分割Debug Dylibは生成しません。
 
 XcodeGenは`.xcodegen-version`でexact pinし、公式release archiveのSHA-256を検証して`.build/tools/xcodegen`へ自動取得します。更新時はversion、checksum、`project.yml`のminimum version、生成済み`Gargantua.xcodeproj`を同じ変更に含めます。
 
@@ -49,7 +49,7 @@ swift run gargantua-mcp
 
 アプリ本体もrandom loopback portでlocalhost serverを起動します。standalone serverはアプリを起動しないagent-only運用向けで、アプリとは別のdata rootを所有します。CLI/MCPは通常、owner-only discovery fileからアプリのendpoint、instance ID、同じディレクトリのtoken fileを自動解決します。standaloneへは起動時に出力される`endpoint`、`instanceID`、`tokenFile`を明示して接続し、別data rootへの誤接続を防ぎます。開発用token fileはowner-only (`0600`) です。MCPには別のread-only tokenを使い、mutating toolは既定で公開しません。署名配布版ではKeychain-backed token brokerへ置換する境界を維持しています。
 
-XcodeのApp targetと`make app`は、UI本体、dashboard資源、固定・検証済みCEF Framework、Objective-C++ bridge、5種類のHelper appを含むnative Chromium buildを生成します。外部Chromeやheadless screenshot surfaceは使用しません。CEFのKeychain service名は埋め込み時にGargantua専用名へ同長置換し、更新でmarkerが変わればbuildを停止します。nested codeを個別署名した後にouter appを署名し、Hardened RuntimeとLibrary Validationを維持します。Developer ID / notarization、universal packaging、App Sandbox適用範囲は配布release pipelineの残るgateです。
+XcodeのApp targetと`make app`は、UI本体、dashboard資源、固定・検証済みCEF Framework、Objective-C++ bridge、5種類のHelper appを含む同じnative Chromium buildを生成します。外部Chromeやheadless screenshot surfaceは使用しません。CEFのKeychain service名は埋め込み時にGargantua専用名へ同長置換し、更新でmarkerが変わればbuildを停止します。nested codeを個別署名した後にouter appを署名し、Hardened Runtimeを維持します。Library Validationの例外はTeam IDのないローカルpreviewに限定し、Developer ID buildでは同一identityによる検証を維持します。Developer ID / notarization、universal packaging、App Sandbox適用範囲は配布release pipelineの残るgateです。
 
 詳細な境界、脅威モデル、CEF/OpenVSCode Server の統合方針は [Documentation](Documentation/) を参照してください。
 

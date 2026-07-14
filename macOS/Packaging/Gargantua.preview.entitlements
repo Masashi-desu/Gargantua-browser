@@ -3,6 +3,10 @@
 <plist version="1.0">
 <dict>
   <!-- Local development keeps the main process outside App Sandbox for workspace terminal and
-       automation features. Chromium itself runs in signed CEF helper processes. -->
+       automation features. Team-less ad-hoc Hardened Runtime signatures cannot satisfy
+       same-Team Library Validation for the separately signed CEF bridge/framework. This preview
+       entitlement is never the Developer ID distribution entitlement. -->
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
 </dict>
 </plist>

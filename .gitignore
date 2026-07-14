@@ -1,4 +1,5 @@
 .DS_Store
+.temp/
 macOS/.build/
 macOS/.swiftpm/
 macOS/DerivedData/

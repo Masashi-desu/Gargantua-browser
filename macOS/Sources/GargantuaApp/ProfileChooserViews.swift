@@ -8,6 +8,8 @@ struct ProfileChooserView: View {
     @State private var creating = false
     @State private var name = ""
     @State private var engineID: RenderingEngineID = .webkit
+    @State private var activatingProfileID: ProfileID?
+    @State private var activationError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -50,17 +52,28 @@ struct ProfileChooserView: View {
                     LazyVGrid(columns: [.init(.adaptive(minimum: 190), spacing: 12)], spacing: 12) {
                         ForEach(model.profiles) { profile in
                             Button {
-                                Task {
-                                    try? await model.activateProfile(profile.id)
-                                    dismiss()
+                                guard activatingProfileID == nil else { return }
+                                activatingProfileID = profile.id
+                                Task { @MainActor in
+                                    do {
+                                        try await model.activateProfile(profile.id)
+                                    } catch {
+                                        activationError = error.localizedDescription
+                                        activatingProfileID = nil
+                                    }
                                 }
                             } label: {
                                 VStack(alignment: .leading, spacing: 15) {
                                     HStack {
                                         Circle().fill(Color.green.opacity(0.75)).frame(width: 12, height: 12)
                                         Spacer()
-                                        Image(systemName: profile.preferredEngine == .chromium ? "circle.hexagongrid" : "safari")
-                                            .foregroundStyle(.secondary)
+                                        if activatingProfileID == profile.id {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                        } else {
+                                            Image(systemName: profile.preferredEngine == .chromium ? "circle.hexagongrid" : "safari")
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
                                     Text(profile.name).font(.headline)
                                     Text(profile.id.description.prefix(8))
@@ -72,6 +85,7 @@ struct ProfileChooserView: View {
                                 .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 13))
                             }
                             .buttonStyle(.plain)
+                            .disabled(activatingProfileID != nil)
                         }
                     }
                 }
@@ -84,6 +98,17 @@ struct ProfileChooserView: View {
         }
         .padding(24)
         .frame(width: 560, height: model.profiles.isEmpty ? 350 : 450)
+        .alert(
+            "プロフィールを開けません",
+            isPresented: Binding(
+                get: { activationError != nil },
+                set: { if !$0 { activationError = nil } }
+            )
+        ) {
+            Button("OK") { activationError = nil }
+        } message: {
+            Text(activationError ?? "")
+        }
     }
 }
 

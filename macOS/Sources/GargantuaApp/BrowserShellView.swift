@@ -14,6 +14,7 @@ struct BrowserShellView: View {
                 Divider().opacity(0.55)
                 content
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             if model.isBootstrapping {
                 ZStack {
                     Color(nsColor: .windowBackgroundColor)
@@ -180,6 +181,7 @@ struct BrowserShellView: View {
                 systemImage: "person.crop.circle.badge.questionmark",
                 description: Text("外部URLも明示的なプロフィール選択後に開きます。")
             )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

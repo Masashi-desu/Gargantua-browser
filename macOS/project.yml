@@ -74,8 +74,8 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         ENABLE_HARDENED_RUNTIME: YES
         OTHER_CODE_SIGN_FLAGS: "--options=runtime"
-        # A split debug dylib cannot satisfy same-Team library validation when both sides are
-        # intentionally ad-hoc signed. Keep Cmd+R portable without weakening Hardened Runtime.
+        # Keep the app itself in one executable. The local preview entitlement separately handles
+        # ad-hoc CEF dynamic loading; Developer ID builds retain same-Team Library Validation.
         ENABLE_DEBUG_DYLIB: NO
         ENABLE_APP_SANDBOX: NO
         # The post-build step reads the verified CEF cache and writes nested signed code into the

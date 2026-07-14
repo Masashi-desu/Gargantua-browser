@@ -178,8 +178,8 @@ with (ROOT / "Packaging" / "Gargantua-Info.plist").open("rb") as plist_file:
     app_info = plistlib.load(plist_file)
 with (ROOT / "Packaging" / "Gargantua.preview.entitlements").open("rb") as entitlements_file:
     preview_entitlements = plistlib.load(entitlements_file)
-if "com.apple.security.cs.disable-library-validation" in preview_entitlements:
-    fail("preview entitlements must not disable Hardened Runtime library validation")
+if preview_entitlements.get("com.apple.security.cs.disable-library-validation") is not True:
+    fail("ad-hoc preview entitlements must allow the separately signed CEF runtime")
 if app_info.get("CFBundleExecutable") != "Gargantua":
     fail("CFBundleExecutable must match the Gargantua product name")
 if settings.get("PRODUCT_BUNDLE_IDENTIFIER") != app_info.get("CFBundleIdentifier"):

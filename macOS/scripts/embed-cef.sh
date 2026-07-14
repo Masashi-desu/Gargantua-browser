@@ -61,7 +61,14 @@ cp "$CEF_MANIFEST" "$SHARED_SUPPORT/cef.version.json"
 if [ "${SKIP_CODESIGN:-0}" != "1" ]; then
   IDENTITY=${CODE_SIGN_IDENTITY:--}
   TIMESTAMP=
-  if [ "$IDENTITY" != "-" ]; then TIMESTAMP=--timestamp; fi
+  HELPER_ENTITLEMENTS=
+  RENDERER_ENTITLEMENTS="$ROOT/Packaging/Gargantua.cef-renderer.entitlements"
+  if [ "$IDENTITY" = "-" ]; then
+    HELPER_ENTITLEMENTS="$ROOT/Packaging/Gargantua.preview.entitlements"
+    RENDERER_ENTITLEMENTS="$ROOT/Packaging/Gargantua.cef-renderer.preview.entitlements"
+  else
+    TIMESTAMP=--timestamp
+  fi
   codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP \
     "$FRAMEWORKS/Chromium Embedded Framework.framework/Libraries/libEGL.dylib"
   codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP \
@@ -76,7 +83,10 @@ if [ "${SKIP_CODESIGN:-0}" != "1" ]; then
   do
     if [ "$(basename -- "$HELPER")" = "Gargantua Helper (Renderer).app" ]; then
       codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP \
-        --entitlements "$ROOT/Packaging/Gargantua.cef-renderer.entitlements" "$HELPER"
+        --entitlements "$RENDERER_ENTITLEMENTS" "$HELPER"
+    elif [ -n "$HELPER_ENTITLEMENTS" ]; then
+      codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP \
+        --entitlements "$HELPER_ENTITLEMENTS" "$HELPER"
     else
       codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP "$HELPER"
     fi

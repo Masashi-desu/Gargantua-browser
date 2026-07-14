@@ -71,8 +71,11 @@ universal packaging、App Sandbox適用範囲、engine pluginの署名・digest 
 UI本体とdashboard資源を含む`Gargantua.app`を生成する。`project.yml`とSwiftPMのApp依存モデル、
 二回生成の決定性、commit対象projectとの差分、実際の`xcodebuild`をCI gateにする。CLI/MCP、
 standalone agent、CEF bridge/Framework/Helperを同梱してnested signingまで検証する完全なbuildは`make app`が担う。
-Team IDを持たないad-hoc Hardened Runtime署名ではXcodeの分割`debug.dylib`をlibrary validationが
-同一teamと認識できないため、native targetは`ENABLE_DEBUG_DYLIB=NO`で単一実行ファイル化する。
+Team IDを持たないad-hoc Hardened Runtime署名では、Xcodeの分割`debug.dylib`だけでなく個別署名した
+CEF bridge/framework/Helperもlibrary validationが同一teamと認識しない。native targetは
+`ENABLE_DEBUG_DYLIB=NO`で単一実行ファイル化し、Xcodeと`make app`のローカルpreviewに限って
+Library Validation例外をmain appとCEF Helperへ付与する。Developer ID buildは同じsigning identityで
+nested codeを署名し、このpreview例外を使わない。
 
 ## 意図的な非目標
 

@@ -314,15 +314,17 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             .filter({ $0.profileID == profileID })
             .sorted(by: { $0.updatedAt < $1.updatedAt })
             .last?.selectedTabID
-        let fallbackTabID = liveSnapshot.tabs
-            .filter({ $0.profileID == profileID })
+        let profileTabs = liveSnapshot.tabs
+            .filter { $0.profileID == profileID }
             .sorted(by: { $0.createdAt < $1.createdAt })
-            .last?.id
+        let restorableSelectedTabID = existingSelected.flatMap { selectedTabID in
+            profileTabs.first(where: { $0.id == selectedTabID && canRestoreSession(for: $0) })?.id
+        }
+        let fallbackTabID = profileTabs.last(where: canRestoreSession(for:))?.id
         let targetTabID: TabID
         var createdTabID: TabID?
-        if let existingSelected,
-           liveSnapshot.tabs.contains(where: { $0.id == existingSelected }) {
-            targetTabID = existingSelected
+        if let restorableSelectedTabID {
+            targetTabID = restorableSelectedTabID
         } else if let fallbackTabID {
             targetTabID = fallbackTabID
         } else {
@@ -351,6 +353,15 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         showProfileChooser = false
         syncAddress()
         await refreshProfileIntegrations()
+    }
+
+    private func canRestoreSession(for tab: BrowserTab) -> Bool {
+        guard let adapter = engineRegistry.adapter(for: tab.engineID), adapter.isAvailable else {
+            return false
+        }
+        guard tab.url?.scheme?.lowercased() == "gargantua-dashboard" else { return true }
+        let capabilities = adapter.descriptor.capabilities
+        return capabilities.contains(.dashboardRendering) && capabilities.contains(.dashboardAPI)
     }
 
     func selectTab(_ tabID: TabID) async {
