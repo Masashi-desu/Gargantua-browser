@@ -2,7 +2,7 @@ import AppKit
 import GargantuaCore
 import SwiftUI
 
-struct GargantuaSettingsView: View {
+struct AdvancedSettingsView: View {
     @EnvironmentObject private var model: BrowserAppModel
     @State private var profileName = ""
     @State private var confirmProfileDeletion = false

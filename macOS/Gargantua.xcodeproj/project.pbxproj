@@ -14,6 +14,7 @@
 		607A667C5799C567C0BA1328 /* DefaultDashboard in Resources */ = {isa = PBXBuildFile; fileRef = 832E6A00C2B708B9B175A1E8 /* DefaultDashboard */; };
 		65F1D9D4D6FF2A14FCCFE54E /* ProfileChooserViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0395FA5D11CF0517AE288C7 /* ProfileChooserViews.swift */; };
 		8401E36BC709D0AEF957A6BD /* BrowserShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA01EE28E976B5549D74CC90 /* BrowserShellView.swift */; };
+		8965C8DD4AFE39EBD856A4FE /* ProfileAppearanceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C402F419B1D90C3750D9A9AD /* ProfileAppearanceViews.swift */; };
 		8DAD9C19049F32E7E762F9B2 /* GargantuaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 041F8EAF59EA62990DD8E9A3 /* GargantuaApp.swift */; };
 		9DE42A688B4AFDBD0CEE2745 /* EngineContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B6355D69523FBDFB129F0DA /* EngineContentView.swift */; };
 		AF5CF575767FA126A76F94B4 /* GargantuaDashboard in Frameworks */ = {isa = PBXBuildFile; productRef = 34DDD9E6833BA858B4765377 /* GargantuaDashboard */; };
@@ -80,6 +81,7 @@
 		B9316C832B0EEA91113909A9 /* test-custom-cef-tooling.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "test-custom-cef-tooling.py"; sourceTree = "<group>"; };
 		BA01EE28E976B5549D74CC90 /* BrowserShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserShellView.swift; sourceTree = "<group>"; };
 		C2712CD178A8619AB7889E98 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		C402F419B1D90C3750D9A9AD /* ProfileAppearanceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileAppearanceViews.swift; sourceTree = "<group>"; };
 		C75C517F075A6D51FEF1E713 /* ADR-0004-data-and-network.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "ADR-0004-data-and-network.md"; sourceTree = "<group>"; };
 		C87A719CB4E969D6B15336F0 /* Gargantua.cef-renderer.preview.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Gargantua.cef-renderer.preview.entitlements"; sourceTree = "<group>"; };
 		CAF80BA9A1EE595533A78961 /* Makefile */ = {isa = PBXFileReference; path = Makefile; sourceTree = "<group>"; };
@@ -128,6 +130,7 @@
 				041F8EAF59EA62990DD8E9A3 /* GargantuaApp.swift */,
 				FCB7EC0542EED6ABC505A20B /* GargantuaSettingsView.swift */,
 				7A22BB38120EE48FDA2F5B7A /* ManagementSettingsViews.swift */,
+				C402F419B1D90C3750D9A9AD /* ProfileAppearanceViews.swift */,
 				A0395FA5D11CF0517AE288C7 /* ProfileChooserViews.swift */,
 				19506FADABFEC639639DBBD3 /* WorkspaceEditorView.swift */,
 			);
@@ -400,6 +403,7 @@
 				8DAD9C19049F32E7E762F9B2 /* GargantuaApp.swift in Sources */,
 				0E1AC58FC828FA2C6854AC1E /* GargantuaSettingsView.swift in Sources */,
 				5A3A1B3AC7F8E94AABF8CE18 /* ManagementSettingsViews.swift in Sources */,
+				8965C8DD4AFE39EBD856A4FE /* ProfileAppearanceViews.swift in Sources */,
 				65F1D9D4D6FF2A14FCCFE54E /* ProfileChooserViews.swift in Sources */,
 				F900727A578F8D60AF7B27A2 /* WorkspaceEditorView.swift in Sources */,
 			);

@@ -19,6 +19,12 @@ struct GargantuaApplication: App {
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("設定…") {
+                    model.openSettingsTab()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
             CommandGroup(after: .newItem) {
                 Button("新しいタブ") { Task { await model.newTab() } }
                     .keyboardShortcut("t", modifiers: .command)
@@ -26,6 +32,7 @@ struct GargantuaApplication: App {
                     NotificationCenter.default.post(name: .focusGargantuaAddress, object: nil)
                 }
                 .keyboardShortcut("l", modifiers: .command)
+                .disabled(model.isSettingsTabSelected)
             }
             CommandMenu("開発") {
                 Button("開発者ツール") {
@@ -39,14 +46,8 @@ struct GargantuaApplication: App {
                     }
                 }
                 .keyboardShortcut("i", modifiers: [.command, .option])
-                .disabled(model.selectedTabID == nil)
+                .disabled(model.selectedTabID == nil || model.isSettingsTabSelected)
             }
-        }
-
-        Settings {
-            GargantuaSettingsView()
-                .environmentObject(model)
-                .frame(minWidth: 780, minHeight: 620)
         }
     }
 }

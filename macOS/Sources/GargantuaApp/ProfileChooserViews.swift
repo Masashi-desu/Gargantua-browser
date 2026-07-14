@@ -65,7 +65,7 @@ struct ProfileChooserView: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 15) {
                                     HStack {
-                                        Circle().fill(Color.green.opacity(0.75)).frame(width: 12, height: 12)
+                                        ProfileAvatarBadge(profile: profile, size: 24)
                                         Spacer()
                                         if activatingProfileID == profile.id {
                                             ProgressView()
@@ -146,7 +146,7 @@ struct ExternalOpenChooserView: View {
                     Task { await model.completeExternalOpen(profileID: profile.id, engineID: engineID) }
                 } label: {
                     HStack {
-                        Circle().fill(Color.green.opacity(0.72)).frame(width: 10, height: 10)
+                        ProfileAvatarBadge(profile: profile, size: 22)
                         Text(profile.name)
                         Spacer()
                         Text(profile.preferredEngine == .chromium ? "Chrome" : "WebKit")

@@ -31,6 +31,10 @@ final class SQLiteBrowserRepositoryTests: XCTestCase {
                     developerToolsEnabled: false
                 )
             ),
+            appearance: .init(
+                avatar: .init(kind: .image, colorHex: "#123456", imageData: Data([1, 2, 3])),
+                theme: .init(identifier: "custom", colors: ["#112233", "#445566", "#778899"])
+            ),
             settings: ["theme": .string("dark")],
             createdAt: date,
             updatedAt: date
@@ -71,12 +75,13 @@ final class SQLiteBrowserRepositoryTests: XCTestCase {
         XCTAssertNil(deletedTab)
     }
 
-    func testLegacyProfilePayloadDefaultsBrowserSettings() throws {
+    func testProfilePayloadDefaultsBrowserSettings() throws {
         struct LegacyProfile: Encodable {
             let id: ProfileID
             let name: String
             let preferredEngine: RenderingEngineID
             let isEphemeral: Bool
+            let appearance: ProfileAppearanceSettings
             let settings: [String: JSONValue]
             let createdAt: Date
             let updatedAt: Date
@@ -87,6 +92,7 @@ final class SQLiteBrowserRepositoryTests: XCTestCase {
             name: "Legacy",
             preferredEngine: .chromium,
             isEphemeral: false,
+            appearance: ProfileAppearanceSettings(),
             settings: [:],
             createdAt: date,
             updatedAt: date
@@ -96,6 +102,21 @@ final class SQLiteBrowserRepositoryTests: XCTestCase {
             from: JSONEncoder().encode(legacy)
         )
         XCTAssertEqual(decoded.browserSettings, ProfileBrowserSettings())
+    }
+
+    func testProfilePayloadRequiresAppearance() throws {
+        struct ProfileWithoutAppearance: Encodable {
+            let id = ProfileID()
+            let name = "No appearance"
+            let preferredEngine = RenderingEngineID.webkit
+            let isEphemeral = false
+            let settings: [String: JSONValue] = [:]
+            let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+            let updatedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        }
+
+        let data = try JSONEncoder().encode(ProfileWithoutAppearance())
+        XCTAssertThrowsError(try JSONDecoder().decode(BrowserProfile.self, from: data))
     }
 
     func testSaveTabAndWindowRollBackTogetherWhenWindowPersistenceFails() async throws {

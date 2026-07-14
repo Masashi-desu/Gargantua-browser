@@ -1,0 +1,743 @@
+import AppKit
+import GargantuaCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct GargantuaSettingsView: View {
+    private enum Scope: String, CaseIterable {
+        case profile = "プロフィール"
+        case global = "グローバル"
+    }
+
+    private enum Destination: Hashable {
+        case profile
+        case design
+    }
+
+    @EnvironmentObject private var model: BrowserAppModel
+    @State private var scope: Scope = .profile
+    @State private var destination: Destination = .profile
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            detail
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .tint(BrowserThemeColors(profile: model.activeProfile).primary)
+    }
+
+    private var sidebar: some View {
+        VStack(spacing: 10) {
+            Picker("設定範囲", selection: $scope) {
+                ForEach(Scope.allCases, id: \.self) { item in
+                    Text(item.rawValue).tag(item)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 12)
+            .padding(.top, 14)
+
+            List(selection: $destination) {
+                if scope == .profile {
+                    Label("プロフィール", systemImage: "person.crop.circle")
+                        .tag(Destination.profile)
+                    Label("デザイン", systemImage: "paintpalette")
+                        .tag(Destination.design)
+                }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+        }
+        .frame(width: 218)
+        .background(.regularMaterial)
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        if scope == .global {
+            ContentUnavailableView(
+                "グローバル設定",
+                systemImage: "globe",
+                description: Text("グローバル設定は今後追加されます。")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            switch destination {
+            case .profile:
+                ProfileIdentitySettingsView()
+                    .environmentObject(model)
+            case .design:
+                ProfileDesignSettingsView()
+                    .environmentObject(model)
+            }
+        }
+    }
+}
+
+private struct ProfileIdentitySettingsView: View {
+    @EnvironmentObject private var model: BrowserAppModel
+    @State private var profileName = ""
+    @State private var avatarColor = Color(profileHex: "#3D8B63")
+    @State private var showingAdvancedSettings = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                settingsTitle(
+                    "プロフィール",
+                    description: "このプロフィールの名称とアバターを設定します。"
+                )
+
+                if let profile = model.activeProfile {
+                    GroupBox {
+                        HStack(alignment: .center, spacing: 22) {
+                            ProfileAvatarBadge(profile: profile, size: 104)
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("アバター")
+                                    .font(.headline)
+                                Text("単色または任意の画像を選択できます。画像は中央で丸くトリミングされます。")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+
+                                HStack(spacing: 10) {
+                                    AnchoredColorPicker("単色", selection: $avatarColor)
+                                    Button("色を適用") {
+                                        let colorHex = NSColor(avatarColor).profileHexString
+                                        Task { await model.setActiveProfileAvatarColor(colorHex) }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    Button(profile.appearance.avatar.kind == .image ? "画像を変更…" : "画像を選択…") {
+                                        chooseAvatarImage()
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("名称")
+                                .font(.headline)
+                            HStack(spacing: 10) {
+                                TextField("プロフィール名", text: $profileName)
+                                    .textFieldStyle(.roundedBorder)
+                                Button("保存") {
+                                    Task { await model.renameActiveProfile(to: profileName) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(profileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                        .padding(8)
+                    }
+
+                    Divider()
+                    Button("ブラウザ・権限などの詳細設定…") {
+                        showingAdvancedSettings = true
+                    }
+                    .buttonStyle(.bordered)
+                } else {
+                    ContentUnavailableView(
+                        "プロフィールが選択されていません",
+                        systemImage: "person.crop.circle.badge.questionmark"
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 360)
+                }
+            }
+            .padding(30)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .background(settingsBackground)
+        .onAppear(perform: synchronizeFields)
+        .onChange(of: model.activeProfileID) { _, _ in synchronizeFields() }
+        .onChange(of: model.activeProfile?.appearance.avatar) { _, _ in synchronizeAvatarColor() }
+        .sheet(isPresented: $showingAdvancedSettings) {
+            AdvancedSettingsView()
+                .environmentObject(model)
+        }
+    }
+
+    private func chooseAvatarImage() {
+        let panel = NSOpenPanel()
+        panel.title = "アバター画像を選択"
+        panel.prompt = "選択"
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await model.setActiveProfileAvatarImage(from: url) }
+    }
+
+    private func synchronizeFields() {
+        profileName = model.activeProfile?.name ?? ""
+        synchronizeAvatarColor()
+    }
+
+    private func synchronizeAvatarColor() {
+        avatarColor = Color(profileHex: model.activeProfile?.appearance.avatar.colorHex ?? "#3D8B63")
+    }
+}
+
+private struct ProfileDesignSettingsView: View {
+    @EnvironmentObject private var model: BrowserAppModel
+    @State private var customPrimary = Color(profileHex: "#3D68A3")
+    @State private var customSecondary = Color(profileHex: "#B5CCF2")
+    @State private var customTertiary = Color(profileHex: "#7D8798")
+
+    private let columns = [GridItem(.adaptive(minimum: 126, maximum: 150), spacing: 16)]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                settingsTitle(
+                    "デザイン",
+                    description: "プロフィールごとにブラウザのテーマを選択します。"
+                )
+
+                if model.activeProfile != nil {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                        ForEach(BrowserThemePalette.presets) { palette in
+                            ThemeChoiceCard(
+                                palette: palette,
+                                isSelected: selectedThemeIdentifier == palette.id,
+                                isCustom: false
+                            ) {
+                                Task {
+                                    await model.setActiveProfileTheme(
+                                        identifier: palette.id,
+                                        colors: palette.colors
+                                    )
+                                }
+                            }
+                        }
+
+                        ThemeChoiceCard(
+                            palette: BrowserThemePalette.blackHole,
+                            isSelected: selectedThemeIdentifier == BrowserThemePalette.blackHole.id,
+                            isCustom: false
+                        ) {
+                            Task {
+                                await model.setActiveProfileTheme(
+                                    identifier: BrowserThemePalette.blackHole.id,
+                                    colors: BrowserThemePalette.blackHole.colors
+                                )
+                            }
+                        }
+
+                        ThemeChoiceCard(
+                            palette: BrowserThemePalette(
+                                id: "custom",
+                                name: "カスタム",
+                                colors: customColorHexes
+                            ),
+                            isSelected: selectedThemeIdentifier == "custom",
+                            isCustom: true
+                        ) {
+                            Task {
+                                await model.setActiveProfileTheme(
+                                    identifier: "custom",
+                                    colors: customColorHexes
+                                )
+                            }
+                        }
+                    }
+
+                    if selectedThemeIdentifier == "custom" {
+                        GroupBox {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text("カスタムカラー")
+                                    .font(.headline)
+                                Text("ブラウザ上部、操作部、アクセントに使う3色を選択します。")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 12) {
+                                    AnchoredColorPicker("メイン", selection: $customPrimary)
+                                    AnchoredColorPicker("サブ", selection: $customSecondary)
+                                    AnchoredColorPicker("アクセント", selection: $customTertiary)
+                                }
+                                Button("3色を適用") {
+                                    Task {
+                                        await model.setActiveProfileTheme(
+                                            identifier: "custom",
+                                            colors: customColorHexes
+                                        )
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                            .padding(8)
+                        }
+                    }
+                } else {
+                    ContentUnavailableView(
+                        "プロフィールが選択されていません",
+                        systemImage: "paintpalette"
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 360)
+                }
+            }
+            .padding(30)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .background(settingsBackground)
+        .onAppear(perform: synchronizeCustomColors)
+        .onChange(of: model.activeProfileID) { _, _ in synchronizeCustomColors() }
+        .onChange(of: model.activeProfile?.appearance.theme) { _, theme in
+            guard theme?.identifier == "custom" else { return }
+            synchronizeCustomColors()
+        }
+    }
+
+    private var selectedThemeIdentifier: String {
+        model.activeProfile?.appearance.theme.identifier ?? ProfileThemeAppearance().identifier
+    }
+
+    private var customColorHexes: [String] {
+        [customPrimary, customSecondary, customTertiary].map { NSColor($0).profileHexString }
+    }
+
+    private func synchronizeCustomColors() {
+        let colors = BrowserThemeColors(profile: model.activeProfile).hexColors
+        customPrimary = Color(profileHex: colors[0])
+        customSecondary = Color(profileHex: colors[1])
+        customTertiary = Color(profileHex: colors[2])
+    }
+}
+
+private struct ThemeChoiceCard: View {
+    let palette: BrowserThemePalette
+    let isSelected: Bool
+    let isCustom: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 9) {
+                ZStack(alignment: .topTrailing) {
+                    ThemePaletteSwatch(colors: palette.colors)
+                        .frame(width: 82, height: 82)
+
+                    if isCustom {
+                        Image(systemName: "eyedropper")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(.white)
+                            .frame(width: 82, height: 82)
+                    }
+
+                    if isSelected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color(profileHex: "#17385F"))
+                            .frame(width: 27, height: 27)
+                            .background(Color(profileHex: "#A9CCFF"), in: Circle())
+                            .offset(x: 8, y: -8)
+                    }
+                }
+                Text(palette.name)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
+            .background(
+                Color.primary.opacity(isSelected ? 0.105 : 0.055),
+                in: RoundedRectangle(cornerRadius: 14)
+            )
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 14)
+                        .strokeBorder(Color(profileHex: palette.colors[0]).opacity(0.65), lineWidth: 1.5)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("テーマ: \(palette.name)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct ThemePaletteSwatch: View {
+    let colors: [String]
+
+    var body: some View {
+        let safeColors = BrowserThemePalette.safeColors(colors)
+        VStack(spacing: 0) {
+            Color(profileHex: safeColors[0])
+            HStack(spacing: 0) {
+                Color(profileHex: safeColors[1])
+                Color(profileHex: safeColors[2])
+            }
+        }
+        .clipShape(Circle())
+        .overlay { Circle().strokeBorder(.white.opacity(0.08), lineWidth: 1) }
+    }
+}
+
+private struct AnchoredColorPicker: View {
+    let title: String
+    @Binding var selection: Color
+    @State private var isPresented = false
+
+    init(_ title: String, selection: Binding<Color>) {
+        self.title = title
+        _selection = selection
+    }
+
+    var body: some View {
+        Button {
+            isPresented = true
+        } label: {
+            HStack(spacing: 7) {
+                Text(title)
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(selection)
+                    .frame(width: 34, height: 18)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 5)
+                            .strokeBorder(.white.opacity(0.28), lineWidth: 1)
+                    }
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.bordered)
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            SpectrumColorPopover(title: title, selection: $selection)
+        }
+        .accessibilityLabel("\(title)の色を選択")
+    }
+}
+
+private struct SpectrumColorPopover: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    @Binding var selection: Color
+    @State private var hue = 0.0
+    @State private var saturation = 0.0
+    @State private var brightness = 1.0
+    @State private var hexValue = "#000000"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(selection)
+                    .frame(width: 42, height: 42)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(.white.opacity(0.24), lineWidth: 1)
+                    }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.headline)
+                    Text("カラーコード")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("#RRGGBB", text: hexInputBinding)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.body, design: .monospaced))
+                        .onSubmit { applyHexValue(hexValue) }
+                        .accessibilityLabel("\(title)のカラーコード")
+                }
+            }
+
+            HueSaturationSpectrum(
+                hue: $hue,
+                saturation: $saturation,
+                brightness: brightness,
+                colorDescription: hexValue
+            )
+            .frame(height: 178)
+
+            HStack(spacing: 8) {
+                Image(systemName: "sun.min")
+                    .foregroundStyle(.secondary)
+                Slider(value: $brightness, in: 0...1)
+                    .tint(Color(hue: hue, saturation: saturation, brightness: 1))
+                    .accessibilityLabel("明度")
+                    .accessibilityValue("\(Int((brightness * 100).rounded()))パーセント")
+                Image(systemName: "sun.max.fill")
+                    .foregroundStyle(.secondary)
+                Text("\(Int((brightness * 100).rounded()))%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, alignment: .trailing)
+            }
+
+            HStack {
+                Spacer()
+                Button("完了") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 330)
+        .onAppear(perform: loadSelection)
+        .onChange(of: hue) { _, _ in updateSelectionFromSpectrum() }
+        .onChange(of: saturation) { _, _ in updateSelectionFromSpectrum() }
+        .onChange(of: brightness) { _, _ in updateSelectionFromSpectrum() }
+    }
+
+    private var hexInputBinding: Binding<String> {
+        Binding(
+            get: { hexValue },
+            set: { newValue in
+                hexValue = newValue
+                if normalizedHexValue(newValue) != nil {
+                    applyHexValue(newValue)
+                }
+            }
+        )
+    }
+
+    private func loadSelection() {
+        let color = NSColor(selection).usingColorSpace(.sRGB) ?? NSColor(profileHex: "#505154")
+        var loadedHue: CGFloat = 0
+        var loadedSaturation: CGFloat = 0
+        var loadedBrightness: CGFloat = 0
+        var alpha: CGFloat = 0
+        color.getHue(
+            &loadedHue,
+            saturation: &loadedSaturation,
+            brightness: &loadedBrightness,
+            alpha: &alpha
+        )
+        hue = Double(loadedHue)
+        saturation = Double(loadedSaturation)
+        brightness = Double(loadedBrightness)
+        hexValue = color.profileHexString
+    }
+
+    private func updateSelectionFromSpectrum() {
+        let color = NSColor(
+            calibratedHue: CGFloat(hue),
+            saturation: CGFloat(saturation),
+            brightness: CGFloat(brightness),
+            alpha: 1
+        )
+        selection = Color(nsColor: color)
+        hexValue = color.profileHexString
+    }
+
+    private func applyHexValue(_ rawValue: String) {
+        guard let normalizedValue = normalizedHexValue(rawValue) else { return }
+        let color = NSColor(profileHex: normalizedValue)
+        var loadedHue: CGFloat = 0
+        var loadedSaturation: CGFloat = 0
+        var loadedBrightness: CGFloat = 0
+        var alpha: CGFloat = 0
+        color.getHue(
+            &loadedHue,
+            saturation: &loadedSaturation,
+            brightness: &loadedBrightness,
+            alpha: &alpha
+        )
+        hue = Double(loadedHue)
+        saturation = Double(loadedSaturation)
+        brightness = Double(loadedBrightness)
+        selection = Color(nsColor: color)
+        hexValue = color.profileHexString
+    }
+
+    private func normalizedHexValue(_ rawValue: String) -> String? {
+        let digits = rawValue.hasPrefix("#") ? String(rawValue.dropFirst()) : rawValue
+        guard digits.count == 6, digits.allSatisfy(\.isHexDigit) else { return nil }
+        return "#" + digits.uppercased()
+    }
+}
+
+private struct HueSaturationSpectrum: View {
+    @Binding var hue: Double
+    @Binding var saturation: Double
+    let brightness: Double
+    let colorDescription: String
+
+    private let hueStops = stride(from: 0.0, through: 1.0, by: 1.0 / 12.0).map {
+        Color(hue: $0, saturation: 1, brightness: 1)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(proxy.size.width, 1)
+            let height = max(proxy.size.height, 1)
+
+            ZStack {
+                LinearGradient(colors: hueStops, startPoint: .leading, endPoint: .trailing)
+                LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .bottom)
+                Color.black.opacity(1 - brightness)
+
+                Circle()
+                    .stroke(.black.opacity(0.75), lineWidth: 4)
+                    .overlay { Circle().stroke(.white, lineWidth: 2) }
+                    .frame(width: 15, height: 15)
+                    .position(
+                        x: min(max(hue * width, 7.5), width - 7.5),
+                        y: min(max(saturation * height, 7.5), height - 7.5)
+                    )
+                    .allowsHitTesting(false)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .overlay {
+                RoundedRectangle(cornerRadius: 9)
+                    .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { value in
+                        hue = min(max(value.location.x / width, 0), 1)
+                        saturation = min(max(value.location.y / height, 0), 1)
+                    }
+            )
+        }
+        .accessibilityElement()
+        .accessibilityLabel("色相と彩度のスペクトラム")
+        .accessibilityValue(colorDescription)
+        .accessibilityHint("ポインタで色相と彩度を選択します。カラーコード欄からも入力できます。")
+    }
+}
+
+struct ProfileAvatarBadge: View {
+    let profile: BrowserProfile?
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color(profileHex: profile?.appearance.avatar.colorHex ?? "#3D8B63"))
+
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            } else {
+                Text(initial)
+                    .font(.system(size: size * 0.38, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: size, height: size)
+        .overlay { Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1) }
+        .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+        .accessibilityLabel("\(profile?.name ?? "未選択")のアバター")
+    }
+
+    private var image: NSImage? {
+        guard profile?.appearance.avatar.kind == .image,
+              let data = profile?.appearance.avatar.imageData else { return nil }
+        return NSImage(data: data)
+    }
+
+    private var initial: String {
+        guard let first = profile?.name.first else { return "?" }
+        return String(first).uppercased()
+    }
+}
+
+struct BrowserThemeColors {
+    let hexColors: [String]
+
+    init(profile: BrowserProfile?) {
+        hexColors = BrowserThemePalette.safeColors(profile?.appearance.theme.colors ?? [])
+    }
+
+    var primary: Color { Color(profileHex: hexColors[0]) }
+    var secondary: Color { Color(profileHex: hexColors[1]) }
+    var tertiary: Color { Color(profileHex: hexColors[2]) }
+}
+
+struct BrowserThemePalette: Identifiable {
+    let id: String
+    let name: String
+    let colors: [String]
+
+    static let presets: [BrowserThemePalette] = [
+        .init(id: "graphite", name: "グラファイト", colors: ["#505154", "#A8C5F4", "#85868A"]),
+        .init(id: "blue", name: "ブルー", colors: ["#2D568E", "#AFCBFA", "#7D899E"]),
+        .init(id: "slate", name: "スレート", colors: ["#465570", "#B7C6E3", "#858995"]),
+        .init(id: "steel", name: "スチール", colors: ["#435759", "#C0D3D5", "#7E8B8C"]),
+        .init(id: "teal", name: "ティール", colors: ["#00665C", "#78D5CE", "#76908D"]),
+        .init(id: "forest", name: "フォレスト", colors: ["#225A1C", "#A7DA96", "#7E9079"]),
+        .init(id: "sage", name: "セージ", colors: ["#475643", "#C4D0BB", "#838B7E"]),
+        .init(id: "gold", name: "ゴールド", colors: ["#655600", "#E8D36B", "#958D6B"]),
+        .init(id: "orange", name: "オレンジ", colors: ["#894300", "#FFB482", "#9A877C"]),
+        .init(id: "sand", name: "サンド", colors: ["#684B3D", "#DFC0AF", "#95877F"]),
+        .init(id: "berry", name: "ベリー", colors: ["#87344C", "#F5A9BC", "#9A7A83"]),
+        .init(id: "rose", name: "ローズ", colors: ["#684F53", "#DDBFC5", "#938589"]),
+        .init(id: "plum", name: "プラム", colors: ["#713873", "#EAA6E8", "#9A8199"]),
+        .init(id: "violet", name: "バイオレット", colors: ["#584188", "#C8AEFA", "#877F96"]),
+    ]
+
+    static let blackHole = BrowserThemePalette(
+        id: "black-hole",
+        name: "ブラックホール",
+        colors: ["#030305", "#0A0C10", "#1B2030"]
+    )
+
+    static func safeColors(_ colors: [String]) -> [String] {
+        guard colors.count == 3 else { return ProfileThemeAppearance().colors }
+        return colors
+    }
+}
+
+extension Color {
+    init(profileHex: String) {
+        self.init(nsColor: NSColor(profileHex: profileHex))
+    }
+}
+
+private extension NSColor {
+    convenience init(profileHex: String) {
+        let digits = profileHex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        var value: UInt64 = 0
+        guard digits.count == 6, Scanner(string: digits).scanHexInt64(&value) else {
+            self.init(srgbRed: 0.31, green: 0.32, blue: 0.33, alpha: 1)
+            return
+        }
+        self.init(
+            srgbRed: CGFloat((value >> 16) & 0xFF) / 255,
+            green: CGFloat((value >> 8) & 0xFF) / 255,
+            blue: CGFloat(value & 0xFF) / 255,
+            alpha: 1
+        )
+    }
+
+    var profileHexString: String {
+        guard let color = usingColorSpace(.sRGB) else { return "#505154" }
+        return String(
+            format: "#%02X%02X%02X",
+            Int((color.redComponent * 255).rounded()),
+            Int((color.greenComponent * 255).rounded()),
+            Int((color.blueComponent * 255).rounded())
+        )
+    }
+}
+
+@ViewBuilder
+private func settingsTitle(_ title: String, description: String) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+        Text(title)
+            .font(.system(size: 28, weight: .semibold))
+        Text(description)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+    }
+}
+
+private var settingsBackground: some View {
+    Color(nsColor: .windowBackgroundColor)
+}

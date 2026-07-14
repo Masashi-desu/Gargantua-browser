@@ -107,6 +107,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     @Published private(set) var snapshot = BrowserStateSnapshot()
     @Published var activeProfileID: ProfileID?
     @Published var selectedTabID: TabID?
+    @Published private(set) var isSettingsTabOpen = false
+    @Published private(set) var isSettingsTabSelected = false
     @Published var addressText = ""
     @Published var showProfileChooser = false
     @Published var showCreateProfile = false
@@ -298,6 +300,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                     historyPolicy: .record
                 )
                 try await ensureSession(for: tab.id)
+                showBrowserContent()
             }
         } catch {
             alertMessage = error.localizedDescription
@@ -350,6 +353,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         }
         activeProfileID = profileID
         selectedTabID = targetTabID
+        showBrowserContent()
         showProfileChooser = false
         syncAddress()
         await refreshProfileIntegrations()
@@ -370,6 +374,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             try await ensureSession(for: tabID)
             try await runtime.selectTab(tabID)
             selectedTabID = tabID
+            showBrowserContent()
             syncAddress()
         } catch { alertMessage = error.localizedDescription }
     }
@@ -380,7 +385,6 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             return
         }
         do {
-            let previousSelectedTabID = selectedTabID
             guard let profile = (await runtime.snapshot()).profiles.first(where: { $0.id == profileID }) else {
                 throw BrowserCoreError.missingProfile(profileID)
             }
@@ -390,17 +394,32 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 url: dashboardURL(profileID),
                 engineID: profile.preferredEngine
             )
-            selectedTabID = tab.id
             do {
                 try await ensureSession(for: tab.id)
             } catch {
-                selectedTabID = previousSelectedTabID
                 try? await runtime.closeTab(tab.id)
                 snapshot = await runtime.snapshot()
                 throw error
             }
+            selectedTabID = tab.id
+            showBrowserContent()
             syncAddress()
         } catch { alertMessage = error.localizedDescription }
+    }
+
+    func openSettingsTab() {
+        isSettingsTabOpen = true
+        isSettingsTabSelected = true
+    }
+
+    func selectSettingsTab() {
+        guard isSettingsTabOpen else { return }
+        isSettingsTabSelected = true
+    }
+
+    func closeSettingsTab() {
+        isSettingsTabOpen = false
+        isSettingsTabSelected = false
     }
 
     func closeTab(_ tabID: TabID) async {
@@ -522,6 +541,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 syncAddress()
                 throw error
             }
+            showBrowserContent()
             if targetProfileID == tab.profileID {
                 try await closeReplacedTab(tab.id)
             }
@@ -709,6 +729,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                     historyPolicy: .record
                 )
                 try await ensureSession(for: tab.id)
+                showBrowserContent()
             }
         } catch { alertMessage = error.localizedDescription }
     }
@@ -753,6 +774,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 historyPolicy: .record
             )
             try await ensureSession(for: tab.id)
+            showBrowserContent()
         } catch { alertMessage = error.localizedDescription }
     }
 
@@ -871,6 +893,113 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         profile.updatedAt = Date()
         do { try await runtime.updateProfile(profile) }
         catch { alertMessage = error.localizedDescription }
+    }
+
+    func setActiveProfileAvatarColor(_ colorHex: String) async {
+        guard let normalizedColor = Self.normalizedHexColor(colorHex),
+              var profile = activeProfile else { return }
+        profile.appearance.avatar.kind = .color
+        profile.appearance.avatar.colorHex = normalizedColor
+        profile.updatedAt = Date()
+        await saveAppearance(profile)
+    }
+
+    func setActiveProfileAvatarImage(from url: URL) async {
+        guard var profile = activeProfile else { return }
+        do {
+            let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard values.isRegularFile == true else {
+                throw AppearanceError.invalidAvatarImage
+            }
+            guard (values.fileSize ?? 0) <= 20 * 1_024 * 1_024 else {
+                throw AppearanceError.avatarImageTooLarge
+            }
+            guard let source = NSImage(contentsOf: url),
+                  let data = Self.squareAvatarPNG(from: source),
+                  data.count <= 4 * 1_024 * 1_024 else {
+                throw AppearanceError.invalidAvatarImage
+            }
+            profile.appearance.avatar.kind = .image
+            profile.appearance.avatar.imageData = data
+            profile.updatedAt = Date()
+            await saveAppearance(profile)
+        } catch {
+            alertMessage = "アバター画像を設定できませんでした: \(error.localizedDescription)"
+        }
+    }
+
+    func setActiveProfileTheme(identifier: String, colors: [String]) async {
+        guard colors.count == 3, var profile = activeProfile else { return }
+        let normalizedColors = colors.compactMap(Self.normalizedHexColor)
+        guard normalizedColors.count == 3 else { return }
+        profile.appearance.theme = ProfileThemeAppearance(
+            identifier: identifier,
+            colors: normalizedColors
+        )
+        profile.updatedAt = Date()
+        await saveAppearance(profile)
+    }
+
+    private func saveAppearance(_ profile: BrowserProfile) async {
+        guard let runtime else { return }
+        do {
+            try await runtime.updateProfile(profile)
+            snapshot = await runtime.snapshot()
+        } catch {
+            alertMessage = "外観設定を保存できませんでした: \(error.localizedDescription)"
+        }
+    }
+
+    private static func normalizedHexColor(_ value: String) -> String? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+        guard digits.count == 6, digits.allSatisfy(\.isHexDigit) else { return nil }
+        return "#" + digits.uppercased()
+    }
+
+    private static func squareAvatarPNG(from image: NSImage) -> Data? {
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return nil
+        }
+        let sourceSide = min(source.width, source.height)
+        let cropRect = CGRect(
+            x: CGFloat((source.width - sourceSide) / 2),
+            y: CGFloat((source.height - sourceSide) / 2),
+            width: CGFloat(sourceSide),
+            height: CGFloat(sourceSide)
+        )
+        guard let cropped = source.cropping(to: cropRect) else { return nil }
+        let targetSide = min(sourceSide, 512)
+        guard let context = CGContext(
+            data: nil,
+            width: targetSide,
+            height: targetSide,
+            bitsPerComponent: 8,
+            bytesPerRow: targetSide * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(
+            cropped,
+            in: CGRect(x: 0, y: 0, width: CGFloat(targetSide), height: CGFloat(targetSide))
+        )
+        guard let output = context.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: output).representation(using: .png, properties: [:])
+    }
+
+    private enum AppearanceError: LocalizedError {
+        case avatarImageTooLarge
+        case invalidAvatarImage
+
+        var errorDescription: String? {
+            switch self {
+            case .avatarImageTooLarge:
+                "20 MB以下の画像を選択してください。"
+            case .invalidAvatarImage:
+                "選択したファイルを画像として読み込めません。"
+            }
+        }
     }
 
     func setPreferredEngine(_ engineID: RenderingEngineID) async {
@@ -2465,6 +2594,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 )
                 selectedTabID = tab.id
                 try await ensureSession(for: tab.id)
+                showBrowserContent()
             } catch { alertMessage = error.localizedDescription }
 
         default:
@@ -2745,6 +2875,10 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     private func syncAddress() {
         guard let tab = selectedTab else { addressText = ""; return }
         addressText = tab.url?.scheme == "gargantua-dashboard" ? "" : tab.url?.absoluteString ?? ""
+    }
+
+    private func showBrowserContent() {
+        isSettingsTabSelected = false
     }
 
     private func presentNextExternalSelection() {

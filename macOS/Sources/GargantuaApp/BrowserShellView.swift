@@ -11,7 +11,11 @@ struct BrowserShellView: View {
             ZStack {
                 VStack(spacing: 0) {
                     titleBar(width: geometry.size.width)
-                    navigationBar
+                    if model.isSettingsTabSelected {
+                        settingsNavigationBar
+                    } else {
+                        navigationBar
+                    }
                     Divider().opacity(0.55)
                     content
                 }
@@ -24,6 +28,7 @@ struct BrowserShellView: View {
                 }
             }
             .background(Color(nsColor: .windowBackgroundColor))
+            .tint(themeColors.primary)
             .sheet(isPresented: $model.showProfileChooser) {
                 ProfileChooserView()
                     .environmentObject(model)
@@ -55,7 +60,9 @@ struct BrowserShellView: View {
                 Text(model.alertMessage ?? "")
             }
             .onReceive(NotificationCenter.default.publisher(for: .focusGargantuaAddress)) { _ in
-                addressFocused = true
+                if !model.isSettingsTabSelected {
+                    addressFocused = true
+                }
             }
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -71,7 +78,16 @@ struct BrowserShellView: View {
         .padding(.leading, 84)
         .padding(.trailing, 12)
         .frame(width: width, height: 40, alignment: .bottom)
-        .background(.ultraThinMaterial)
+        .background {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                LinearGradient(
+                    colors: [themeColors.primary.opacity(0.18), themeColors.secondary.opacity(0.08)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
+        }
     }
 
     private var titleBarTabs: some View {
@@ -80,9 +96,18 @@ struct BrowserShellView: View {
                 ForEach(model.activeTabs) { tab in
                     TabChip(
                         tab: tab,
-                        isSelected: model.selectedTabID == tab.id,
+                        isSelected: !model.isSettingsTabSelected && model.selectedTabID == tab.id,
                         select: { Task { await model.selectTab(tab.id) } },
                         close: { Task { await model.closeTab(tab.id) } }
+                    )
+                    .padding(.top, 4)
+                }
+
+                if model.isSettingsTabOpen {
+                    SettingsTabChip(
+                        isSelected: model.isSettingsTabSelected,
+                        select: model.selectSettingsTab,
+                        close: model.closeSettingsTab
                     )
                     .padding(.top, 4)
                 }
@@ -108,24 +133,12 @@ struct BrowserShellView: View {
         Button {
             model.showProfileChooser = true
         } label: {
-            Text(profileInitial)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color.green)
-                .frame(width: 28, height: 28)
-                .background(Color.green.opacity(0.16), in: Circle())
-                .overlay {
-                    Circle().strokeBorder(Color.green.opacity(0.38), lineWidth: 1)
-                }
+            ProfileAvatarBadge(profile: model.activeProfile, size: 28)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("プロフィールを選択")
         .help("プロフィールを選択")
-    }
-
-    private var profileInitial: String {
-        guard let first = model.activeProfile?.name.first else { return "?" }
-        return String(first).uppercased()
     }
 
     private var navigationBar: some View {
@@ -150,7 +163,7 @@ struct BrowserShellView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 9))
+            .background(themeColors.tertiary.opacity(0.11), in: RoundedRectangle(cornerRadius: 9))
 
             Button { Task { await model.toggleBookmark() } } label: {
                 Image(systemName: model.selectedBookmark == nil ? "star" : "star.fill")
@@ -187,15 +200,68 @@ struct BrowserShellView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
+
+            Button {
+                model.openSettingsTab()
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 30, height: 30)
+                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("設定を開く")
+            .help("設定を開く")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 5)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background {
+            ZStack {
+                Color(nsColor: .windowBackgroundColor)
+                LinearGradient(
+                    colors: [themeColors.secondary.opacity(0.08), themeColors.tertiary.opacity(0.06)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
+        }
+    }
+
+    private var settingsNavigationBar: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "gearshape.fill")
+                .foregroundStyle(themeColors.primary)
+            Text("設定")
+                .font(.callout.weight(.semibold))
+            Spacer()
+            if let profile = model.activeProfile {
+                ProfileAvatarBadge(profile: profile, size: 24)
+                Text(profile.name)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+        .background {
+            ZStack {
+                Color(nsColor: .windowBackgroundColor)
+                LinearGradient(
+                    colors: [themeColors.secondary.opacity(0.08), themeColors.tertiary.opacity(0.06)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
+        }
     }
 
     @ViewBuilder
     private var content: some View {
-        if let session = model.selectedSession {
+        if model.isSettingsTabSelected {
+            GargantuaSettingsView()
+                .environmentObject(model)
+        } else if let session = model.selectedSession {
             EngineContentView(session: session)
                 .id(session.sessionID)
         } else if model.activeProfileID == nil {
@@ -226,6 +292,10 @@ struct BrowserShellView: View {
     private var isBookmarkable: Bool {
         guard let scheme = model.selectedTab?.url?.scheme?.lowercased() else { return false }
         return scheme == "http" || scheme == "https"
+    }
+
+    private var themeColors: BrowserThemeColors {
+        BrowserThemeColors(profile: model.activeProfile)
     }
 }
 
@@ -300,6 +370,40 @@ private struct TabChip: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
+    }
+}
+
+private struct SettingsTabChip: View {
+    let isSelected: Bool
+    let select: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "gearshape.fill")
+                .font(.caption)
+                .foregroundStyle(isSelected ? .primary : .secondary)
+            Text("設定")
+                .font(.caption)
+                .lineLimit(1)
+            Button(action: close) {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .opacity(isSelected ? 0.8 : 0.35)
+        }
+        .padding(.horizontal, 18)
+        .frame(width: 176, height: 34)
+        .background {
+            if isSelected {
+                ConnectedTabShape()
+                    .fill(Color(nsColor: .windowBackgroundColor))
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: select)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("設定タブ")
     }
 }
 

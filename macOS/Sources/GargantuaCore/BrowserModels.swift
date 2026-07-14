@@ -127,12 +127,63 @@ public struct ProfileBrowserSettings: Hashable, Codable, Sendable {
     }
 }
 
+public struct ProfileAvatarAppearance: Hashable, Codable, Sendable {
+    public enum Kind: String, Hashable, Codable, Sendable {
+        case color
+        case image
+    }
+
+    public var kind: Kind
+    public var colorHex: String
+    /// A bounded, square PNG prepared by the platform UI. Keeping the portable bytes with the
+    /// profile makes avatar cleanup follow the existing profile deletion transaction.
+    public var imageData: Data?
+
+    public init(
+        kind: Kind = .color,
+        colorHex: String = "#3D8B63",
+        imageData: Data? = nil
+    ) {
+        self.kind = kind
+        self.colorHex = colorHex
+        self.imageData = imageData
+    }
+}
+
+public struct ProfileThemeAppearance: Hashable, Codable, Sendable {
+    public var identifier: String
+    /// Browser chrome colors in primary, secondary, and tertiary order.
+    public var colors: [String]
+
+    public init(
+        identifier: String = "graphite",
+        colors: [String] = ["#505154", "#A8C5F4", "#85868A"]
+    ) {
+        self.identifier = identifier
+        self.colors = colors
+    }
+}
+
+public struct ProfileAppearanceSettings: Hashable, Codable, Sendable {
+    public var avatar: ProfileAvatarAppearance
+    public var theme: ProfileThemeAppearance
+
+    public init(
+        avatar: ProfileAvatarAppearance = ProfileAvatarAppearance(),
+        theme: ProfileThemeAppearance = ProfileThemeAppearance()
+    ) {
+        self.avatar = avatar
+        self.theme = theme
+    }
+}
+
 public struct BrowserProfile: Hashable, Codable, Sendable, Identifiable {
     public var id: ProfileID
     public var name: String
     public var preferredEngine: RenderingEngineID
     public var isEphemeral: Bool
     public var browserSettings: ProfileBrowserSettings
+    public var appearance: ProfileAppearanceSettings
     public var settings: [String: JSONValue]
     public var createdAt: Date
     public var updatedAt: Date
@@ -143,6 +194,7 @@ public struct BrowserProfile: Hashable, Codable, Sendable, Identifiable {
         preferredEngine: RenderingEngineID = .webkit,
         isEphemeral: Bool = false,
         browserSettings: ProfileBrowserSettings = ProfileBrowserSettings(),
+        appearance: ProfileAppearanceSettings = ProfileAppearanceSettings(),
         settings: [String: JSONValue] = [:],
         createdAt: Date = Date(),
         updatedAt: Date = Date()
@@ -152,6 +204,7 @@ public struct BrowserProfile: Hashable, Codable, Sendable, Identifiable {
         self.preferredEngine = preferredEngine
         self.isEphemeral = isEphemeral
         self.browserSettings = browserSettings
+        self.appearance = appearance
         self.settings = settings
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -163,6 +216,7 @@ public struct BrowserProfile: Hashable, Codable, Sendable, Identifiable {
         case preferredEngine
         case isEphemeral
         case browserSettings
+        case appearance
         case settings
         case createdAt
         case updatedAt
@@ -178,6 +232,10 @@ public struct BrowserProfile: Hashable, Codable, Sendable, Identifiable {
             ProfileBrowserSettings.self,
             forKey: .browserSettings
         ) ?? ProfileBrowserSettings()
+        appearance = try container.decode(
+            ProfileAppearanceSettings.self,
+            forKey: .appearance
+        )
         settings = try container.decodeIfPresent(
             [String: JSONValue].self,
             forKey: .settings
