@@ -7,102 +7,125 @@ struct BrowserShellView: View {
     @FocusState private var addressFocused: Bool
 
     var body: some View {
-        ZStack {
-            VStack(spacing: 0) {
-                profileAndTabBar
-                navigationBar
-                Divider().opacity(0.55)
-                content
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            if model.isBootstrapping {
-                ZStack {
-                    Color(nsColor: .windowBackgroundColor)
-                    ProgressView("Gargantuaを準備中…")
+        GeometryReader { geometry in
+            ZStack {
+                VStack(spacing: 0) {
+                    titleBar(width: geometry.size.width)
+                    navigationBar
+                    Divider().opacity(0.55)
+                    content
                 }
-            }
-        }
-        .background(Color(nsColor: .windowBackgroundColor))
-        .sheet(isPresented: $model.showProfileChooser) {
-            ProfileChooserView()
-                .environmentObject(model)
-                .interactiveDismissDisabled(model.activeProfileID == nil)
-        }
-        .sheet(item: $model.pendingExternalOpen) { pending in
-            ExternalOpenChooserView(pending: pending)
-                .environmentObject(model)
-                .interactiveDismissDisabled()
-        }
-        .sheet(item: $model.pendingMediaPermission) { request in
-            MediaPermissionView(request: request)
-                .environmentObject(model)
-                .interactiveDismissDisabled()
-        }
-        .sheet(item: $model.activeWorkspaceEditor) { presentation in
-            WorkspaceEditorView(presentation: presentation)
-                .environmentObject(model)
-        }
-        .alert(
-            "Gargantua",
-            isPresented: Binding(
-                get: { model.alertMessage != nil },
-                set: { if !$0 { model.alertMessage = nil } }
-            )
-        ) {
-            Button("OK") { model.alertMessage = nil }
-        } message: {
-            Text(model.alertMessage ?? "")
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .focusGargantuaAddress)) { _ in
-            addressFocused = true
-        }
-    }
-
-    private var profileAndTabBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                model.showProfileChooser = true
-            } label: {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(Color.green.opacity(0.72))
-                        .frame(width: 9, height: 9)
-                    Text(model.activeProfile?.name ?? "プロフィール")
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 10)
-            .frame(maxWidth: 170, alignment: .leading)
-
-            Divider().frame(height: 20)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    ForEach(model.activeTabs) { tab in
-                        TabChip(
-                            tab: tab,
-                            isSelected: model.selectedTabID == tab.id,
-                            select: { Task { await model.selectTab(tab.id) } },
-                            close: { Task { await model.closeTab(tab.id) } }
-                        )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                if model.isBootstrapping {
+                    ZStack {
+                        Color(nsColor: .windowBackgroundColor)
+                        ProgressView("Gargantuaを準備中…")
                     }
                 }
-                .padding(.vertical, 7)
             }
-
-            Button { Task { await model.newTab() } } label: {
-                Image(systemName: "plus").frame(width: 24, height: 24)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .sheet(isPresented: $model.showProfileChooser) {
+                ProfileChooserView()
+                    .environmentObject(model)
+                    .interactiveDismissDisabled(model.activeProfileID == nil)
             }
-            .buttonStyle(.plain)
-            .help("新しいタブ")
+            .sheet(item: $model.pendingExternalOpen) { pending in
+                ExternalOpenChooserView(pending: pending)
+                    .environmentObject(model)
+                    .interactiveDismissDisabled()
+            }
+            .sheet(item: $model.pendingMediaPermission) { request in
+                MediaPermissionView(request: request)
+                    .environmentObject(model)
+                    .interactiveDismissDisabled()
+            }
+            .sheet(item: $model.activeWorkspaceEditor) { presentation in
+                WorkspaceEditorView(presentation: presentation)
+                    .environmentObject(model)
+            }
+            .alert(
+                "Gargantua",
+                isPresented: Binding(
+                    get: { model.alertMessage != nil },
+                    set: { if !$0 { model.alertMessage = nil } }
+                )
+            ) {
+                Button("OK") { model.alertMessage = nil }
+            } message: {
+                Text(model.alertMessage ?? "")
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .focusGargantuaAddress)) { _ in
+                addressFocused = true
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .ignoresSafeArea(.container, edges: .top)
+    }
+
+    private func titleBar(width: CGFloat) -> some View {
+        HStack(alignment: .bottom, spacing: 12) {
+            titleBarTabs
+            Spacer(minLength: 12)
+            profileButton
+                .padding(.bottom, 5)
+        }
+        .padding(.leading, 84)
+        .padding(.trailing, 12)
+        .frame(width: width, height: 40, alignment: .bottom)
         .background(.ultraThinMaterial)
+    }
+
+    private var titleBarTabs: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .bottom, spacing: 0) {
+                ForEach(model.activeTabs) { tab in
+                    TabChip(
+                        tab: tab,
+                        isSelected: model.selectedTabID == tab.id,
+                        select: { Task { await model.selectTab(tab.id) } },
+                        close: { Task { await model.closeTab(tab.id) } }
+                    )
+                    .padding(.top, 4)
+                }
+
+                Button { Task { await model.newTab() } } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 2)
+                .padding(.trailing, 8)
+                .padding(.top, 4)
+                .padding(.bottom, 4)
+                .help("新しいタブ")
+            }
+        }
+        .frame(minWidth: 260, idealWidth: 560, maxWidth: 720, minHeight: 38, maxHeight: 38)
+    }
+
+    private var profileButton: some View {
+        Button {
+            model.showProfileChooser = true
+        } label: {
+            Text(profileInitial)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(Color.green)
+                .frame(width: 28, height: 28)
+                .background(Color.green.opacity(0.16), in: Circle())
+                .overlay {
+                    Circle().strokeBorder(Color.green.opacity(0.38), lineWidth: 1)
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("プロフィールを選択")
+        .help("プロフィールを選択")
+    }
+
+    private var profileInitial: String {
+        guard let first = model.activeProfile?.name.first else { return "?" }
+        return String(first).uppercased()
     }
 
     private var navigationBar: some View {
@@ -166,8 +189,8 @@ struct BrowserShellView: View {
             .fixedSize()
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(.ultraThinMaterial)
+        .padding(.vertical, 5)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     @ViewBuilder
@@ -267,10 +290,48 @@ private struct TabChip: View {
             .buttonStyle(.plain)
             .opacity(isSelected ? 0.8 : 0.35)
         }
-        .padding(.horizontal, 10)
-        .frame(width: 178, height: 30)
-        .background(isSelected ? Color.primary.opacity(0.11) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 18)
+        .frame(width: 176, height: 34)
+        .background {
+            if isSelected {
+                ConnectedTabShape()
+                    .fill(Color(nsColor: .windowBackgroundColor))
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
+    }
+}
+
+private struct ConnectedTabShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let shoulder: CGFloat = 12
+        let radius: CGFloat = 9
+        var path = Path()
+
+        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addCurve(
+            to: CGPoint(x: rect.minX + shoulder, y: rect.maxY - radius),
+            control1: CGPoint(x: rect.minX + shoulder * 0.55, y: rect.maxY),
+            control2: CGPoint(x: rect.minX + shoulder, y: rect.maxY - radius * 0.35)
+        )
+        path.addLine(to: CGPoint(x: rect.minX + shoulder, y: rect.minY + radius))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.minX + shoulder + radius, y: rect.minY),
+            control: CGPoint(x: rect.minX + shoulder, y: rect.minY)
+        )
+        path.addLine(to: CGPoint(x: rect.maxX - shoulder - radius, y: rect.minY))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX - shoulder, y: rect.minY + radius),
+            control: CGPoint(x: rect.maxX - shoulder, y: rect.minY)
+        )
+        path.addLine(to: CGPoint(x: rect.maxX - shoulder, y: rect.maxY - radius))
+        path.addCurve(
+            to: CGPoint(x: rect.maxX, y: rect.maxY),
+            control1: CGPoint(x: rect.maxX - shoulder, y: rect.maxY - radius * 0.35),
+            control2: CGPoint(x: rect.maxX - shoulder * 0.55, y: rect.maxY)
+        )
+        path.closeSubpath()
+        return path
     }
 }
