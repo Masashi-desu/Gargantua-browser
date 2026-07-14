@@ -3,6 +3,45 @@ import XCTest
 @testable import GargantuaCore
 
 final class BrowserCoreTests: XCTestCase {
+    func testLegacyBookmarkPayloadDefaultsToBookmarkBar() throws {
+        let bookmark = Bookmark(
+            profileID: ProfileID(),
+            root: .other,
+            title: "Legacy",
+            url: try XCTUnwrap(URL(string: "https://example.com"))
+        )
+        let encoded = try JSONEncoder().encode(bookmark)
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        payload.removeValue(forKey: "root")
+
+        let decoded = try JSONDecoder().decode(
+            Bookmark.self,
+            from: JSONSerialization.data(withJSONObject: payload)
+        )
+
+        XCTAssertEqual(decoded.root, .bar)
+    }
+
+    func testBookmarkFoldersCannotContainCycles() async throws {
+        let state = EngineIndependentBrowserState()
+        let profile = BrowserProfile(name: "Bookmarks")
+        try await state.addProfile(profile)
+        var parent = Bookmark(profileID: profile.id, title: "Parent")
+        let child = Bookmark(profileID: profile.id, parentID: parent.id, title: "Child")
+        try await state.upsertBookmark(parent)
+        try await state.upsertBookmark(child)
+
+        parent.parentID = child.id
+        do {
+            try await state.upsertBookmark(parent)
+            XCTFail("A bookmark folder cycle must be rejected")
+        } catch let error as BrowserCoreError {
+            guard case .invalidReference = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+    }
+
     func testAddressNavigationKeepsCurrentEngineWithinProfileAndUsesExplicitRoutingChoices() {
         let currentProfileID = ProfileID()
         let otherProfileID = ProfileID()

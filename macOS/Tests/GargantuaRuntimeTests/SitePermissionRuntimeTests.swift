@@ -145,4 +145,89 @@ struct SitePermissionRuntimeTests {
         #expect(snapshot.bookmarks.contains(where: { $0.id == bookmarkID }))
         #expect(snapshot.downloads.contains(where: { $0.id == downloadID && $0.receivedBytes == 42 }))
     }
+
+    @Test("bookmark manager edits roots, folders, and sibling order")
+    func bookmarkManagerLifecycle() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let firstURL = try #require(URL(string: "https://first.example"))
+        let secondURL = try #require(URL(string: "https://second.example"))
+        let firstID: BookmarkID
+        let secondID: BookmarkID
+        let folderID: BookmarkID
+        let nestedFolderID: BookmarkID
+
+        do {
+            let runtime = try await GargantuaRuntime.open(at: root)
+            let profile = try await runtime.createProfile(name: "Bookmark manager")
+            let first = try await runtime.createBookmark(
+                profileID: profile.id,
+                title: "First",
+                url: firstURL
+            )
+            let second = try await runtime.createBookmark(
+                profileID: profile.id,
+                title: "Second",
+                url: secondURL
+            )
+            let folder = try await runtime.createBookmark(
+                profileID: profile.id,
+                title: "Other folder",
+                url: nil,
+                root: .other
+            )
+            let nestedFolder = try await runtime.createBookmark(
+                profileID: profile.id,
+                title: "Nested",
+                url: nil,
+                parentID: folder.id,
+                root: .other
+            )
+            _ = try await runtime.createBookmark(
+                profileID: profile.id,
+                title: "Nested page",
+                url: firstURL,
+                parentID: nestedFolder.id,
+                root: .other
+            )
+
+            try await runtime.moveBookmark(second.id, by: -1)
+            try await runtime.updateBookmark(
+                folder.id,
+                title: "Moved folder",
+                url: nil,
+                parentID: nil,
+                root: .bar
+            )
+            await #expect(throws: BrowserCoreError.self) {
+                try await runtime.updateBookmark(
+                    folder.id,
+                    title: "Cycle",
+                    url: nil,
+                    parentID: nestedFolder.id,
+                    root: .bar
+                )
+            }
+
+            let snapshot = await runtime.snapshot()
+            let topLevel = snapshot.bookmarks.filter { $0.parentID == nil && $0.root == .bar }
+                .sorted { $0.sortOrder < $1.sortOrder }
+            #expect(topLevel.prefix(2).map(\.id) == [second.id, first.id])
+            #expect(snapshot.bookmarks.first(where: { $0.id == folder.id })?.title == "Moved folder")
+            #expect(snapshot.bookmarks.filter { $0.id == nestedFolder.id || $0.parentID == nestedFolder.id }
+                .allSatisfy { $0.root == .bar })
+
+            firstID = first.id
+            secondID = second.id
+            folderID = folder.id
+            nestedFolderID = nestedFolder.id
+        }
+
+        let reopened = try await GargantuaRuntime.open(at: root)
+        let bookmarks = (await reopened.snapshot()).bookmarks
+        #expect(bookmarks.first(where: { $0.id == firstID })?.root == .bar)
+        #expect(bookmarks.first(where: { $0.id == secondID })?.sortOrder == 0)
+        #expect(bookmarks.first(where: { $0.id == folderID })?.title == "Moved folder")
+        #expect(bookmarks.first(where: { $0.id == nestedFolderID })?.root == .bar)
+    }
 }

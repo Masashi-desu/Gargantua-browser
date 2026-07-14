@@ -102,6 +102,8 @@ public protocol BrowserRepository: Sendable {
     func deleteHistory(profileID: ProfileID) async throws
 
     func saveBookmark(_ value: Bookmark) async throws
+    /// Atomically persists a bookmark subtree or sibling reorder.
+    func saveBookmarks(_ values: [Bookmark]) async throws
     func bookmark(id: BookmarkID) async throws -> Bookmark?
     func bookmarks(profileID: ProfileID) async throws -> [Bookmark]
     func deleteBookmark(id: BookmarkID) async throws

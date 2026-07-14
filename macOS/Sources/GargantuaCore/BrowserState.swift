@@ -467,12 +467,20 @@ public actor EngineIndependentBrowserState {
 
     public func upsertBookmark(_ bookmark: Bookmark) throws {
         try requireProfile(bookmark.profileID)
-        if let parentID = bookmark.parentID {
-            guard let parent = bookmarks[parentID], parent.profileID == bookmark.profileID, parent.url == nil else {
-                throw BrowserCoreError.invalidReference(description: "bookmark parent must be a folder in the same profile")
-            }
+        var proposed = bookmarks
+        proposed[bookmark.id] = bookmark
+        try Self.validateBookmarkTree(proposed, profileIDs: Set(profiles.keys))
+        bookmarks = proposed
+    }
+
+    public func upsertBookmarks(_ values: [Bookmark]) throws {
+        var proposed = bookmarks
+        for bookmark in values {
+            try requireProfile(bookmark.profileID)
+            proposed[bookmark.id] = bookmark
         }
-        bookmarks[bookmark.id] = bookmark
+        try Self.validateBookmarkTree(proposed, profileIDs: Set(profiles.keys))
+        bookmarks = proposed
     }
 
     public func bookmarks(profileID: ProfileID) throws -> [Bookmark] {
@@ -639,14 +647,7 @@ public actor EngineIndependentBrowserState {
             throw BrowserCoreError.missingProfile(entry.profileID)
         }
         let bookmarksByID = Dictionary(uniqueKeysWithValues: snapshot.bookmarks.map { ($0.id, $0) })
-        for bookmark in snapshot.bookmarks {
-            guard profileIDs.contains(bookmark.profileID) else { throw BrowserCoreError.missingProfile(bookmark.profileID) }
-            if let parentID = bookmark.parentID {
-                guard let parent = bookmarksByID[parentID], parent.profileID == bookmark.profileID, parent.url == nil else {
-                    throw BrowserCoreError.invalidReference(description: "invalid bookmark parent")
-                }
-            }
-        }
+        try validateBookmarkTree(bookmarksByID, profileIDs: profileIDs)
         for download in snapshot.downloads where !profileIDs.contains(download.profileID) {
             throw BrowserCoreError.missingProfile(download.profileID)
         }
@@ -671,6 +672,33 @@ public actor EngineIndependentBrowserState {
         var seen: Set<String> = []
         for value in values where !seen.insert(value).inserted {
             throw BrowserCoreError.duplicateEntity(kind: kind, id: value)
+        }
+    }
+
+    private static func validateBookmarkTree(
+        _ bookmarks: [BookmarkID: Bookmark],
+        profileIDs: Set<ProfileID>
+    ) throws {
+        for bookmark in bookmarks.values {
+            guard profileIDs.contains(bookmark.profileID) else {
+                throw BrowserCoreError.missingProfile(bookmark.profileID)
+            }
+            var ancestors: Set<BookmarkID> = [bookmark.id]
+            var parentID = bookmark.parentID
+            while let currentParentID = parentID {
+                guard ancestors.insert(currentParentID).inserted else {
+                    throw BrowserCoreError.invalidReference(description: "bookmark folders cannot contain a cycle")
+                }
+                guard let parent = bookmarks[currentParentID],
+                      parent.profileID == bookmark.profileID,
+                      parent.url == nil,
+                      parent.root == bookmark.root else {
+                    throw BrowserCoreError.invalidReference(
+                        description: "bookmark parent must be a folder in the same profile and root collection"
+                    )
+                }
+                parentID = parent.parentID
+            }
         }
     }
 }

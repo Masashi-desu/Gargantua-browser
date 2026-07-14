@@ -617,10 +617,74 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         catch { alertMessage = error.localizedDescription }
     }
 
+    @discardableResult
+    func createBookmarkItem(
+        title: String,
+        urlText: String?,
+        parentID: BookmarkID?,
+        root: BookmarkRoot
+    ) async -> Bool {
+        guard let runtime, let profileID = activeProfileID else { return false }
+        do {
+            let url = try urlText.map(Self.bookmarkURL(from:))
+            _ = try await runtime.createBookmark(
+                profileID: profileID,
+                title: title,
+                url: url,
+                parentID: parentID,
+                root: root
+            )
+            return true
+        } catch {
+            alertMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func updateBookmarkItem(
+        _ id: BookmarkID,
+        title: String,
+        urlText: String?,
+        parentID: BookmarkID?,
+        root: BookmarkRoot
+    ) async -> Bool {
+        guard let runtime else { return false }
+        do {
+            try await runtime.updateBookmark(
+                id,
+                title: title,
+                url: try urlText.map(Self.bookmarkURL(from:)),
+                parentID: parentID,
+                root: root
+            )
+            return true
+        } catch {
+            alertMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func moveBookmark(_ id: BookmarkID, by offset: Int) async {
+        do { try await runtime?.moveBookmark(id, by: offset) }
+        catch { alertMessage = error.localizedDescription }
+    }
+
     func clearHistory() async {
         guard let profileID = activeProfileID else { return }
         do { try await runtime?.clearHistory(profileID: profileID) }
         catch { alertMessage = error.localizedDescription }
+    }
+
+    private static func bookmarkURL(from text: String) throws -> URL {
+        let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: normalized),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme),
+              url.host != nil else {
+            throw GargantuaRuntimeError.unavailable("有効な http または https のURLを入力してください。")
+        }
+        return url
     }
 
     func switchEngine(to target: RenderingEngineID) async {

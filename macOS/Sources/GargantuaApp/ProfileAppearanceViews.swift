@@ -12,6 +12,7 @@ struct GargantuaSettingsView: View {
     private enum Destination: Hashable {
         case profile
         case design
+        case bookmarks
     }
 
     @EnvironmentObject private var model: BrowserAppModel
@@ -46,6 +47,8 @@ struct GargantuaSettingsView: View {
                         .tag(Destination.profile)
                     Label("デザイン", systemImage: "paintpalette")
                         .tag(Destination.design)
+                    Label("ブックマークマネージャー", systemImage: "book")
+                        .tag(Destination.bookmarks)
                 }
             }
             .listStyle(.sidebar)
@@ -71,6 +74,9 @@ struct GargantuaSettingsView: View {
                     .environmentObject(model)
             case .design:
                 ProfileDesignSettingsView()
+                    .environmentObject(model)
+            case .bookmarks:
+                ProfileBookmarkManagerView()
                     .environmentObject(model)
             }
         }

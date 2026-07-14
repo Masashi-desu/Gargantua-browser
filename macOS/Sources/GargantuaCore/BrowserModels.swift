@@ -407,10 +407,17 @@ public struct HistoryEntry: Hashable, Codable, Sendable, Identifiable {
     }
 }
 
+public enum BookmarkRoot: String, Hashable, Codable, Sendable, CaseIterable {
+    case bar
+    case other
+}
+
 public struct Bookmark: Hashable, Codable, Sendable, Identifiable {
     public var id: BookmarkID
     public var profileID: ProfileID
     public var parentID: BookmarkID?
+    /// Root collection used when this item is not inside another folder.
+    public var root: BookmarkRoot
     public var title: String
     /// Nil represents a folder.
     public var url: URL?
@@ -422,6 +429,7 @@ public struct Bookmark: Hashable, Codable, Sendable, Identifiable {
         id: BookmarkID = BookmarkID(),
         profileID: ProfileID,
         parentID: BookmarkID? = nil,
+        root: BookmarkRoot = .bar,
         title: String,
         url: URL? = nil,
         sortOrder: Int = 0,
@@ -431,11 +439,37 @@ public struct Bookmark: Hashable, Codable, Sendable, Identifiable {
         self.id = id
         self.profileID = profileID
         self.parentID = parentID
+        self.root = root
         self.title = title
         self.url = url
         self.sortOrder = sortOrder
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case profileID
+        case parentID
+        case root
+        case title
+        case url
+        case sortOrder
+        case createdAt
+        case updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(BookmarkID.self, forKey: .id)
+        profileID = try container.decode(ProfileID.self, forKey: .profileID)
+        parentID = try container.decodeIfPresent(BookmarkID.self, forKey: .parentID)
+        root = try container.decodeIfPresent(BookmarkRoot.self, forKey: .root) ?? .bar
+        title = try container.decode(String.self, forKey: .title)
+        url = try container.decodeIfPresent(URL.self, forKey: .url)
+        sortOrder = try container.decode(Int.self, forKey: .sortOrder)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
     }
 }
 

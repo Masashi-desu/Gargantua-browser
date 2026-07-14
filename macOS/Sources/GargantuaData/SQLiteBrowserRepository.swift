@@ -218,6 +218,14 @@ public actor SQLiteBrowserRepository: BrowserRepository {
 
     public func saveBookmark(_ value: Bookmark) async throws { try saveBookmarkSynchronously(value) }
 
+    public func saveBookmarks(_ values: [Bookmark]) async throws {
+        try connection.transaction {
+            for value in values {
+                try saveBookmarkSynchronously(value)
+            }
+        }
+    }
+
     public func bookmark(id: BookmarkID) async throws -> Bookmark? {
         try entity(Bookmark.self, table: "bookmarks", id: id.description)
     }
