@@ -12,6 +12,12 @@ import GargantuaRuntime
 import GargantuaWorkspace
 import WebKit
 
+enum TabPageTransitionDirection: Equatable {
+    case none
+    case towardLeading
+    case towardTrailing
+}
+
 @MainActor
 final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePageAutomation,
     RuntimeProfileLifecycle, EnginePermissionHandling, EngineDownloadHandling {
@@ -93,6 +99,11 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         case committing
     }
 
+    private enum PageSelection: Equatable {
+        case tab(TabID)
+        case settings
+    }
+
     private struct PendingEngineSwitch {
         let plan: EngineSwitchPlan
         let replacement: any RenderingEngineSession
@@ -107,6 +118,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     @Published private(set) var snapshot = BrowserStateSnapshot()
     @Published var activeProfileID: ProfileID?
     @Published var selectedTabID: TabID?
+    @Published private(set) var tabPageTransitionDirection: TabPageTransitionDirection = .none
     @Published private(set) var isSettingsTabOpen = false
     @Published private(set) var isSettingsTabSelected = false
     @Published var addressText = ""
@@ -293,7 +305,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                     engineID: engineID
                 )
                 activeProfileID = tab.profileID
-                selectedTabID = tab.id
+                selectBrowserTabInUI(tab.id)
                 initialNavigationRequests[tab.id] = .init(
                     url: request.url,
                     transition: .external,
@@ -352,7 +364,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             throw error
         }
         activeProfileID = profileID
-        selectedTabID = targetTabID
+        selectBrowserTabInUI(targetTabID)
         showBrowserContent()
         showProfileChooser = false
         syncAddress()
@@ -373,7 +385,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         do {
             try await ensureSession(for: tabID)
             try await runtime.selectTab(tabID)
-            selectedTabID = tabID
+            selectBrowserTabInUI(tabID)
             showBrowserContent()
             syncAddress()
         } catch { alertMessage = error.localizedDescription }
@@ -401,23 +413,28 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 snapshot = await runtime.snapshot()
                 throw error
             }
-            selectedTabID = tab.id
+            selectBrowserTabInUI(tab.id)
             showBrowserContent()
             syncAddress()
         } catch { alertMessage = error.localizedDescription }
     }
 
     func openSettingsTab() {
+        preparePageTransition(to: .settings)
         isSettingsTabOpen = true
         isSettingsTabSelected = true
     }
 
     func selectSettingsTab() {
         guard isSettingsTabOpen else { return }
+        preparePageTransition(to: .settings)
         isSettingsTabSelected = true
     }
 
     func closeSettingsTab() {
+        if isSettingsTabSelected, let selectedTabID {
+            preparePageTransition(to: .tab(selectedTabID))
+        }
         isSettingsTabOpen = false
         isSettingsTabSelected = false
     }
@@ -430,6 +447,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             return
         }
         do {
+            let tabOrderBeforeClose = activeTabs.map(\.id)
             var releasedDashboardProfileID: ProfileID?
             cancelMediaPermissionRequests { $0.tabID == tabID }
             if let pending = pendingSwitches.removeValue(forKey: tabID) {
@@ -454,8 +472,16 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             }
             let remaining = activeTabs.filter { $0.id != tabID }
             if selectedTabID == tabID {
-                selectedTabID = remaining.last?.id
-                if let selectedTabID { try await ensureSession(for: selectedTabID) }
+                if let fallbackTabID = remaining.last?.id {
+                    if isSettingsTabSelected {
+                        selectedTabID = fallbackTabID
+                    } else {
+                        selectBrowserTabInUI(fallbackTabID, orderedTabIDs: tabOrderBeforeClose)
+                    }
+                    try await ensureSession(for: fallbackTabID)
+                } else {
+                    selectedTabID = nil
+                }
             }
             if remaining.isEmpty { await newTab() }
         } catch { alertMessage = error.localizedDescription }
@@ -526,7 +552,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             )
             initialNavigationRequests[replacement.id] = request
             activeProfileID = targetProfileID
-            selectedTabID = replacement.id
+            selectBrowserTabInUI(replacement.id)
             do {
                 try await ensureSession(for: replacement.id)
             } catch {
@@ -536,7 +562,11 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 }
                 try? await runtime.closeTab(replacement.id)
                 activeProfileID = previousProfileID
-                selectedTabID = previousSelectedTabID
+                if let previousSelectedTabID {
+                    selectBrowserTabInUI(previousSelectedTabID)
+                } else {
+                    clearSelectedTabInUI()
+                }
                 snapshot = await runtime.snapshot()
                 syncAddress()
                 throw error
@@ -785,7 +815,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             let result = try await runtime.requestExternalOpen(.init(url: url, source: source))
             if let tab = result.0 {
                 activeProfileID = tab.profileID
-                selectedTabID = tab.id
+                selectBrowserTabInUI(tab.id)
                 showProfileChooser = false
                 initialNavigationRequests[tab.id] = .init(
                     url: url,
@@ -831,7 +861,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             pendingExternalOpen = nil
             presentNextExternalSelection()
             activeProfileID = tab.profileID
-            selectedTabID = tab.id
+            selectBrowserTabInUI(tab.id)
             initialNavigationRequests[tab.id] = .init(
                 url: pending.request.url,
                 transition: .external,
@@ -1120,7 +1150,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         do {
             try await runtime.deleteProfile(profileID)
             activeProfileID = nil
-            selectedTabID = nil
+            clearSelectedTabInUI()
             showProfileChooser = true
         } catch { alertMessage = error.localizedDescription }
     }
@@ -1966,7 +1996,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         try await WKWebsiteDataStore.remove(forIdentifier: profileID.rawValue)
         if activeProfileID == profileID {
             activeProfileID = nil
-            selectedTabID = nil
+            clearSelectedTabInUI()
             showProfileChooser = true
         }
     }
@@ -2656,7 +2686,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                     transition: .link,
                     historyPolicy: .record
                 )
-                selectedTabID = tab.id
+                selectBrowserTabInUI(tab.id)
                 try await ensureSession(for: tab.id)
                 showBrowserContent()
             } catch { alertMessage = error.localizedDescription }
@@ -2939,6 +2969,78 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     private func syncAddress() {
         guard let tab = selectedTab else { addressText = ""; return }
         addressText = tab.url?.scheme == "gargantua-dashboard" ? "" : tab.url?.absoluteString ?? ""
+    }
+
+    private func selectBrowserTabInUI(_ tabID: TabID, orderedTabIDs: [TabID]? = nil) {
+        preparePageTransition(to: .tab(tabID), orderedTabIDs: orderedTabIDs)
+        selectedTabID = tabID
+        isSettingsTabSelected = false
+    }
+
+    private func clearSelectedTabInUI() {
+        tabPageTransitionDirection = .none
+        selectedTabID = nil
+        isSettingsTabSelected = false
+    }
+
+    private func preparePageTransition(
+        to target: PageSelection,
+        orderedTabIDs: [TabID]? = nil
+    ) {
+        let current = isSettingsTabSelected
+            ? PageSelection.settings
+            : selectedTabID.map(PageSelection.tab)
+        guard let current, current != target else {
+            tabPageTransitionDirection = .none
+            return
+        }
+
+        let currentTabID: TabID?
+        switch current {
+        case let .tab(tabID): currentTabID = tabID
+        case .settings: currentTabID = selectedTabID
+        }
+        let targetTabID: TabID?
+        switch target {
+        case let .tab(tabID): targetTabID = tabID
+        case .settings: targetTabID = selectedTabID
+        }
+        let currentProfileID = currentTabID.flatMap { id in
+            snapshot.tabs.first(where: { $0.id == id })?.profileID
+        }
+        let targetProfileID = targetTabID.flatMap { id in
+            snapshot.tabs.first(where: { $0.id == id })?.profileID
+        }
+        if let currentProfileID, let targetProfileID, currentProfileID != targetProfileID {
+            tabPageTransitionDirection = .none
+            return
+        }
+
+        var tabIDs = orderedTabIDs ?? activeTabs.map(\.id)
+        if case let .tab(targetTabID) = target, !tabIDs.contains(targetTabID) {
+            // A newly opened tab can arrive one runtime event after the selection request. Its
+            // durable order is append-only, so use that same destination while the snapshot lands.
+            tabIDs.append(targetTabID)
+        }
+
+        func position(of selection: PageSelection) -> Int? {
+            switch selection {
+            case let .tab(tabID):
+                tabIDs.firstIndex(of: tabID)
+            case .settings:
+                tabIDs.count
+            }
+        }
+
+        guard let currentPosition = position(of: current),
+              let targetPosition = position(of: target) else {
+            // Profile changes do not have a meaningful horizontal relationship.
+            tabPageTransitionDirection = .none
+            return
+        }
+        tabPageTransitionDirection = targetPosition < currentPosition
+            ? .towardLeading
+            : .towardTrailing
     }
 
     private func showBrowserContent() {

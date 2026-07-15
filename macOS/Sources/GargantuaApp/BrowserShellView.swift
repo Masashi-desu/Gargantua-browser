@@ -3,10 +3,18 @@ import GargantuaCore
 import GargantuaEngine
 import SwiftUI
 
+private enum BrowserContentIdentity: Hashable {
+    case settings
+    case tab(TabID)
+    case profileRequired
+    case loading
+}
+
 struct BrowserShellView: View {
     @EnvironmentObject private var model: BrowserAppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var addressFocused: Bool
+    @Namespace private var selectedTabBackgroundNamespace
 
     var body: some View {
         ZStack {
@@ -74,7 +82,7 @@ struct BrowserShellView: View {
                         navigationBar
                     }
                     Divider().opacity(0.55)
-                    content
+                    animatedContent
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 if model.isBootstrapping {
@@ -123,21 +131,30 @@ struct BrowserShellView: View {
                         TabChip(
                             tab: tab,
                             isSelected: !model.isSettingsTabSelected && model.selectedTabID == tab.id,
+                            selectedBackgroundNamespace: selectedTabBackgroundNamespace,
                             select: { Task { await model.selectTab(tab.id) } },
                             close: { Task { await model.closeTab(tab.id) } }
                         )
                         .padding(.top, 4)
+                        .transition(tabLifecycleTransition)
+                        .zIndex(!model.isSettingsTabSelected && model.selectedTabID == tab.id ? 1 : 0)
                     }
 
                     if model.isSettingsTabOpen {
                         SettingsTabChip(
                             isSelected: model.isSettingsTabSelected,
+                            selectedBackgroundNamespace: selectedTabBackgroundNamespace,
                             select: model.selectSettingsTab,
                             close: model.closeSettingsTab
                         )
                         .padding(.top, 4)
+                        .transition(tabLifecycleTransition)
+                        .zIndex(model.isSettingsTabSelected ? 1 : 0)
                     }
                 }
+                .animation(tabLifecycleAnimation, value: model.activeTabs.map(\.id))
+                .animation(tabLifecycleAnimation, value: model.isSettingsTabOpen)
+                .animation(tabSelectionAnimation, value: selectedTabAnimationKey)
 
                 Button { Task { await model.newTab() } } label: {
                     Image(systemName: "plus")
@@ -286,6 +303,66 @@ struct BrowserShellView: View {
         }
     }
 
+    private var animatedContent: some View {
+        ZStack {
+            content
+                .id(contentIdentity)
+                .transition(pageTransition)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .animation(pageTransitionAnimation, value: contentIdentity)
+    }
+
+    private var contentIdentity: BrowserContentIdentity {
+        if model.isSettingsTabSelected { return .settings }
+        if let selectedTabID = model.selectedTabID { return .tab(selectedTabID) }
+        return model.activeProfileID == nil ? .profileRequired : .loading
+    }
+
+    private var selectedTabAnimationKey: String {
+        if model.isSettingsTabSelected { return "settings" }
+        return model.selectedTabID?.description ?? "none"
+    }
+
+    private var tabLifecycleTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .opacity
+                .combined(with: .scale(scale: 0.82, anchor: .leading))
+                .combined(with: .offset(y: 5)),
+            removal: .opacity
+                .combined(with: .scale(scale: 0.9, anchor: .leading))
+                .combined(with: .offset(y: 3))
+        )
+    }
+
+    private var tabLifecycleAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.12) : .spring(duration: 0.3, bounce: 0.16)
+    }
+
+    private var tabSelectionAnimation: Animation? {
+        reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.14)
+    }
+
+    private var pageTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        let leading = AnyTransition.offset(x: -52).combined(with: .opacity)
+        let trailing = AnyTransition.offset(x: 52).combined(with: .opacity)
+        switch model.tabPageTransitionDirection {
+        case .towardLeading:
+            return .asymmetric(insertion: leading, removal: trailing)
+        case .towardTrailing:
+            return .asymmetric(insertion: trailing, removal: leading)
+        case .none:
+            return .opacity
+        }
+    }
+
+    private var pageTransitionAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.24)
+    }
+
     private var secureIcon: String {
         switch model.selectedTab?.url?.scheme {
         case "https": "lock.fill"
@@ -352,6 +429,7 @@ private struct MediaPermissionView: View {
 private struct TabChip: View {
     let tab: BrowserTab
     let isSelected: Bool
+    let selectedBackgroundNamespace: Namespace.ID
     let select: () -> Void
     let close: () -> Void
 
@@ -380,6 +458,10 @@ private struct TabChip: View {
             if isSelected {
                 ConnectedTabShape()
                     .fill(BrowserChromeStyle.connectedBackground)
+                    .matchedGeometryEffect(
+                        id: BrowserChromeStyle.selectedTabBackgroundID,
+                        in: selectedBackgroundNamespace
+                    )
             }
         }
         .contentShape(Rectangle())
@@ -389,6 +471,7 @@ private struct TabChip: View {
 
 private struct SettingsTabChip: View {
     let isSelected: Bool
+    let selectedBackgroundNamespace: Namespace.ID
     let select: () -> Void
     let close: () -> Void
 
@@ -417,6 +500,10 @@ private struct SettingsTabChip: View {
             if isSelected {
                 ConnectedTabShape()
                     .fill(BrowserChromeStyle.connectedBackground)
+                    .matchedGeometryEffect(
+                        id: BrowserChromeStyle.selectedTabBackgroundID,
+                        in: selectedBackgroundNamespace
+                    )
             }
         }
         .contentShape(Rectangle())
@@ -433,6 +520,7 @@ private enum BrowserChromeStyle {
     static let tabSpacing: CGFloat = -8
     static let tabHorizontalInset: CGFloat = 12
     static let connectedTabShoulder: CGFloat = 8
+    static let selectedTabBackgroundID = "selected-tab-background"
 }
 
 private struct WindowButtonCenteringView: NSViewRepresentable {
