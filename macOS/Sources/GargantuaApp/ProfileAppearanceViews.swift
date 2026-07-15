@@ -14,9 +14,15 @@ struct GargantuaSettingsView: View {
     private enum Destination: Hashable {
         case profile
         case design
+        case browser
+        case permissions
         case launcher
         case database
         case bookmarks
+        case activity
+        case workspace
+        case extensions
+        case automation
     }
 
     @EnvironmentObject private var model: BrowserAppModel
@@ -33,6 +39,9 @@ struct GargantuaSettingsView: View {
         // Keep action colors independent from the decorative profile palette. Some valid
         // profile colors are intentionally dark and otherwise make enabled controls look disabled.
         .tint(Color(nsColor: .controlAccentColor))
+        .onChange(of: scope) { _, newScope in
+            destination = newScope == .profile ? .profile : .automation
+        }
     }
 
     private var sidebar: some View {
@@ -49,16 +58,40 @@ struct GargantuaSettingsView: View {
 
             List(selection: $destination) {
                 if scope == .profile {
-                    Label("プロフィール", systemImage: "person.crop.circle")
-                        .tag(Destination.profile)
-                    Label("デザイン", systemImage: "paintpalette")
-                        .tag(Destination.design)
-                    Label("ランチャー", systemImage: "square.grid.2x2")
-                        .tag(Destination.launcher)
-                    Label("データベース", systemImage: "cylinder.split.1x2")
-                        .tag(Destination.database)
-                    Label("ブックマークマネージャー", systemImage: "book")
-                        .tag(Destination.bookmarks)
+                    Section("プロフィール") {
+                        Label("プロフィール", systemImage: "person.crop.circle")
+                            .tag(Destination.profile)
+                        Label("デザイン", systemImage: "paintpalette")
+                            .tag(Destination.design)
+                    }
+
+                    Section("ブラウザ") {
+                        Label("ブラウザとURL", systemImage: "safari")
+                            .tag(Destination.browser)
+                        Label("権限", systemImage: "hand.raised")
+                            .tag(Destination.permissions)
+                    }
+
+                    Section("コンテンツ") {
+                        Label("ランチャー", systemImage: "square.grid.2x2")
+                            .tag(Destination.launcher)
+                        Label("ブックマーク", systemImage: "book")
+                            .tag(Destination.bookmarks)
+                        Label("履歴とダウンロード", systemImage: "clock.arrow.circlepath")
+                            .tag(Destination.activity)
+                    }
+
+                    Section("データと連携") {
+                        Label("データベース", systemImage: "cylinder.split.1x2")
+                            .tag(Destination.database)
+                        Label("ワークスペース", systemImage: "folder.badge.gearshape")
+                            .tag(Destination.workspace)
+                        Label("拡張機能", systemImage: "puzzlepiece.extension")
+                            .tag(Destination.extensions)
+                    }
+                } else {
+                    Label("Automation", systemImage: "network")
+                        .tag(Destination.automation)
                 }
             }
             .listStyle(.sidebar)
@@ -70,31 +103,40 @@ struct GargantuaSettingsView: View {
 
     @ViewBuilder
     private var detail: some View {
-        if scope == .global {
-            ContentUnavailableView(
-                "グローバル設定",
-                systemImage: "globe",
-                description: Text("グローバル設定は今後追加されます。")
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            switch destination {
-            case .profile:
-                ProfileIdentitySettingsView()
-                    .environmentObject(model)
-            case .design:
-                ProfileDesignSettingsView()
-                    .environmentObject(model)
-            case .launcher:
-                ProfileLauncherSettingsView()
-                    .environmentObject(model)
-            case .database:
-                ProfileDatabaseSettingsView()
-                    .environmentObject(model)
-            case .bookmarks:
-                ProfileBookmarkManagerView()
-                    .environmentObject(model)
-            }
+        switch destination {
+        case .profile:
+            ProfileIdentitySettingsView()
+                .environmentObject(model)
+        case .design:
+            ProfileDesignSettingsView()
+                .environmentObject(model)
+        case .browser:
+            ProfileBrowserSettingsView()
+                .environmentObject(model)
+        case .permissions:
+            ProfilePermissionSettingsView()
+                .environmentObject(model)
+        case .launcher:
+            ProfileLauncherSettingsView()
+                .environmentObject(model)
+        case .database:
+            ProfileDatabaseSettingsView()
+                .environmentObject(model)
+        case .bookmarks:
+            ProfileBookmarkManagerView()
+                .environmentObject(model)
+        case .activity:
+            ProfileActivitySettingsView()
+                .environmentObject(model)
+        case .workspace:
+            WorkspaceSettingsView()
+                .environmentObject(model)
+        case .extensions:
+            ExtensionSettingsView()
+                .environmentObject(model)
+        case .automation:
+            AutomationSettingsView()
+                .environmentObject(model)
         }
     }
 }
@@ -633,7 +675,7 @@ private struct ProfileIdentitySettingsView: View {
     @EnvironmentObject private var model: BrowserAppModel
     @State private var profileName = ""
     @State private var avatarColor = Color(profileHex: "#3D8B63")
-    @State private var showingAdvancedSettings = false
+    @State private var confirmProfileDeletion = false
 
     var body: some View {
         ScrollView {
@@ -690,11 +732,23 @@ private struct ProfileIdentitySettingsView: View {
                         .padding(8)
                     }
 
-                    Divider()
-                    Button("ブラウザ・権限などの詳細設定…") {
-                        showingAdvancedSettings = true
+                    GroupBox {
+                        HStack(spacing: 18) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("プロフィールを削除")
+                                    .font(.headline)
+                                Text("Cookie、履歴、ランチャー、キャッシュを含むプロフィールのデータを削除します。")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("削除…", role: .destructive) {
+                                confirmProfileDeletion = true
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .padding(8)
                     }
-                    .buttonStyle(.bordered)
                 } else {
                     ContentUnavailableView(
                         "プロフィールが選択されていません",
@@ -711,9 +765,15 @@ private struct ProfileIdentitySettingsView: View {
         .onAppear(perform: synchronizeFields)
         .onChange(of: model.activeProfileID) { _, _ in synchronizeFields() }
         .onChange(of: model.activeProfile?.appearance.avatar) { _, _ in synchronizeAvatarColor() }
-        .sheet(isPresented: $showingAdvancedSettings) {
-            AdvancedSettingsView()
-                .environmentObject(model)
+        .confirmationDialog(
+            "プロフィールとCookie、履歴、ランチャー、キャッシュを削除しますか？",
+            isPresented: $confirmProfileDeletion,
+            titleVisibility: .visible
+        ) {
+            Button("プロフィールを削除", role: .destructive) {
+                Task { await model.deleteActiveProfile() }
+            }
+            Button("キャンセル", role: .cancel) {}
         }
     }
 

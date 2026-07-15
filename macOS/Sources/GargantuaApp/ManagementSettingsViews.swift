@@ -8,38 +8,109 @@ struct WorkspaceSettingsView: View {
     @State private var grantFullAccess = false
 
     var body: some View {
-        Form {
-            Section("ディレクトリアクセス") {
-                Toggle("書き込み・ターミナル・エディタも許可", isOn: $grantFullAccess)
+        SettingsPage(
+            title: "ワークスペース",
+            description: "許可するディレクトリとアプリ内エディタへのアクセスを管理します。",
+            profileScoped: true
+        ) {
+            SettingsSurface {
+                SettingsSectionHeader(
+                    title: "ディレクトリアクセス",
+                    description: "追加時に与える権限を選んでからディレクトリを登録します。",
+                    systemImage: "folder.badge.plus"
+                )
+
+                SettingsDivider()
+
+                HStack(spacing: 18) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("追加時のアクセスレベル")
+                            .font(.body.weight(.medium))
+                        Text("後からワークスペースごとに変更できます。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Picker("追加時のアクセスレベル", selection: $grantFullAccess) {
+                        Text("読み取りのみ").tag(false)
+                        Text("フルアクセス").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 240)
+                }
+
+                SettingsRelationRow(steps: [
+                    .init(title: "選択したディレクトリ", systemImage: "folder"),
+                    .init(title: "Workspace Broker", systemImage: "lock.shield"),
+                    .init(title: "現在のプロフィール", systemImage: "person.crop.circle"),
+                ])
+
                 Button("ワークスペースを追加…") {
                     Task { await model.chooseWorkspace(fullAccess: grantFullAccess) }
                 }
+                .buttonStyle(.borderedProminent)
                 .disabled(model.activeProfileID == nil)
+
                 Text("選択したディレクトリだけをプロフィール単位のWorkspace Brokerへ登録します。Webページや拡張機能が絶対パスやbookmarkを直接受け取ることはありません。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            Section("許可済みワークスペース") {
+            SettingsSurface {
+                SettingsSectionHeader(
+                    title: "許可済みワークスペース",
+                    description: "このプロフィールからアクセスできるディレクトリ",
+                    systemImage: "folder.badge.gearshape"
+                ) {
+                    SettingsTag("\(model.workspaceGrants.count) 件")
+                }
+
+                SettingsDivider()
+
                 if model.workspaceGrants.isEmpty {
-                    Text("このプロフィールに許可したディレクトリはありません。")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(model.workspaceGrants, id: \.id) { grant in
-                    WorkspaceGrantRow(grant: grant)
+                    SettingsEmptyState(
+                        title: "許可したディレクトリはありません",
+                        description: "ワークスペースを追加すると、アクセス範囲とエディタの状態がここに表示されます。",
+                        systemImage: "folder.badge.questionmark"
+                    )
+                } else {
+                    ForEach(Array(model.workspaceGrants.enumerated()), id: \.element.id) { index, grant in
+                        WorkspaceGrantRow(grant: grant)
+                        if index < model.workspaceGrants.count - 1 {
+                            SettingsDivider()
+                        }
+                    }
                 }
             }
 
-            Section("OpenVSCode Server") {
+            SettingsSurface {
+                SettingsSectionHeader(
+                    title: "OpenVSCode Server",
+                    description: "選択したワークスペースをアプリ内エディタで開きます。",
+                    systemImage: "chevron.left.forwardslash.chevron.right"
+                )
+
+                SettingsDivider()
+
+                SettingsRelationRow(steps: [
+                    .init(title: "検証済み実行ファイル", systemImage: "checkmark.seal"),
+                    .init(title: "workspace別localhost", systemImage: "network"),
+                    .init(title: "アプリ内エディタ", systemImage: "rectangle.inset.filled"),
+                ])
+
                 Button("検証済み実行ファイルを設定…") {
                     Task { await model.chooseWorkspaceEditorExecutable() }
                 }
+                .buttonStyle(.bordered)
+
                 Text("自動ダウンロードやPATH探索は行いません。明示選択した実行ファイルだけを、workspace別のloopback portとランダムtokenで起動します。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(20)
         .task { await model.refreshProfileIntegrations() }
         .onChange(of: model.activeProfileID) { _, _ in
             Task { await model.refreshProfileIntegrations() }
@@ -54,7 +125,11 @@ private struct WorkspaceGrantRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "folder.fill")
+                    .foregroundStyle(.tint)
+                    .frame(width: 26, height: 26)
+                    .background(Color.accentColor.opacity(0.1), in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
                     Text(grant.displayName).font(.headline)
                     Text(grant.root.path)
@@ -73,13 +148,18 @@ private struct WorkspaceGrantRow: View {
                         .foregroundStyle(.green)
                 }
             }
-            Toggle("書き込み・ターミナル・エディタ", isOn: Binding(
-                get: { grant.permissions.contains(.write) },
-                set: { enabled in
-                    Task { await model.setWorkspaceFullAccess(grant.id, enabled: enabled) }
-                }
-            ))
-            .disabled(!model.workspaceIsAvailable(grant.id))
+            HStack(spacing: 12) {
+                SettingsTag(grant.permissions.contains(.write) ? "フルアクセス" : "読み取りのみ")
+                Spacer()
+                Toggle("書き込み・ターミナル・エディタ", isOn: Binding(
+                    get: { grant.permissions.contains(.write) },
+                    set: { enabled in
+                        Task { await model.setWorkspaceFullAccess(grant.id, enabled: enabled) }
+                    }
+                ))
+                .toggleStyle(.switch)
+                .disabled(!model.workspaceIsAvailable(grant.id))
+            }
             HStack {
                 if model.workspaceEditorIsRunning(grant.id) {
                     Button("エディタを停止") {
@@ -115,35 +195,94 @@ struct ExtensionSettingsView: View {
     @State private var identifier = ""
 
     var body: some View {
-        Form {
-            Section("パッケージを取り込む") {
-                Picker("形式", selection: $format) {
-                    Text("Gargantua").tag(ExtensionFormat.gargantua)
-                    Text("Chrome拡張機能").tag(ExtensionFormat.chromium)
-                    Text("WebKit WebExtension").tag(ExtensionFormat.webKit)
+        SettingsPage(
+            title: "拡張機能",
+            description: "拡張機能の取り込みと、プロフィールごとの有効化・権限を管理します。",
+            profileScoped: true
+        ) {
+            SettingsSurface {
+                SettingsSectionHeader(
+                    title: "パッケージを取り込む",
+                    description: "検証したパッケージを管理領域へコピーします。",
+                    systemImage: "shippingbox"
+                )
+
+                SettingsDivider()
+
+                SettingsRelationRow(steps: [
+                    .init(title: "パッケージ", systemImage: "shippingbox"),
+                    .init(title: "Manifest検証", systemImage: "checkmark.shield"),
+                    .init(title: "共通管理領域", systemImage: "externaldrive"),
+                    .init(title: "プロフィールへ追加", systemImage: "person.badge.plus"),
+                ])
+
+                HStack(alignment: .bottom, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("形式")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Picker("形式", selection: $format) {
+                            Text("Gargantua").tag(ExtensionFormat.gargantua)
+                            Text("Chrome拡張機能").tag(ExtensionFormat.chromium)
+                            Text("WebKit WebExtension").tag(ExtensionFormat.webKit)
+                        }
+                        .labelsHidden()
+                    }
+                    .frame(width: 190)
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("拡張機能ID")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        TextField("org.example.extension", text: $identifier)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    Button("ディレクトリを選択…") {
+                        Task { await model.chooseAndInstallExtension(format: format, identifier: identifier) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(
+                        model.activeProfileID == nil
+                            || identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
                 }
-                TextField("org.example.extension", text: $identifier)
-                Button("パッケージディレクトリを選択…") {
-                    Task { await model.chooseAndInstallExtension(format: format, identifier: identifier) }
-                }
-                .disabled(model.activeProfileID == nil || identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
                 Text("manifestの権限は要求として表示され、現在のプロフィールへ自動付与されません。取り込んだパッケージは管理領域へ検証付きでコピーされます。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            Section("共通拡張機能マネージャ") {
-                if model.managedExtensions.isEmpty {
-                    Text("インストール済みの拡張機能はありません。")
-                        .foregroundStyle(.secondary)
+            SettingsSurface {
+                SettingsSectionHeader(
+                    title: "共通拡張機能マネージャ",
+                    description: "共通パッケージと、このプロフィールの有効化・権限",
+                    systemImage: "puzzlepiece.extension"
+                ) {
+                    SettingsTag("\(model.managedExtensions.count) 件")
                 }
-                ForEach(model.managedExtensions, id: \.installation.manifest.id) { item in
-                    ExtensionManagementRow(item: item, profileID: model.activeProfileID)
-                        .id("\(item.installation.manifest.id.rawValue)-\(model.activeProfileID?.description ?? "none")")
+
+                SettingsDivider()
+
+                if model.managedExtensions.isEmpty {
+                    SettingsEmptyState(
+                        title: "インストール済みの拡張機能はありません",
+                        description: "パッケージを取り込むと、互換性とプロフィール別権限がここに表示されます。",
+                        systemImage: "puzzlepiece.extension"
+                    )
+                } else {
+                    ForEach(Array(model.managedExtensions.enumerated()), id: \.element.installation.manifest.id) { index, item in
+                        ExtensionManagementRow(item: item, profileID: model.activeProfileID)
+                            .id("\(item.installation.manifest.id.rawValue)-\(model.activeProfileID?.description ?? "none")")
+                        if index < model.managedExtensions.count - 1 {
+                            SettingsDivider()
+                        }
+                    }
                 }
             }
         }
-        .padding(20)
         .task { await model.refreshProfileIntegrations() }
         .onChange(of: model.activeProfileID) { _, _ in
             Task { await model.refreshProfileIntegrations() }
