@@ -5,9 +5,65 @@ import SwiftUI
 
 struct BrowserShellView: View {
     @EnvironmentObject private var model: BrowserAppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var addressFocused: Bool
 
     var body: some View {
+        ZStack {
+            if model.showProfileChooser && !model.isBootstrapping {
+                ProfileChooserView()
+                    .environmentObject(model)
+                    .transition(.asymmetric(insertion: .opacity, removal: profileChooserRemovalTransition))
+                    .zIndex(1)
+            } else {
+                browserContent
+                    .transition(.opacity)
+                    .zIndex(0)
+            }
+        }
+        .animation(profileTransitionAnimation, value: model.showProfileChooser)
+        .sheet(item: $model.pendingExternalOpen) { pending in
+            ExternalOpenChooserView(pending: pending)
+                .environmentObject(model)
+                .interactiveDismissDisabled()
+        }
+        .sheet(item: $model.pendingMediaPermission) { request in
+            MediaPermissionView(request: request)
+                .environmentObject(model)
+                .interactiveDismissDisabled()
+        }
+        .sheet(item: $model.activeWorkspaceEditor) { presentation in
+            WorkspaceEditorView(presentation: presentation)
+                .environmentObject(model)
+        }
+        .alert(
+            "Gargantua",
+            isPresented: Binding(
+                get: { model.alertMessage != nil },
+                set: { if !$0 { model.alertMessage = nil } }
+            )
+        ) {
+            Button("OK") { model.alertMessage = nil }
+        } message: {
+            Text(model.alertMessage ?? "")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .focusGargantuaAddress)) { _ in
+            if !model.isSettingsTabSelected {
+                addressFocused = true
+            }
+        }
+    }
+
+    private var profileChooserRemovalTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .opacity.combined(with: .scale(scale: 0.985))
+    }
+
+    private var profileTransitionAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.32)
+    }
+
+    private var browserContent: some View {
         GeometryReader { geometry in
             ZStack {
                 VStack(spacing: 0) {
@@ -30,41 +86,6 @@ struct BrowserShellView: View {
             }
             .background(Color(nsColor: .windowBackgroundColor))
             .tint(themeColors.primary)
-            .sheet(isPresented: $model.showProfileChooser) {
-                ProfileChooserView()
-                    .environmentObject(model)
-                    .interactiveDismissDisabled(model.activeProfileID == nil)
-            }
-            .sheet(item: $model.pendingExternalOpen) { pending in
-                ExternalOpenChooserView(pending: pending)
-                    .environmentObject(model)
-                    .interactiveDismissDisabled()
-            }
-            .sheet(item: $model.pendingMediaPermission) { request in
-                MediaPermissionView(request: request)
-                    .environmentObject(model)
-                    .interactiveDismissDisabled()
-            }
-            .sheet(item: $model.activeWorkspaceEditor) { presentation in
-                WorkspaceEditorView(presentation: presentation)
-                    .environmentObject(model)
-            }
-            .alert(
-                "Gargantua",
-                isPresented: Binding(
-                    get: { model.alertMessage != nil },
-                    set: { if !$0 { model.alertMessage = nil } }
-                )
-            ) {
-                Button("OK") { model.alertMessage = nil }
-            } message: {
-                Text(model.alertMessage ?? "")
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .focusGargantuaAddress)) { _ in
-                if !model.isSettingsTabSelected {
-                    addressFocused = true
-                }
-            }
         }
         .ignoresSafeArea(.container, edges: .top)
     }

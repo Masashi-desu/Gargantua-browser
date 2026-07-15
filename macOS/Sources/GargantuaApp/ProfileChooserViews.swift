@@ -4,7 +4,6 @@ import SwiftUI
 
 struct ProfileChooserView: View {
     @EnvironmentObject private var model: BrowserAppModel
-    @Environment(\.dismiss) private var dismiss
     @State private var creating = false
     @State private var name = ""
     @State private var engineID: RenderingEngineID = .webkit
@@ -12,92 +11,19 @@ struct ProfileChooserView: View {
     @State private var activationError: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("プロフィールを選択")
-                        .font(.title2.weight(.semibold))
-                    Text("Cookie、ログイン、権限、履歴、ダッシュボードを分離します。")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "person.2.badge.gearshape")
-                    .font(.largeTitle)
-                    .foregroundStyle(.green)
-            }
+        ZStack {
+            ProfileChooserBackground()
 
-            if model.profiles.isEmpty || creating {
-                GroupBox("新しいプロフィール") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        TextField("プロフィール名", text: $name)
-                        Picker("標準ブラウザ", selection: $engineID) {
-                            ForEach(model.availableEngines, id: \.id) { Text($0.displayName).tag($0.id) }
-                        }
-                        HStack {
-                            if !model.profiles.isEmpty {
-                                Button("キャンセル") { creating = false }
-                            }
-                            Spacer()
-                            Button("作成して開く") {
-                                Task { await model.createProfile(name: name, engineID: engineID) }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
-                    .padding(8)
-                }
+            if creating || model.profiles.isEmpty {
+                profileCreationContent
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             } else {
-                ScrollView {
-                    LazyVGrid(columns: [.init(.adaptive(minimum: 190), spacing: 12)], spacing: 12) {
-                        ForEach(model.profiles) { profile in
-                            Button {
-                                guard activatingProfileID == nil else { return }
-                                activatingProfileID = profile.id
-                                Task { @MainActor in
-                                    do {
-                                        try await model.activateProfile(profile.id)
-                                    } catch {
-                                        activationError = error.localizedDescription
-                                        activatingProfileID = nil
-                                    }
-                                }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 15) {
-                                    HStack {
-                                        ProfileAvatarBadge(profile: profile, size: 24)
-                                        Spacer()
-                                        if activatingProfileID == profile.id {
-                                            ProgressView()
-                                                .controlSize(.small)
-                                        } else {
-                                            Image(systemName: profile.preferredEngine == .chromium ? "circle.hexagongrid" : "safari")
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Text(profile.name).font(.headline)
-                                    Text(profile.id.description.prefix(8))
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .padding(15)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 13))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(activatingProfileID != nil)
-                        }
-                    }
-                }
-                HStack {
-                    Button("プロフィールを作成") { creating = true }
-                    Spacer()
-                    if model.activeProfileID != nil { Button("閉じる") { dismiss() } }
-                }
+                profileSelectionContent
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
-        .padding(24)
-        .frame(width: 560, height: model.profiles.isEmpty ? 350 : 450)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.easeInOut(duration: 0.18), value: creating)
         .alert(
             "プロフィールを開けません",
             isPresented: Binding(
@@ -110,6 +36,298 @@ struct ProfileChooserView: View {
             Text(activationError ?? "")
         }
     }
+
+    private var profileSelectionContent: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                chooserHeader
+                    .padding(.top, 58)
+
+                LazyVStack(spacing: 16) {
+                    ForEach(0..<profileCardRowCount, id: \.self) { rowIndex in
+                        HStack(spacing: 16) {
+                            ForEach(profileCardRange(for: rowIndex), id: \.self) { cardIndex in
+                                if cardIndex < model.profiles.count {
+                                    let profile = model.profiles[cardIndex]
+                                    ProfileSelectionCard(
+                                        profile: profile,
+                                        isActivating: activatingProfileID == profile.id,
+                                        isDisabled: activatingProfileID != nil
+                                    ) {
+                                        activate(profile.id)
+                                    }
+                                } else {
+                                    AddProfileCard(isDisabled: activatingProfileID != nil) {
+                                        creating = true
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                }
+                .frame(maxWidth: 744)
+                .padding(.top, 42)
+                .padding(.horizontal, 36)
+                .padding(.bottom, 58)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var chooserHeader: some View {
+        VStack(spacing: 15) {
+            Image(systemName: "circle.hexagongrid.fill")
+                .font(.system(size: 35, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 58, height: 58)
+                .background(
+                    LinearGradient(
+                        colors: [Color.green, Color.teal],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    in: RoundedRectangle(cornerRadius: 17, style: .continuous)
+                )
+                .shadow(color: .black.opacity(0.18), radius: 10, y: 5)
+
+            Text("Gargantua はどなたが使用しますか？")
+                .font(.system(size: 25, weight: .medium))
+                .multilineTextAlignment(.center)
+
+            Text("プロフィールを使うと、Cookie、ログイン、権限、履歴、ダッシュボードを個別に管理できます。\n仕事とプライベートなど、用途ごとに環境を使い分けられます。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: 600)
+        .padding(.horizontal, 32)
+    }
+
+    private var profileCreationContent: some View {
+        ScrollView {
+            VStack(spacing: 26) {
+                Image(systemName: "person.crop.circle.badge.plus")
+                    .font(.system(size: 52, weight: .regular))
+                    .foregroundStyle(.green)
+
+                VStack(spacing: 8) {
+                    Text("プロフィールを作成")
+                        .font(.system(size: 25, weight: .semibold))
+                    Text("名前と標準ブラウザを選択してください。アバターは作成後に設定から変更できます。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("プロフィール名")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        TextField("例：仕事用", text: $name)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.body)
+                    }
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("標準ブラウザ")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Picker("標準ブラウザ", selection: $engineID) {
+                            ForEach(model.availableEngines, id: \.id) { engine in
+                                Text(engine.displayName).tag(engine.id)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                }
+                .padding(22)
+                .background(ProfileChooserStyle.cardBackground, in: RoundedRectangle(cornerRadius: 15))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 15)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                }
+
+                HStack(spacing: 12) {
+                    if !model.profiles.isEmpty {
+                        Button("キャンセル") {
+                            creating = false
+                            name = ""
+                        }
+                        .keyboardShortcut(.cancelAction)
+                    }
+
+                    Button("作成して開く") {
+                        let profileName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task { await model.createProfile(name: profileName, engineID: engineID) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .frame(maxWidth: 470)
+            .padding(.horizontal, 36)
+            .padding(.top, 84)
+            .padding(.bottom, 48)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func activate(_ profileID: ProfileID) {
+        guard activatingProfileID == nil else { return }
+        activatingProfileID = profileID
+        Task { @MainActor in
+            do {
+                try await model.activateProfile(profileID)
+            } catch {
+                activationError = error.localizedDescription
+                activatingProfileID = nil
+            }
+        }
+    }
+
+    private var profileCardCount: Int {
+        model.profiles.count + 1
+    }
+
+    private var profileCardRowCount: Int {
+        (profileCardCount + 3) / 4
+    }
+
+    private func profileCardRange(for rowIndex: Int) -> Range<Int> {
+        let start = rowIndex * 4
+        return start..<min(start + 4, profileCardCount)
+    }
+}
+
+private struct ProfileSelectionCard: View {
+    let profile: BrowserProfile
+    let isActivating: Bool
+    let isDisabled: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 12) {
+                ZStack {
+                    ProfileAvatarBadge(profile: profile, size: 78)
+                    if isActivating {
+                        Circle()
+                            .fill(.black.opacity(0.46))
+                            .frame(width: 78, height: 78)
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                    }
+                }
+
+                Text(profile.name)
+                    .font(.callout.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .center)
+
+                Text(isActivating ? "開いています…" : "このプロフィールを開く")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .padding(.horizontal, 16)
+            .frame(width: 174, height: 196, alignment: .center)
+            .background(
+                isHovering ? ProfileChooserStyle.hoveredCardBackground : ProfileChooserStyle.cardBackground,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(isHovering ? 0.16 : 0.07), lineWidth: 1)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled && !isActivating ? 0.58 : 1)
+        .onHover { isHovering = $0 && !isDisabled }
+        .accessibilityHint("選択すると、このプロフィールのブラウザへ移動します")
+    }
+}
+
+private struct AddProfileCard: View {
+    let isDisabled: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 12) {
+                Image(systemName: "plus")
+                    .font(.system(size: 25, weight: .semibold))
+                    .frame(width: 78, height: 78)
+                    .background(Color.secondary.opacity(0.22), in: Circle())
+
+                Text("追加")
+                    .font(.callout.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .center)
+
+                Text("新しいプロフィール")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .padding(.horizontal, 16)
+            .frame(width: 174, height: 196, alignment: .center)
+            .background(
+                isHovering ? Color.primary.opacity(0.035) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        Color.secondary.opacity(isHovering ? 0.72 : 0.46),
+                        style: StrokeStyle(lineWidth: 1.2, dash: [4, 3])
+                    )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .onHover { isHovering = $0 && !isDisabled }
+        .accessibilityHint("新しいプロフィールの作成画面へ移動します")
+    }
+}
+
+private struct ProfileChooserBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ZStack {
+            Color(nsColor: .windowBackgroundColor)
+            LinearGradient(
+                colors: colorScheme == .dark
+                    ? [Color.white.opacity(0.025), Color.green.opacity(0.025)]
+                    : [Color.white.opacity(0.5), Color.green.opacity(0.025)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .ignoresSafeArea()
+    }
+}
+
+private enum ProfileChooserStyle {
+    static let cardBackground = Color(nsColor: .controlBackgroundColor).opacity(0.76)
+    static let hoveredCardBackground = Color(nsColor: .controlBackgroundColor).opacity(0.98)
 }
 
 struct ExternalOpenChooserView: View {
