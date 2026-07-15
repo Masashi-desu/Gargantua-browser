@@ -1,5 +1,7 @@
 import AppKit
 import GargantuaCore
+import GargantuaData
+import GargantuaRuntime
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -12,6 +14,8 @@ struct GargantuaSettingsView: View {
     private enum Destination: Hashable {
         case profile
         case design
+        case launcher
+        case database
         case bookmarks
     }
 
@@ -47,6 +51,10 @@ struct GargantuaSettingsView: View {
                         .tag(Destination.profile)
                     Label("デザイン", systemImage: "paintpalette")
                         .tag(Destination.design)
+                    Label("ランチャー", systemImage: "square.grid.2x2")
+                        .tag(Destination.launcher)
+                    Label("データベース", systemImage: "cylinder.split.1x2")
+                        .tag(Destination.database)
                     Label("ブックマークマネージャー", systemImage: "book")
                         .tag(Destination.bookmarks)
                 }
@@ -75,11 +83,537 @@ struct GargantuaSettingsView: View {
             case .design:
                 ProfileDesignSettingsView()
                     .environmentObject(model)
+            case .launcher:
+                ProfileLauncherSettingsView()
+                    .environmentObject(model)
+            case .database:
+                ProfileDatabaseSettingsView()
+                    .environmentObject(model)
             case .bookmarks:
                 ProfileBookmarkManagerView()
                     .environmentObject(model)
             }
         }
+    }
+}
+
+private struct ProfileLauncherSettingsView: View {
+    @EnvironmentObject private var model: BrowserAppModel
+    @State private var assetRoot: URL?
+    @State private var dashboardsRoot: URL?
+    @State private var sources: [ProfileDashboardSource] = []
+    @State private var isLoading = false
+    @State private var isMutating = false
+    @State private var didCopyDashboardsPath = false
+    @State private var sourceError: String?
+    @State private var showingCreateDashboard = false
+    @State private var newDashboardName = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                settingsTitle(
+                    "ランチャー",
+                    description: "このプロフィールで使うダッシュボードの作成・選択と、正本の確認ができます。"
+                )
+
+                if let dashboardsRoot {
+                    HStack(spacing: 12) {
+                        Button {
+                            copyDashboardsPath(dashboardsRoot.path)
+                        } label: {
+                            Label("Dashboardsパスをコピー", systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        if didCopyDashboardsPath {
+                            Label("コピーしました", systemImage: "checkmark.circle.fill")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(dashboardsRoot.path)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+
+                if model.activeProfile == nil {
+                    ContentUnavailableView(
+                        "プロフィールが選択されていません",
+                        systemImage: "square.grid.2x2"
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 360)
+                } else if isLoading {
+                    ProgressView("ランチャー情報を読み込んでいます…")
+                        .frame(maxWidth: .infinity, minHeight: 260)
+                } else if let assetRoot {
+                    dashboardSelection
+
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 16) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "doc.on.doc.fill")
+                                    .font(.system(size: 30))
+                                    .foregroundStyle(.tint)
+                                    .frame(width: 42, height: 42)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("選択中の正本")
+                                        .font(.headline)
+                                    Text(launcherKindDescription)
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            Text(assetRoot.path)
+                                .font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.quaternary.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+
+                            HStack(spacing: 12) {
+                                Button {
+                                    NSWorkspace.shared.open(assetRoot)
+                                } label: {
+                                    Label("Finderで開く", systemImage: "folder")
+                                }
+                                .buttonStyle(.bordered)
+                            }
+
+                            Text("Gargantuaはこのフォルダを配信元として直接参照します。HTML・CSS・JavaScriptを保存すると、開いているランチャータブが自動的に再読み込みされます。")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(8)
+                    }
+                } else {
+                    ContentUnavailableView(
+                        "ランチャー資源が見つかりません",
+                        systemImage: "folder.badge.questionmark",
+                        description: Text("ランチャーを開き直してから再度確認してください。")
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 360)
+                }
+            }
+            .padding(30)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .background(settingsBackground)
+        .task(id: loadIdentifier) { await loadLauncherSettings() }
+        .sheet(isPresented: $showingCreateDashboard) {
+            createDashboardSheet
+        }
+    }
+
+    private var dashboardSelection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(sources) { source in
+                    Button {
+                        Task { await selectDashboard(source) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: source.isDefault ? "house.fill" : "rectangle.stack")
+                                .foregroundStyle(source.isSelected ? Color.accentColor : Color.secondary)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 8) {
+                                    Text(source.displayName)
+                                        .font(.body.weight(.medium))
+                                    if source.isDefault {
+                                        Text("デフォルト")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(.quaternary, in: Capsule())
+                                    }
+                                }
+                                Text("/Dashboards/\(source.relativePath)")
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                if !source.isValid {
+                                    Text("index.htmlがないか、安全に参照できないため選択できません。")
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                }
+                            }
+                            Spacer()
+                            if source.isSelected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .background(
+                            Color.accentColor.opacity(source.isSelected ? 0.12 : 0),
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!source.isValid || source.isSelected || isMutating)
+
+                    if source.id != sources.last?.id { Divider() }
+                }
+
+                Divider()
+                Button {
+                    newDashboardName = ""
+                    sourceError = nil
+                    showingCreateDashboard = true
+                } label: {
+                    Label("新規ダッシュボード…", systemImage: "plus")
+                }
+                .buttonStyle(.bordered)
+                .padding(10)
+                .disabled(isMutating)
+
+                if let sourceError {
+                    Label(sourceError, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 10)
+                }
+            }
+        } label: {
+            Label("ダッシュボードを選択", systemImage: "rectangle.stack")
+        }
+    }
+
+    private var createDashboardSheet: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("新規ダッシュボード")
+                .font(.title2.weight(.semibold))
+            Text("Defaultを複製し、プロフィールのDashboards直下に編集可能な正本を作成します。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            TextField("ダッシュボード名", text: $newDashboardName)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { createDashboardIfPossible() }
+
+            if let sourceError {
+                Label(sourceError, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
+
+            HStack {
+                Spacer()
+                Button("キャンセル") { showingCreateDashboard = false }
+                    .disabled(isMutating)
+                Button("作成") { createDashboardIfPossible() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(trimmedNewDashboardName.isEmpty || isMutating)
+            }
+        }
+        .padding(24)
+        .frame(width: 440)
+        .interactiveDismissDisabled(isMutating)
+    }
+
+    private var activeDashboard: DashboardDefinition? {
+        guard let profileID = model.activeProfileID else { return nil }
+        return model.snapshot.dashboards.first { $0.profileID == profileID }
+    }
+
+    private var loadIdentifier: String {
+        "\(model.activeProfileID?.description ?? "none"):" + (activeDashboard?.assetRevision ?? "none")
+    }
+
+    private var launcherKindDescription: String {
+        sources.first(where: \.isSelected)?.isDefault == true
+            ? "Defaultダッシュボード"
+            : "カスタムダッシュボード"
+    }
+
+    private var trimmedNewDashboardName: String {
+        newDashboardName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func loadLauncherSettings() async {
+        guard let profileID = model.activeProfileID else {
+            assetRoot = nil
+            dashboardsRoot = nil
+            sources = []
+            isLoading = false
+            didCopyDashboardsPath = false
+            sourceError = nil
+            return
+        }
+        isLoading = true
+        assetRoot = nil
+        dashboardsRoot = nil
+        sources = []
+        didCopyDashboardsPath = false
+        sourceError = nil
+        let loadedDashboardsRoot = await model.dashboardsRoot(profileID: profileID)
+        let loadedRoot = await model.launcherAssetRoot(profileID: profileID)
+        let loadedSources: [ProfileDashboardSource]
+        do {
+            loadedSources = try await model.dashboardSources(profileID: profileID)
+        } catch {
+            loadedSources = []
+            sourceError = error.localizedDescription
+        }
+        guard model.activeProfileID == profileID else { return }
+        dashboardsRoot = loadedDashboardsRoot
+        assetRoot = loadedRoot
+        sources = loadedSources
+        isLoading = false
+    }
+
+    private func selectDashboard(_ source: ProfileDashboardSource) async {
+        guard let profileID = model.activeProfileID else { return }
+        isMutating = true
+        sourceError = nil
+        do {
+            try await model.selectDashboardSource(profileID: profileID, source: source)
+            await loadLauncherSettings()
+        } catch {
+            sourceError = error.localizedDescription
+        }
+        isMutating = false
+    }
+
+    private func createDashboardIfPossible() {
+        guard !trimmedNewDashboardName.isEmpty else { return }
+        Task { await createDashboard() }
+    }
+
+    private func createDashboard() async {
+        guard let profileID = model.activeProfileID else { return }
+        isMutating = true
+        sourceError = nil
+        do {
+            _ = try await model.createDashboardSource(
+                profileID: profileID,
+                name: trimmedNewDashboardName
+            )
+            showingCreateDashboard = false
+            newDashboardName = ""
+            await loadLauncherSettings()
+        } catch {
+            sourceError = error.localizedDescription
+        }
+        isMutating = false
+    }
+
+    private func copyDashboardsPath(_ path: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        didCopyDashboardsPath = pasteboard.setString(path, forType: .string)
+    }
+}
+
+private struct ProfileDatabaseSettingsView: View {
+    @EnvironmentObject private var model: BrowserAppModel
+    @State private var overview: ProfileDatabaseOverview?
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                HStack(alignment: .top) {
+                    settingsTitle(
+                        "データベース",
+                        description: "このプロフィールに属するスキーマとSQLiteテーブルを読み取り専用で確認できます。"
+                    )
+                    Spacer()
+                    if model.activeProfile != nil {
+                        Button {
+                            Task { await loadOverview() }
+                        } label: {
+                            Label("再読み込み", systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isLoading)
+                    }
+                }
+
+                if model.activeProfile == nil {
+                    ContentUnavailableView(
+                        "プロフィールが選択されていません",
+                        systemImage: "cylinder.split.1x2"
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 360)
+                } else if isLoading, overview == nil {
+                    ProgressView("データベース情報を読み込んでいます…")
+                        .frame(maxWidth: .infinity, minHeight: 260)
+                } else if let errorMessage, overview == nil {
+                    ContentUnavailableView(
+                        "データベース情報を読み込めませんでした",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text(errorMessage)
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 360)
+                } else if let overview {
+                    structuredDataSchemas(overview.structuredDataSchemas)
+                    sqliteTables(overview.tables)
+
+                    if let errorMessage {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(30)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .background(settingsBackground)
+        .task(id: model.activeProfileID) { await loadOverview() }
+    }
+
+    @ViewBuilder
+    private func structuredDataSchemas(_ schemas: [StructuredDataSchemaSummary]) -> some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 0) {
+                if schemas.isEmpty {
+                    Text("ユーザーやランチャーが作成したカスタムデータ・スキーマはまだありません。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(8)
+                } else {
+                    ForEach(Array(schemas.enumerated()), id: \.element.id) { index, schema in
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(schema.namespace)
+                                    .font(.system(.body, design: .monospaced).weight(.medium))
+                                    .textSelection(.enabled)
+                                Text(ownerDescription(schema.ownerKind))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("v\(schema.schemaVersion)")
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Text("\(schema.recordCount)件")
+                                .font(.callout.monospacedDigit())
+                                .frame(minWidth: 48, alignment: .trailing)
+                        }
+                        .padding(8)
+                        if index < schemas.count - 1 { Divider() }
+                    }
+                }
+            }
+        } label: {
+            Label("カスタムデータ・スキーマ", systemImage: "curlybraces.square")
+        }
+    }
+
+    @ViewBuilder
+    private func sqliteTables(_ tables: [SQLiteTableSummary]) -> some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 0) {
+                if tables.isEmpty {
+                    Text("このプロフィールに属するSQLiteテーブルはありません。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(8)
+                } else {
+                    ForEach(Array(tables.enumerated()), id: \.element.id) { index, table in
+                        DisclosureGroup {
+                            VStack(alignment: .leading, spacing: 14) {
+                                VStack(alignment: .leading, spacing: 7) {
+                                    Text("列")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    ForEach(table.columns) { column in
+                                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                            Text(column.name)
+                                                .font(.system(.callout, design: .monospaced).weight(.medium))
+                                                .frame(minWidth: 150, alignment: .leading)
+                                                .textSelection(.enabled)
+                                            Text(column.declaredType.isEmpty ? "—" : column.declaredType)
+                                                .font(.system(.caption, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                                .frame(minWidth: 80, alignment: .leading)
+                                            Text(columnConstraintDescription(column))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+
+                                VStack(alignment: .leading, spacing: 7) {
+                                    Text("CREATE文")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Text(table.creationSQL)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .textSelection(.enabled)
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(.quaternary.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+                                }
+                            }
+                            .padding(.top, 12)
+                        } label: {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text("\(table.schemaName).\(table.name)")
+                                    .font(.system(.body, design: .monospaced).weight(.medium))
+                                Spacer()
+                                Text("プロフィール内 \(table.profileRowCount)行")
+                                    .font(.callout.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(8)
+                        if index < tables.count - 1 { Divider() }
+                    }
+                }
+            }
+        } label: {
+            Label("SQLiteテーブル", systemImage: "tablecells")
+        }
+    }
+
+    private func loadOverview() async {
+        guard let profileID = model.activeProfileID else {
+            overview = nil
+            errorMessage = nil
+            isLoading = false
+            return
+        }
+        isLoading = true
+        errorMessage = nil
+        do {
+            let loadedOverview = try await model.databaseOverview(profileID: profileID)
+            guard model.activeProfileID == profileID else { return }
+            overview = loadedOverview
+        } catch {
+            guard model.activeProfileID == profileID else { return }
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func ownerDescription(_ ownerKind: String) -> String {
+        switch ownerKind {
+        case "user": "ユーザー"
+        case "dashboard": "ランチャー"
+        case "extension": "拡張機能"
+        case "agent": "エージェント"
+        case "system": "システム"
+        default: ownerKind
+        }
+    }
+
+    private func columnConstraintDescription(_ column: SQLiteTableColumnSummary) -> String {
+        var values: [String] = []
+        if column.primaryKeyPosition > 0 { values.append("PRIMARY KEY") }
+        if column.isRequired { values.append("NOT NULL") }
+        if let defaultValue = column.defaultValue { values.append("DEFAULT \(defaultValue)") }
+        return values.isEmpty ? "—" : values.joined(separator: " · ")
     }
 }
 

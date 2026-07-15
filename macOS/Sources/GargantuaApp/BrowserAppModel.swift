@@ -5,6 +5,7 @@ import Foundation
 import GargantuaAutomation
 import GargantuaCore
 import GargantuaDashboard
+import GargantuaData
 import GargantuaEngine
 import GargantuaExtensions
 import GargantuaNetworkService
@@ -21,6 +22,8 @@ enum TabPageTransitionDirection: Equatable {
 @MainActor
 final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePageAutomation,
     RuntimeProfileLifecycle, EnginePermissionHandling, EngineDownloadHandling {
+    private static let bundledDashboardRevision = "starter-3"
+
     struct PendingExternalOpen: Identifiable {
         let id: UUID
         let request: ExternalOpenRequest
@@ -163,6 +166,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     private var proxyCreationTasks: [ProfileID: ProxyCreation] = [:]
     private var dashboardBrokers: [ProfileID: DashboardBrokerLease] = [:]
     private var dashboardBrokerCreationTasks: [ProfileID: DashboardBrokerCreation] = [:]
+    private var dashboardAssetMonitors: [ProfileID: DashboardAssetChangeMonitor] = [:]
     private var deletingProfileIDs: Set<ProfileID> = []
     private var deferredExternalOpenRequests: [(URL, ExternalOpenSource)] = []
     private var externalSelectionQueue: [PendingExternalOpen] = []
@@ -488,7 +492,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func navigateAddress() async {
-        guard let tab = selectedTab, let runtime else { return }
+        guard let tab = selectedTab else { return }
         guard let url = Self.url(from: addressText) else {
             alertMessage = "URLまたは検索語を入力してください。"
             return
@@ -499,83 +503,93 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             return
         }
         do {
-            let decision = await runtime.resolveAddressNavigation(url: url, currentProfileID: tab.profileID)
-            let targetProfileID: ProfileID
-            let ruledEngineID: RenderingEngineID?
-            switch decision {
-            case let .resolved(profileID, engineID, _):
-                targetProfileID = profileID
-                ruledEngineID = engineID
-            case .conflictingRules:
-                alertMessage = "同じ優先度のURLルールが競合しています。設定で使用するプロフィールとブラウザを一意にしてください。"
-                return
-            }
-            guard let targetProfile = (await runtime.snapshot()).profiles.first(where: { $0.id == targetProfileID }) else {
-                throw BrowserCoreError.missingProfile(targetProfileID)
-            }
-            let targetEngineID = AddressNavigationEnginePolicy.resolve(
-                ruledEngineID: ruledEngineID,
-                currentProfileID: tab.profileID,
-                currentEngineID: tab.engineID,
-                targetProfileID: targetProfileID,
-                targetPreferredEngineID: targetProfile.preferredEngine
-            )
-            guard let adapter = engineRegistry.adapter(for: targetEngineID), adapter.isAvailable else {
-                throw RenderingEngineError.unavailable(
-                    engineRegistry.adapter(for: targetEngineID)?.unavailabilityReason ?? "Engine unavailable"
-                )
-            }
-            let request = EngineNavigationRequest(
-                url: url,
-                transition: .typed,
-                historyPolicy: .record,
-                replaySafety: .safeGET
-            )
-            if targetProfileID == tab.profileID, targetEngineID == tab.engineID,
-               let session = sessions[tab.id],
-               session.configuration.dashboard == nil {
-                try await session.navigate(request)
-                return
-            }
-            guard !(await runtime.hasActiveDownload(tabID: tab.id)) else {
-                throw GargantuaRuntimeError.unavailable(
-                    "Finish or cancel the active download before routing this tab to another engine"
-                )
-            }
-
-            let previousProfileID = activeProfileID
-            let previousSelectedTabID = selectedTabID
-            let replacement = try await runtime.openTab(
-                profileID: targetProfileID,
-                url: url,
-                engineID: targetEngineID
-            )
-            initialNavigationRequests[replacement.id] = request
-            activeProfileID = targetProfileID
-            selectBrowserTabInUI(replacement.id)
-            do {
-                try await ensureSession(for: replacement.id)
-            } catch {
-                initialNavigationRequests.removeValue(forKey: replacement.id)
-                if let failedSession = sessions.removeValue(forKey: replacement.id) {
-                    await failedSession.close()
-                }
-                try? await runtime.closeTab(replacement.id)
-                activeProfileID = previousProfileID
-                if let previousSelectedTabID {
-                    selectBrowserTabInUI(previousSelectedTabID)
-                } else {
-                    clearSelectedTabInUI()
-                }
-                snapshot = await runtime.snapshot()
-                syncAddress()
-                throw error
-            }
-            showBrowserContent()
-            if targetProfileID == tab.profileID {
-                try await closeReplacedTab(tab.id)
-            }
+            try await navigate(url, from: tab, transition: .typed)
         } catch { alertMessage = error.localizedDescription }
+    }
+
+    private func navigate(
+        _ url: URL,
+        from tab: BrowserTab,
+        transition: HistoryTransition
+    ) async throws {
+        guard let runtime else { return }
+        let decision = await runtime.resolveAddressNavigation(url: url, currentProfileID: tab.profileID)
+        let targetProfileID: ProfileID
+        let ruledEngineID: RenderingEngineID?
+        switch decision {
+        case let .resolved(profileID, engineID, _):
+            targetProfileID = profileID
+            ruledEngineID = engineID
+        case .conflictingRules:
+            throw GargantuaRuntimeError.unavailable(
+                "同じ優先度のURLルールが競合しています。設定で使用するプロフィールとブラウザを一意にしてください。"
+            )
+        }
+        guard let targetProfile = (await runtime.snapshot()).profiles.first(where: { $0.id == targetProfileID }) else {
+            throw BrowserCoreError.missingProfile(targetProfileID)
+        }
+        let targetEngineID = AddressNavigationEnginePolicy.resolve(
+            ruledEngineID: ruledEngineID,
+            currentProfileID: tab.profileID,
+            currentEngineID: tab.engineID,
+            targetProfileID: targetProfileID,
+            targetPreferredEngineID: targetProfile.preferredEngine
+        )
+        guard let adapter = engineRegistry.adapter(for: targetEngineID), adapter.isAvailable else {
+            throw RenderingEngineError.unavailable(
+                engineRegistry.adapter(for: targetEngineID)?.unavailabilityReason ?? "Engine unavailable"
+            )
+        }
+        let request = EngineNavigationRequest(
+            url: url,
+            transition: transition,
+            historyPolicy: .record,
+            replaySafety: .safeGET
+        )
+        if targetProfileID == tab.profileID, targetEngineID == tab.engineID,
+           let session = sessions[tab.id],
+           session.configuration.dashboard == nil {
+            try await session.navigate(request)
+            return
+        }
+        guard !(await runtime.hasActiveDownload(tabID: tab.id)) else {
+            throw GargantuaRuntimeError.unavailable(
+                "Finish or cancel the active download before routing this tab to another engine"
+            )
+        }
+
+        let previousProfileID = activeProfileID
+        let previousSelectedTabID = selectedTabID
+        let replacement = try await runtime.openTab(
+            profileID: targetProfileID,
+            url: url,
+            engineID: targetEngineID
+        )
+        initialNavigationRequests[replacement.id] = request
+        activeProfileID = targetProfileID
+        selectBrowserTabInUI(replacement.id)
+        do {
+            try await ensureSession(for: replacement.id)
+        } catch {
+            initialNavigationRequests.removeValue(forKey: replacement.id)
+            if let failedSession = sessions.removeValue(forKey: replacement.id) {
+                await failedSession.close()
+            }
+            try? await runtime.closeTab(replacement.id)
+            activeProfileID = previousProfileID
+            if let previousSelectedTabID {
+                selectBrowserTabInUI(previousSelectedTabID)
+            } else {
+                clearSelectedTabInUI()
+            }
+            snapshot = await runtime.snapshot()
+            syncAddress()
+            throw error
+        }
+        showBrowserContent()
+        if targetProfileID == tab.profileID {
+            try await closeReplacedTab(tab.id)
+        }
     }
 
     /// Closes a source tab after a routed replacement is already live. It deliberately avoids the
@@ -911,6 +925,54 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         catch { alertMessage = error.localizedDescription }
     }
 
+    func launcherAssetRoot(profileID: ProfileID) async -> URL? {
+        guard let runtime,
+              let dashboard = (await runtime.snapshot()).dashboards.first(where: {
+                  $0.profileID == profileID
+              }) else { return nil }
+        let profileRoot = await runtime.profileStorageRoot(profileID)
+        return dashboardAssetRoot(profileRoot: profileRoot, dashboard: dashboard)
+    }
+
+    func dashboardsRoot(profileID: ProfileID) async -> URL? {
+        guard let runtime else { return nil }
+        return await runtime.profileStorageRoot(profileID)
+            .appendingPathComponent("Dashboards", isDirectory: true)
+    }
+
+    func dashboardSources(profileID: ProfileID) async throws -> [ProfileDashboardSource] {
+        guard let runtime else {
+            throw GargantuaRuntimeError.unavailable("ダッシュボードをまだ開いていません。")
+        }
+        return try await runtime.dashboardSources(profileID: profileID)
+    }
+
+    func createDashboardSource(profileID: ProfileID, name: String) async throws -> ProfileDashboardSource {
+        guard let runtime else {
+            throw GargantuaRuntimeError.unavailable("ダッシュボードをまだ開いていません。")
+        }
+        return try await runtime.createDashboardSource(profileID: profileID, name: name)
+    }
+
+    func selectDashboardSource(profileID: ProfileID, source: ProfileDashboardSource) async throws {
+        guard let runtime else {
+            throw GargantuaRuntimeError.unavailable("ダッシュボードをまだ開いていません。")
+        }
+        try requireDashboardUpdateIsAvailable(profileID: profileID)
+        _ = try await runtime.selectDashboardSource(
+            profileID: profileID,
+            assetRevision: source.assetRevision
+        )
+        try await refreshDashboardSessions(profileID: profileID)
+    }
+
+    func databaseOverview(profileID: ProfileID) async throws -> ProfileDatabaseOverview {
+        guard let runtime else {
+            throw GargantuaRuntimeError.unavailable("データベースをまだ開いていません。")
+        }
+        return try await runtime.databaseOverview(profileID: profileID)
+    }
+
     func chooseDashboardDirectory() async {
         guard let runtime, let profileID = activeProfileID else { return }
         let panel = NSOpenPanel()
@@ -921,43 +983,51 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         panel.allowsMultipleSelection = false
         guard await panel.begin() == .OK, let sourceRoot = panel.url else { return }
         do {
-            guard !pendingSwitches.values.contains(where: {
-                $0.replacement.configuration.profileID == profileID
-            }), !engineSwitchOperationTabIDs.contains(where: { tabID in
-                snapshot.tabs.first(where: { $0.id == tabID })?.profileID == profileID
-            }) else {
-                throw GargantuaRuntimeError.unavailable(
-                    "ブラウザ切替の完了後にダッシュボードを更新してください。"
-                )
-            }
+            try requireDashboardUpdateIsAvailable(profileID: profileID)
             _ = try await runtime.importDashboardAssets(profileID: profileID, from: sourceRoot)
-            let dashboardTabs = snapshot.tabs.filter {
-                $0.profileID == profileID && $0.url?.scheme == "gargantua-dashboard"
-            }.map(\.id)
-            let configuredSessionTabs = sessions.compactMap { tabID, session in
-                session.configuration.profileID == profileID && session.configuration.dashboard != nil
-                    ? tabID
-                    : nil
-            }
-            let tabsToRecreate = Set(dashboardTabs).union(configuredSessionTabs)
-            // A dashboard-capable session can retain the old physical URL in its native back/
-            // forward list after navigating to the web. Recreate every such session before the
-            // revision broker is revoked so no released port/token can be revisited.
-            for tabID in tabsToRecreate {
-                if let session = sessions.removeValue(forKey: tabID) { await session.close() }
-                loadedURLs.removeValue(forKey: tabID)
-                initialNavigationRequests.removeValue(forKey: tabID)
-                activeNavigationIDs.removeValue(forKey: tabID)
-                lastFinishedNavigations.removeValue(forKey: tabID)
-                engineEventTasks.removeValue(forKey: tabID)?.cancel()
-            }
-            await stopDashboardBroker(for: profileID)
-            snapshot = await runtime.snapshot()
-            if let selectedTabID, tabsToRecreate.contains(selectedTabID) {
-                try await ensureSession(for: selectedTabID)
-            }
+            try await refreshDashboardSessions(profileID: profileID)
         } catch {
             alertMessage = error.localizedDescription
+        }
+    }
+
+    private func requireDashboardUpdateIsAvailable(profileID: ProfileID) throws {
+        guard !pendingSwitches.values.contains(where: {
+            $0.replacement.configuration.profileID == profileID
+        }), !engineSwitchOperationTabIDs.contains(where: { tabID in
+            snapshot.tabs.first(where: { $0.id == tabID })?.profileID == profileID
+        }) else {
+            throw GargantuaRuntimeError.unavailable(
+                "ブラウザ切替の完了後にダッシュボードを更新してください。"
+            )
+        }
+    }
+
+    private func refreshDashboardSessions(profileID: ProfileID) async throws {
+        guard let runtime else { return }
+        let dashboardTabs = snapshot.tabs.filter {
+            $0.profileID == profileID && $0.url?.scheme == "gargantua-dashboard"
+        }.map(\.id)
+        let configuredSessionTabs = sessions.compactMap { tabID, session in
+            session.configuration.profileID == profileID && session.configuration.dashboard != nil
+                ? tabID
+                : nil
+        }
+        let tabsToRecreate = Set(dashboardTabs).union(configuredSessionTabs)
+        // A dashboard-capable session can retain the old physical URL in its native back/forward
+        // list. Recreate it before revoking the previous source's loopback capability.
+        for tabID in tabsToRecreate {
+            if let session = sessions.removeValue(forKey: tabID) { await session.close() }
+            loadedURLs.removeValue(forKey: tabID)
+            initialNavigationRequests.removeValue(forKey: tabID)
+            activeNavigationIDs.removeValue(forKey: tabID)
+            lastFinishedNavigations.removeValue(forKey: tabID)
+            engineEventTasks.removeValue(forKey: tabID)?.cancel()
+        }
+        await stopDashboardBroker(for: profileID)
+        snapshot = await runtime.snapshot()
+        if let selectedTabID, tabsToRecreate.contains(selectedTabID) {
+            try await ensureSession(for: selectedTabID)
         }
     }
 
@@ -1449,6 +1519,54 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             }
         }
         switch call.method {
+        case "launcher.list":
+            try require(.launcherRead)
+            return .array(try await runtime.launcherItems(profileID: profileID).map(Self.launcherJSON))
+        case "launcher.save":
+            try require(.launcherWrite)
+            guard case let .object(arguments) = call.arguments,
+                  case let .string(title)? = arguments["title"],
+                  case let .string(url)? = arguments["url"] else {
+                throw GargantuaRuntimeError.missingArgument("title/url")
+            }
+            let itemID: LauncherItemID?
+            if case let .string(value)? = arguments["id"] {
+                guard let uuid = UUID(uuidString: value) else {
+                    throw GargantuaRuntimeError.invalidIdentifier(value)
+                }
+                itemID = LauncherItemID(rawValue: uuid)
+            } else {
+                itemID = nil
+            }
+            let item = try await runtime.saveLauncherItem(
+                profileID: profileID,
+                id: itemID,
+                title: title,
+                urlText: url
+            )
+            return Self.launcherJSON(item)
+        case "launcher.delete":
+            try require(.launcherWrite)
+            let itemID = try Self.launcherItemID(from: call.arguments)
+            try await runtime.deleteLauncherItem(id: itemID, profileID: profileID)
+            return .object(["deleted": .bool(true)])
+        case "launcher.open":
+            try require(.launcherRead)
+            let itemID = try Self.launcherItemID(from: call.arguments)
+            guard let item = try await runtime.launcherItems(profileID: profileID).first(where: { $0.id == itemID }) else {
+                throw GargantuaRuntimeError.invalidIdentifier(itemID.description)
+            }
+            scheduleDashboardNavigation(item.url, tabID: context.tabID, runtime: runtime)
+            return .object(["opened": .bool(true)])
+        case "launcher.navigate":
+            try require(.launcherRead)
+            guard case let .object(arguments) = call.arguments,
+                  case let .string(query)? = arguments["query"],
+                  let url = Self.url(from: query) else {
+                throw GargantuaRuntimeError.missingArgument("query")
+            }
+            scheduleDashboardNavigation(url, tabID: context.tabID, runtime: runtime)
+            return .object(["opened": .bool(true)])
         case "bookmarks.list":
             try require(.bookmarksRead)
             return .array(current.bookmarks.filter { $0.profileID == profileID }.map {
@@ -1622,6 +1740,42 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             ])
         default:
             throw GargantuaRuntimeError.unavailable("Unknown dashboard API method: \(call.method)")
+        }
+    }
+
+    private static func launcherItemID(from arguments: GargantuaCore.JSONValue) throws -> LauncherItemID {
+        guard case let .object(values) = arguments,
+              case let .string(value)? = values["id"],
+              let uuid = UUID(uuidString: value) else {
+            throw GargantuaRuntimeError.missingArgument("id")
+        }
+        return LauncherItemID(rawValue: uuid)
+    }
+
+    private static func launcherJSON(_ item: LauncherItem) -> GargantuaCore.JSONValue {
+        .object([
+            "id": .string(item.id.description),
+            "title": .string(item.title),
+            "url": .string(item.url.absoluteString),
+            "sortOrder": .number(Double(item.sortOrder)),
+        ])
+    }
+
+    private func scheduleDashboardNavigation(
+        _ url: URL,
+        tabID: TabID,
+        runtime: GargantuaRuntime
+    ) {
+        Task { [weak self] in
+            guard let self,
+                  let sourceTab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }) else {
+                return
+            }
+            do {
+                try await self.navigate(url, from: sourceTab, transition: .link)
+            } catch {
+                self.alertMessage = error.localizedDescription
+            }
         }
     }
 
@@ -2699,7 +2853,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     private func ensureDashboard(for profile: BrowserProfile) async throws {
         guard let runtime else { return }
         let requestedPermissions: Set<PermissionScope> = [
-            .bookmarksRead, .historyRead, .workspaceRead, .workspaceWrite, .tabsRead,
+            .bookmarksRead, .historyRead, .launcherRead, .launcherWrite,
+            .workspaceRead, .workspaceWrite, .tabsRead,
             .structuredDataRead, .structuredDataWrite, .agentOperate,
         ]
         if let existing = (await runtime.snapshot()).dashboards.first(where: { $0.profileID == profile.id }) {
@@ -2709,37 +2864,48 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 name: existing.name,
                 entryPoint: existing.entryPoint,
                 assetRevision: existing.assetRevision,
-                requestedPermissions: existing.requestedPermissions.union(requestedPermissions)
+                requestedPermissions: existing.requestedPermissions.union(requestedPermissions),
+                grantedPermissions: existing.assetRevision.hasPrefix("starter-")
+                    ? existing.grantedPermissions.union([.launcherRead, .launcherWrite])
+                    : nil
             )
             return
         }
+        try await installBundledDashboardAssets(profileID: profile.id)
+        _ = try await runtime.configureDashboard(
+            profileID: profile.id,
+            assetRevision: Self.bundledDashboardRevision,
+            requestedPermissions: requestedPermissions,
+            grantedPermissions: [.launcherRead, .launcherWrite]
+        )
+    }
+
+    /// Seeds a profile that has no dashboard yet. Existing profiles keep their editable source
+    /// tree and are never overwritten by a later bundled-template revision.
+    private func installBundledDashboardAssets(profileID: ProfileID) async throws {
+        guard let runtime else { return }
         let resourceBundle = Self.applicationResourceBundle
-        let profileRoot = await runtime.profileStorageRoot(profile.id)
+        let profileRoot = await runtime.profileStorageRoot(profileID)
         let target = profileRoot.appendingPathComponent("Dashboards/Default", isDirectory: true)
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         for (name, ext) in [("index", "html"), ("dashboard", "css"), ("dashboard", "js")] {
             let destination = target.appendingPathComponent("\(name).\(ext)")
-            if !FileManager.default.fileExists(atPath: destination.path),
-               let source = resourceBundle.url(forResource: name, withExtension: ext, subdirectory: "DefaultDashboard")
-                    ?? resourceBundle.url(forResource: name, withExtension: ext) {
-                try FileManager.default.copyItem(at: source, to: destination)
+            guard let source = resourceBundle.url(
+                forResource: name,
+                withExtension: ext,
+                subdirectory: "DefaultDashboard"
+            ) ?? resourceBundle.url(forResource: name, withExtension: ext) else {
+                throw GargantuaRuntimeError.unavailable("Bundled dashboard resource is missing: \(name).\(ext)")
             }
+            try Data(contentsOf: source).write(to: destination, options: .atomic)
         }
-        _ = try await runtime.configureDashboard(
-            profileID: profile.id,
-            assetRevision: "starter-1",
-            requestedPermissions: requestedPermissions
-        )
     }
 
     private func dashboardAssetRoot(profileRoot: URL, dashboard: DashboardDefinition) -> URL {
-        guard dashboard.assetRevision != "starter-1",
-              UUID(uuidString: dashboard.assetRevision) != nil else {
-            return profileRoot.appendingPathComponent("Dashboards/Default", isDirectory: true)
-        }
-        return profileRoot
-            .appendingPathComponent("Dashboards/Revisions", isDirectory: true)
-            .appendingPathComponent(dashboard.assetRevision.lowercased(), isDirectory: true)
+        ProfileDashboardSource.rootURL(
+            profileRoot: profileRoot,
+            assetRevision: dashboard.assetRevision
+        )
     }
 
     private func dashboardTransport(
@@ -2857,7 +3023,41 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             forKey: profileID
         )
         if let previous, previous.broker !== result.0 { await previous.broker.stop() }
+        startDashboardAssetMonitor(profileID: profileID, root: root)
         return result.1
+    }
+
+    private func startDashboardAssetMonitor(profileID: ProfileID, root: URL) {
+        let normalizedRoot = root.standardizedFileURL.resolvingSymlinksInPath()
+        if dashboardAssetMonitors[profileID]?.root == normalizedRoot { return }
+        dashboardAssetMonitors.removeValue(forKey: profileID)?.stop()
+        let monitor = DashboardAssetChangeMonitor(root: normalizedRoot) { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.reloadDashboardSessions(profileID: profileID, root: normalizedRoot)
+            }
+        }
+        guard monitor.start() else {
+            alertMessage = "ランチャー正本の変更監視を開始できませんでした。手動の再読み込みは利用できます。"
+            return
+        }
+        dashboardAssetMonitors[profileID] = monitor
+    }
+
+    private func reloadDashboardSessions(profileID: ProfileID, root: URL) async {
+        guard !isShuttingDown,
+              let lease = dashboardBrokers[profileID],
+              lease.root == root else { return }
+        let liveSnapshot = await runtime?.snapshot() ?? snapshot
+        let tabIDs = liveSnapshot.tabs.compactMap { tab in
+            tab.profileID == profileID && tab.url?.scheme?.lowercased() == "gargantua-dashboard"
+                ? tab.id
+                : nil
+        }
+        for tabID in tabIDs {
+            guard let session = sessions[tabID],
+                  session.configuration.dashboard?.assetRevision == lease.assetRevision else { continue }
+            try? await session.reload()
+        }
     }
 
     private func stopDashboardBrokerIfUnused(for profileID: ProfileID) async {
@@ -2897,6 +3097,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     private func stopDashboardBroker(for profileID: ProfileID) async {
+        dashboardAssetMonitors.removeValue(forKey: profileID)?.stop()
         if let creation = dashboardBrokerCreationTasks.removeValue(forKey: profileID) {
             creation.task.cancel()
             if let result = try? await creation.task.value { await result.0.stop() }
@@ -2907,6 +3108,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     private func stopAllDashboardBrokers() async {
+        let monitors = Array(dashboardAssetMonitors.values)
+        dashboardAssetMonitors.removeAll()
+        for monitor in monitors { monitor.stop() }
         let creations = Array(dashboardBrokerCreationTasks.values)
         dashboardBrokerCreationTasks.removeAll()
         for creation in creations { creation.task.cancel() }

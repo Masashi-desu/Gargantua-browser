@@ -18,7 +18,7 @@ struct SQLiteMigration {
 }
 
 enum SQLiteMigrator {
-    static let currentVersion = 2
+    static let currentVersion = 3
 
     static let migrations: [SQLiteMigration] = [
         SQLiteMigration(
@@ -187,6 +187,24 @@ enum SQLiteMigrator {
                     SELECT RAISE(ABORT, 'audit_log is append-only');
                 END
                 """
+            ]
+        ),
+        SQLiteMigration(
+            version: 3,
+            name: "profile launcher items",
+            statements: [
+                """
+                CREATE TABLE launcher_items (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                    sort_order INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    updated_at REAL NOT NULL,
+                    payload BLOB NOT NULL
+                )
+                """,
+                "CREATE INDEX idx_launcher_items_profile_order ON launcher_items(profile_id, sort_order, id)",
             ]
         )
     ]

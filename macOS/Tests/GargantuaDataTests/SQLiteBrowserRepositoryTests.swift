@@ -11,7 +11,7 @@ final class SQLiteBrowserRepositoryTests: XCTestCase {
         let repository = try SQLiteBrowserRepository(databaseURL: directory.appendingPathComponent("browser.sqlite3"))
         let configuration = try await repository.databaseConfiguration()
 
-        XCTAssertEqual(configuration.schemaVersion, 2)
+        XCTAssertEqual(configuration.schemaVersion, 3)
         XCTAssertEqual(configuration.journalMode, "delete")
         XCTAssertEqual(configuration.synchronousLevel, 2) // SQLITE_SYNC_FULL
         XCTAssertTrue(configuration.foreignKeysEnabled)
@@ -73,6 +73,116 @@ final class SQLiteBrowserRepositoryTests: XCTestCase {
         XCTAssertNil(deletedProfile)
         XCTAssertNil(deletedWindow)
         XCTAssertNil(deletedTab)
+    }
+
+    func testLauncherItemsAreOrderedIsolatedAndCascadeWithTheirProfile() async throws {
+        let repository = try SQLiteBrowserRepository(inMemory: ())
+        let firstProfile = BrowserProfile(name: "First")
+        let secondProfile = BrowserProfile(name: "Second")
+        try await repository.saveProfile(firstProfile)
+        try await repository.saveProfile(secondProfile)
+        let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let later = LauncherItem(
+            profileID: firstProfile.id,
+            title: "Later",
+            url: try XCTUnwrap(URL(string: "https://later.example")),
+            sortOrder: 1,
+            createdAt: timestamp,
+            updatedAt: timestamp
+        )
+        let earlier = LauncherItem(
+            profileID: firstProfile.id,
+            title: "Earlier",
+            url: try XCTUnwrap(URL(string: "https://earlier.example")),
+            sortOrder: 0,
+            createdAt: timestamp,
+            updatedAt: timestamp
+        )
+        let other = LauncherItem(
+            profileID: secondProfile.id,
+            title: "Other",
+            url: try XCTUnwrap(URL(string: "https://other.example")),
+            createdAt: timestamp,
+            updatedAt: timestamp
+        )
+        try await repository.saveLauncherItem(later)
+        try await repository.saveLauncherItem(earlier)
+        try await repository.saveLauncherItem(other)
+
+        let firstItems = try await repository.launcherItems(profileID: firstProfile.id)
+        let secondItems = try await repository.launcherItems(profileID: secondProfile.id)
+        XCTAssertEqual(firstItems, [earlier, later])
+        XCTAssertEqual(secondItems, [other])
+
+        try await repository.deleteProfile(id: firstProfile.id)
+        let deletedEarlier = try await repository.launcherItem(id: earlier.id)
+        let deletedLater = try await repository.launcherItem(id: later.id)
+        let retainedOther = try await repository.launcherItem(id: other.id)
+        XCTAssertNil(deletedEarlier)
+        XCTAssertNil(deletedLater)
+        XCTAssertEqual(retainedOther, other)
+    }
+
+    func testDatabaseOverviewShowsOnlySelectedProfileCountsAndLogicalSchemas() async throws {
+        let repository = try SQLiteBrowserRepository(inMemory: ())
+        let selectedProfile = BrowserProfile(name: "Selected")
+        let otherProfile = BrowserProfile(name: "Other")
+        try await repository.saveProfile(selectedProfile)
+        try await repository.saveProfile(otherProfile)
+
+        try await repository.saveLauncherItem(LauncherItem(
+            profileID: selectedProfile.id,
+            title: "Selected site",
+            url: try XCTUnwrap(URL(string: "https://selected.example"))
+        ))
+        try await repository.saveLauncherItem(LauncherItem(
+            profileID: otherProfile.id,
+            title: "Other site",
+            url: try XCTUnwrap(URL(string: "https://other.example"))
+        ))
+
+        let namespace = try DataNamespace(rawValue: "com.example.selected")
+        try await repository.putArbitraryData(ArbitraryDataRecord(
+            namespace: namespace,
+            key: "preferences",
+            owner: .user("local-owner"),
+            profileID: selectedProfile.id,
+            permissions: [.structuredDataRead],
+            schemaVersion: 2,
+            value: .object(["enabled": .bool(true)])
+        ))
+        try await repository.putArbitraryData(ArbitraryDataRecord(
+            namespace: try DataNamespace(rawValue: "com.example.other"),
+            key: "preferences",
+            owner: .user("local-owner"),
+            profileID: otherProfile.id,
+            permissions: [.structuredDataRead],
+            schemaVersion: 9,
+            value: .object([:])
+        ))
+
+        let overview = try await repository.databaseOverview(profileID: selectedProfile.id)
+
+        XCTAssertEqual(overview.structuredDataSchemas, [
+            StructuredDataSchemaSummary(
+                namespace: namespace.rawValue,
+                ownerKind: "user",
+                schemaVersion: 2,
+                recordCount: 1
+            ),
+        ])
+        let profileTable = try XCTUnwrap(overview.tables.first { $0.name == "profiles" })
+        let launcherTable = try XCTUnwrap(overview.tables.first { $0.name == "launcher_items" })
+        let arbitraryDataTable = try XCTUnwrap(overview.tables.first { $0.name == "arbitrary_data" })
+        XCTAssertEqual(profileTable.profileRowCount, 1)
+        XCTAssertEqual(launcherTable.profileRowCount, 1)
+        XCTAssertEqual(arbitraryDataTable.profileRowCount, 1)
+        XCTAssertTrue(launcherTable.columns.contains { $0.name == "profile_id" && $0.isRequired })
+        XCTAssertTrue(launcherTable.creationSQL.contains("CREATE TABLE launcher_items"))
+        XCTAssertFalse(overview.tables.contains { $0.name == "settings" })
+        XCTAssertFalse(overview.tables.contains { $0.name == "schema_migrations" })
+        XCTAssertFalse(overview.tables.contains { $0.name == "extensions" })
     }
 
     func testProfilePayloadDefaultsBrowserSettings() throws {

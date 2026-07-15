@@ -65,9 +65,94 @@ public struct SQLiteDatabaseConfiguration: Hashable, Codable, Sendable {
     }
 }
 
+/// A logical structured-data schema stored for one profile.
+public struct StructuredDataSchemaSummary: Hashable, Sendable, Identifiable {
+    public var namespace: String
+    public var ownerKind: String
+    public var schemaVersion: UInt
+    public var recordCount: Int
+
+    public var id: String { "\(namespace)\u{0}\(ownerKind)\u{0}\(schemaVersion)" }
+
+    public init(namespace: String, ownerKind: String, schemaVersion: UInt, recordCount: Int) {
+        self.namespace = namespace
+        self.ownerKind = ownerKind
+        self.schemaVersion = schemaVersion
+        self.recordCount = recordCount
+    }
+}
+
+/// One column in a profile-visible SQLite table definition.
+public struct SQLiteTableColumnSummary: Hashable, Sendable, Identifiable {
+    public var position: Int
+    public var name: String
+    public var declaredType: String
+    public var isRequired: Bool
+    public var defaultValue: String?
+    public var primaryKeyPosition: Int
+
+    public var id: Int { position }
+
+    public init(
+        position: Int,
+        name: String,
+        declaredType: String,
+        isRequired: Bool,
+        defaultValue: String?,
+        primaryKeyPosition: Int
+    ) {
+        self.position = position
+        self.name = name
+        self.declaredType = declaredType
+        self.isRequired = isRequired
+        self.defaultValue = defaultValue
+        self.primaryKeyPosition = primaryKeyPosition
+    }
+}
+
+/// Read-only metadata for a SQLite table whose rows belong to the selected profile.
+public struct SQLiteTableSummary: Hashable, Sendable, Identifiable {
+    public var schemaName: String
+    public var name: String
+    public var profileRowCount: Int
+    public var columns: [SQLiteTableColumnSummary]
+    public var creationSQL: String
+
+    public var id: String { "\(schemaName).\(name)" }
+
+    public init(
+        schemaName: String,
+        name: String,
+        profileRowCount: Int,
+        columns: [SQLiteTableColumnSummary],
+        creationSQL: String
+    ) {
+        self.schemaName = schemaName
+        self.name = name
+        self.profileRowCount = profileRowCount
+        self.columns = columns
+        self.creationSQL = creationSQL
+    }
+}
+
+/// Profile-isolated metadata used by the read-only database inspector in Settings.
+public struct ProfileDatabaseOverview: Hashable, Sendable {
+    public var structuredDataSchemas: [StructuredDataSchemaSummary]
+    public var tables: [SQLiteTableSummary]
+
+    public init(
+        structuredDataSchemas: [StructuredDataSchemaSummary],
+        tables: [SQLiteTableSummary]
+    ) {
+        self.structuredDataSchemas = structuredDataSchemas
+        self.tables = tables
+    }
+}
+
 /// Persistence interface consumed by Browser Core services, independent of SQLite implementation details.
 public protocol BrowserRepository: Sendable {
     func databaseConfiguration() async throws -> SQLiteDatabaseConfiguration
+    func databaseOverview(profileID: ProfileID) async throws -> ProfileDatabaseOverview
 
     func saveProfile(_ value: BrowserProfile) async throws
     func profile(id: ProfileID) async throws -> BrowserProfile?
@@ -107,6 +192,11 @@ public protocol BrowserRepository: Sendable {
     func bookmark(id: BookmarkID) async throws -> Bookmark?
     func bookmarks(profileID: ProfileID) async throws -> [Bookmark]
     func deleteBookmark(id: BookmarkID) async throws
+
+    func saveLauncherItem(_ value: LauncherItem) async throws
+    func launcherItem(id: LauncherItemID) async throws -> LauncherItem?
+    func launcherItems(profileID: ProfileID) async throws -> [LauncherItem]
+    func deleteLauncherItem(id: LauncherItemID) async throws
 
     func saveDownload(_ value: BrowserDownload) async throws
     func download(id: DownloadID) async throws -> BrowserDownload?

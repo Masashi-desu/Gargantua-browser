@@ -106,6 +106,46 @@ struct GargantuaRuntimeTests {
         }
     }
 
+    @Test("launcher items normalize URLs and remain isolated to their profile")
+    func launcherItemPersistenceAndValidation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try await GargantuaRuntime.open(at: root)
+        let firstProfile = try await runtime.createProfile(name: "First")
+        let secondProfile = try await runtime.createProfile(name: "Second")
+
+        let item = try await runtime.saveLauncherItem(
+            profileID: firstProfile.id,
+            title: "  GitHub  ",
+            urlText: "github.com"
+        )
+        #expect(item.title == "GitHub")
+        #expect(item.url.absoluteString == "https://github.com")
+        let persistedItems = try await runtime.launcherItems(profileID: firstProfile.id)
+        let persistedItem = try #require(persistedItems.first)
+        #expect(persistedItems.count == 1)
+        #expect(persistedItem.id == item.id)
+        #expect(persistedItem.profileID == firstProfile.id)
+        #expect(persistedItem.title == item.title)
+        #expect(persistedItem.url == item.url)
+        #expect(persistedItem.sortOrder == item.sortOrder)
+        #expect(try await runtime.launcherItems(profileID: secondProfile.id).isEmpty)
+
+        await #expect(throws: GargantuaRuntimeError.self) {
+            _ = try await runtime.saveLauncherItem(
+                profileID: firstProfile.id,
+                title: "Invalid",
+                urlText: "https://user:secret@example.com"
+            )
+        }
+        await #expect(throws: GargantuaRuntimeError.self) {
+            try await runtime.deleteLauncherItem(id: item.id, profileID: secondProfile.id)
+        }
+
+        try await runtime.deleteLauncherItem(id: item.id, profileID: firstProfile.id)
+        #expect(try await runtime.launcherItems(profileID: firstProfile.id).isEmpty)
+    }
+
     @Test("profile deletion tombstone rejects new tabs until lifecycle cleanup completes")
     func profileDeletionTombstone() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

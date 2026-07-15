@@ -19,6 +19,8 @@ public struct PermissionScope: RawRepresentable, Hashable, Codable, Sendable, Cu
     public static let historyWrite = Self(rawValue: "history.write")
     public static let bookmarksRead = Self(rawValue: "bookmarks.read")
     public static let bookmarksWrite = Self(rawValue: "bookmarks.write")
+    public static let launcherRead = Self(rawValue: "launcher.read")
+    public static let launcherWrite = Self(rawValue: "launcher.write")
     public static let downloadsControl = Self(rawValue: "downloads.control")
     public static let structuredDataRead = Self(rawValue: "data.read")
     public static let structuredDataWrite = Self(rawValue: "data.write")

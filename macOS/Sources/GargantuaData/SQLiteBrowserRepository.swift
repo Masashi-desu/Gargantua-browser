@@ -37,6 +37,94 @@ public actor SQLiteBrowserRepository: BrowserRepository {
         )
     }
 
+    public func databaseOverview(profileID: ProfileID) async throws -> ProfileDatabaseOverview {
+        let logicalSchemas: [StructuredDataSchemaSummary] = try connection.query(
+            """
+            SELECT namespace, owner_kind, schema_version, COUNT(*)
+            FROM arbitrary_data
+            WHERE profile_id = ?
+            GROUP BY namespace, owner_kind, schema_version
+            ORDER BY namespace COLLATE NOCASE, owner_kind, schema_version
+            """,
+            bindings: [.text(profileID.description)]
+        ) { statement in
+            guard let namespace = sqlite3_column_text(statement, 0),
+                  let ownerKind = sqlite3_column_text(statement, 1) else {
+                throw SQLiteStoreError.unexpectedRow
+            }
+            let rawSchemaVersion = sqlite3_column_int64(statement, 2)
+            guard rawSchemaVersion > 0 else { throw SQLiteStoreError.unexpectedRow }
+            return StructuredDataSchemaSummary(
+                namespace: String(cString: namespace),
+                ownerKind: String(cString: ownerKind),
+                schemaVersion: UInt(rawSchemaVersion),
+                recordCount: Int(sqlite3_column_int64(statement, 3))
+            )
+        }
+
+        let tableDefinitions: [(name: String, creationSQL: String)] = try connection.query(
+            """
+            SELECT name, COALESCE(sql, '')
+            FROM main.sqlite_schema
+            WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+            ORDER BY name COLLATE NOCASE
+            """
+        ) { statement in
+            guard let name = sqlite3_column_text(statement, 0),
+                  let sql = sqlite3_column_text(statement, 1) else {
+                throw SQLiteStoreError.unexpectedRow
+            }
+            return (String(cString: name), String(cString: sql))
+        }
+
+        var tables: [SQLiteTableSummary] = []
+        for definition in tableDefinitions {
+            let quotedName = Self.quotedIdentifier(definition.name)
+            let columns: [SQLiteTableColumnSummary] = try connection.query(
+                "PRAGMA main.table_info(\(quotedName))"
+            ) { statement in
+                guard let name = sqlite3_column_text(statement, 1),
+                      let declaredType = sqlite3_column_text(statement, 2) else {
+                    throw SQLiteStoreError.unexpectedRow
+                }
+                let defaultValue = sqlite3_column_type(statement, 4) == SQLITE_NULL
+                    ? nil
+                    : sqlite3_column_text(statement, 4).map { String(cString: $0) }
+                return SQLiteTableColumnSummary(
+                    position: Int(sqlite3_column_int64(statement, 0)),
+                    name: String(cString: name),
+                    declaredType: String(cString: declaredType),
+                    isRequired: sqlite3_column_int(statement, 3) != 0,
+                    defaultValue: defaultValue,
+                    primaryKeyPosition: Int(sqlite3_column_int64(statement, 5))
+                )
+            }
+
+            let countSQL: String
+            if definition.name == "profiles" {
+                countSQL = "SELECT COUNT(*) FROM main.\(quotedName) WHERE id = ?"
+            } else if columns.contains(where: { $0.name == "profile_id" }) {
+                countSQL = "SELECT COUNT(*) FROM main.\(quotedName) WHERE profile_id = ?"
+            } else {
+                continue
+            }
+            let counts: [Int] = try connection.query(
+                countSQL,
+                bindings: [.text(profileID.description)]
+            ) { Int(sqlite3_column_int64($0, 0)) }
+            guard let count = counts.first else { throw SQLiteStoreError.unexpectedRow }
+            tables.append(SQLiteTableSummary(
+                schemaName: "main",
+                name: definition.name,
+                profileRowCount: count,
+                columns: columns,
+                creationSQL: definition.creationSQL
+            ))
+        }
+
+        return ProfileDatabaseOverview(structuredDataSchemas: logicalSchemas, tables: tables)
+    }
+
     public func saveProfile(_ value: BrowserProfile) async throws {
         try saveProfileSynchronously(value)
     }
@@ -224,6 +312,43 @@ public actor SQLiteBrowserRepository: BrowserRepository {
                 try saveBookmarkSynchronously(value)
             }
         }
+    }
+
+    public func saveLauncherItem(_ value: LauncherItem) async throws {
+        try connection.execute(
+            """
+            INSERT INTO launcher_items(id, profile_id, sort_order, title, url, updated_at, payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                profile_id = excluded.profile_id,
+                sort_order = excluded.sort_order,
+                title = excluded.title,
+                url = excluded.url,
+                updated_at = excluded.updated_at,
+                payload = excluded.payload
+            """,
+            bindings: [
+                .text(value.id.description), .text(value.profileID.description),
+                .integer(Int64(value.sortOrder)), .text(value.title), .text(value.url.absoluteString),
+                .real(value.updatedAt.timeIntervalSince1970), .blob(try SQLitePayloadCodec.encode(value)),
+            ]
+        )
+    }
+
+    public func launcherItem(id: LauncherItemID) async throws -> LauncherItem? {
+        try entity(LauncherItem.self, table: "launcher_items", id: id.description)
+    }
+
+    public func launcherItems(profileID: ProfileID) async throws -> [LauncherItem] {
+        try entities(
+            LauncherItem.self,
+            sql: "SELECT payload FROM launcher_items WHERE profile_id = ? ORDER BY sort_order, id",
+            bindings: [.text(profileID.description)]
+        )
+    }
+
+    public func deleteLauncherItem(id: LauncherItemID) async throws {
+        try delete(table: "launcher_items", id: id.description)
     }
 
     public func bookmark(id: BookmarkID) async throws -> Bookmark? {
@@ -670,5 +795,9 @@ public actor SQLiteBrowserRepository: BrowserRepository {
 
     private func binding(_ value: String?) -> SQLiteBinding {
         value.map(SQLiteBinding.text) ?? .null
+    }
+
+    private nonisolated static func quotedIdentifier(_ value: String) -> String {
+        "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
     }
 }

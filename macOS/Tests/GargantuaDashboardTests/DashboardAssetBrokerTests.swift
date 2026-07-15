@@ -93,6 +93,59 @@ struct DashboardAssetBrokerTests {
         }
     }
 
+    @Test("broker reads the canonical asset again after an in-place edit")
+    func canonicalAssetEditsAreServedWithoutRestartingBroker() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let entryPoint = root.appendingPathComponent("index.html")
+        try Data("<html>before</html>".utf8).write(to: entryPoint)
+
+        try await withBroker(root: root) { _, transport in
+            let target = transport.physicalPathPrefix + "/index.html"
+            let initial = try parsedResponse(try rawRequest(
+                port: transport.port,
+                request: request(method: "GET", target: target, port: transport.port)
+            ))
+            #expect(String(data: initial.body, encoding: .utf8) == "<html>before</html>")
+
+            try Data("<html>after</html>".utf8).write(to: entryPoint, options: .atomic)
+            let updated = try parsedResponse(try rawRequest(
+                port: transport.port,
+                request: request(method: "GET", target: target, port: transport.port)
+            ))
+            #expect(String(data: updated.body, encoding: .utf8) == "<html>after</html>")
+        }
+    }
+
+    @Test("asset monitor reports recursive editor saves")
+    func assetMonitorReportsRecursiveChanges() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let nested = root.appendingPathComponent("styles", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let stylesheet = nested.appendingPathComponent("theme.css")
+        try Data("body { color: blue; }".utf8).write(to: stylesheet)
+
+        let recorder = DashboardChangeRecorder()
+        let monitor = DashboardAssetChangeMonitor(root: root, latency: 0.05) {
+            Task { await recorder.record() }
+        }
+        #expect(monitor.start())
+        defer { monitor.stop() }
+
+        try await Task.sleep(for: .milliseconds(150))
+        try Data("body { color: green; }".utf8).write(to: stylesheet, options: .atomic)
+        var detected = false
+        for _ in 0..<40 {
+            if await recorder.count > 0 {
+                detected = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(detected)
+    }
+
     @Test("HEAD returns GET metadata without an asset body")
     func headRequest() async throws {
         let root = try temporaryDirectory()
@@ -339,6 +392,12 @@ struct DashboardAssetBrokerTests {
         }
         await firstBroker.stop()
     }
+}
+
+private actor DashboardChangeRecorder {
+    private(set) var count = 0
+
+    func record() { count += 1 }
 }
 
 private struct ParsedHTTPResponse {

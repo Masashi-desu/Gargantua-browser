@@ -4,23 +4,40 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'">
-  <title>Gargantua Dashboard</title>
+  <title>新しいタブ</title>
   <link rel="stylesheet" href="dashboard.css">
 </head>
 <body>
-  <main>
-    <div class="mark" aria-hidden="true">G</div>
-    <p class="eyebrow">YOUR LOCAL WEB</p>
-    <h1>Gargantua</h1>
-    <p class="lead">URLを入力するか、プロフィール専用のダッシュボードをここから育ててください。</p>
-    <section class="grid" aria-label="Dashboard modules">
-      <button data-api="bookmarks.list"><span>⌘</span><strong>Bookmarks</strong><small>許可済みのブックマーク</small></button>
-      <button data-api="history.list"><span>↶</span><strong>History</strong><small>このプロフィールの履歴</small></button>
-      <button data-api="workspace.list"><span>⌗</span><strong>Workspace</strong><small>スコープ済みローカル領域</small></button>
-      <button data-api="agent.status"><span>✦</span><strong>Agents</strong><small>ローカル操作サービス</small></button>
-    </section>
-    <pre id="result" aria-live="polite"></pre>
+  <main class="launcher" aria-label="新しいタブ">
+    <section class="sites" id="sites" aria-label="登録したサイト"></section>
+
+    <form class="search" id="search-form" role="search">
+      <span class="search-mark" aria-hidden="true">G</span>
+      <label class="visually-hidden" for="search-input">Webを検索</label>
+      <input id="search-input" name="query" type="search" placeholder="Webを検索" autocomplete="off" spellcheck="false">
+    </form>
+    <p class="status" id="status" role="status" aria-live="polite"></p>
   </main>
+
+  <dialog id="site-dialog" aria-labelledby="dialog-title">
+    <form id="site-form" novalidate>
+      <div class="dialog-heading">
+        <h1 id="dialog-title">サイトを追加</h1>
+        <button class="close-button" id="dialog-close" type="button" aria-label="閉じる">×</button>
+      </div>
+      <input id="site-id" type="hidden">
+      <label for="site-title">名前</label>
+      <input id="site-title" type="text" maxlength="100" autocomplete="off" required autofocus>
+      <label for="site-url">URL</label>
+      <input id="site-url" type="text" inputmode="url" placeholder="example.com" autocomplete="url" required>
+      <p class="form-error" id="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button class="secondary-button" id="dialog-cancel" type="button">キャンセル</button>
+        <button class="primary-button" id="dialog-save" type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+
   <script src="dashboard.js"></script>
 </body>
 </html>

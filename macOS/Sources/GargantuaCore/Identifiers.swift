@@ -42,6 +42,7 @@ public enum DownloadIDTag: Sendable {}
 public enum PermissionGrantIDTag: Sendable {}
 public enum URLRuleIDTag: Sendable {}
 public enum DashboardIDTag: Sendable {}
+public enum LauncherItemIDTag: Sendable {}
 public enum AuditEventIDTag: Sendable {}
 public enum EngineSwitchIDTag: Sendable {}
 public enum ArbitraryDataRecordIDTag: Sendable {}
@@ -55,6 +56,7 @@ public typealias DownloadID = Identifier<DownloadIDTag>
 public typealias PermissionGrantID = Identifier<PermissionGrantIDTag>
 public typealias URLRuleID = Identifier<URLRuleIDTag>
 public typealias DashboardID = Identifier<DashboardIDTag>
+public typealias LauncherItemID = Identifier<LauncherItemIDTag>
 public typealias AuditEventID = Identifier<AuditEventIDTag>
 public typealias EngineSwitchID = Identifier<EngineSwitchIDTag>
 public typealias ArbitraryDataRecordID = Identifier<ArbitraryDataRecordIDTag>

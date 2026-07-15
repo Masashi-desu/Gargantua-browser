@@ -275,7 +275,7 @@ struct AdvancedSettingsView: View {
 
     private var dashboardPermissions: [PermissionScope] {
         [
-            .bookmarksRead, .historyRead, .structuredDataRead,
+            .bookmarksRead, .historyRead, .launcherRead, .launcherWrite, .structuredDataRead,
             .structuredDataWrite, .workspaceRead, .workspaceWrite, .tabsRead,
             .agentOperate,
         ]
