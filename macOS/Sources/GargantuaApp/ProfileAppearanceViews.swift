@@ -30,7 +30,9 @@ struct GargantuaSettingsView: View {
             detail
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .tint(BrowserThemeColors(profile: model.activeProfile).primary)
+        // Keep action colors independent from the decorative profile palette. Some valid
+        // profile colors are intentionally dark and otherwise make enabled controls look disabled.
+        .tint(Color(nsColor: .controlAccentColor))
     }
 
     private var sidebar: some View {
@@ -212,50 +214,19 @@ private struct ProfileLauncherSettingsView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(sources) { source in
-                    Button {
-                        Task { await selectDashboard(source) }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: source.isDefault ? "house.fill" : "rectangle.stack")
-                                .foregroundStyle(source.isSelected ? Color.accentColor : Color.secondary)
-                                .frame(width: 24)
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 8) {
-                                    Text(source.displayName)
-                                        .font(.body.weight(.medium))
-                                    if source.isDefault {
-                                        Text("デフォルト")
-                                            .font(.caption2.weight(.semibold))
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(.quaternary, in: Capsule())
-                                    }
-                                }
-                                Text("/Dashboards/\(source.relativePath)")
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                if !source.isValid {
-                                    Text("index.htmlがないか、安全に参照できないため選択できません。")
-                                        .font(.caption)
-                                        .foregroundStyle(.red)
-                                }
-                            }
-                            Spacer()
-                            if source.isSelected {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(.tint)
-                            }
+                    if source.isSelected {
+                        dashboardSourceRow(source)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityValue("選択中")
+                    } else {
+                        Button {
+                            Task { await selectDashboard(source) }
+                        } label: {
+                            dashboardSourceRow(source)
                         }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .background(
-                            Color.accentColor.opacity(source.isSelected ? 0.12 : 0),
-                            in: RoundedRectangle(cornerRadius: 8)
-                        )
+                        .buttonStyle(.plain)
+                        .disabled(!source.isValid || isMutating)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!source.isValid || source.isSelected || isMutating)
 
                     if source.id != sources.last?.id { Divider() }
                 }
@@ -283,6 +254,47 @@ private struct ProfileLauncherSettingsView: View {
         } label: {
             Label("ダッシュボードを選択", systemImage: "rectangle.stack")
         }
+    }
+
+    private func dashboardSourceRow(_ source: ProfileDashboardSource) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: source.isDefault ? "house.fill" : "rectangle.stack")
+                .foregroundStyle(source.isSelected ? Color.accentColor : Color.secondary)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(source.displayName)
+                        .font(.body.weight(.medium))
+                    if source.isDefault {
+                        Text("デフォルト")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.quaternary, in: Capsule())
+                    }
+                }
+                Text("/Dashboards/\(source.relativePath)")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                if !source.isValid {
+                    Text("index.htmlがないか、安全に参照できないため選択できません。")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            Spacer()
+            if source.isSelected {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.tint)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .background(
+            Color.accentColor.opacity(source.isSelected ? 0.12 : 0),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
     }
 
     private var createDashboardSheet: some View {

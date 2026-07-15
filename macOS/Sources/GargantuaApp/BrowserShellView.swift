@@ -93,7 +93,9 @@ struct BrowserShellView: View {
                 }
             }
             .background(Color(nsColor: .windowBackgroundColor))
-            .tint(themeColors.primary)
+            // Profile colors decorate the browser chrome. Interactive controls keep the
+            // system accent so enabled and disabled states remain visually distinct.
+            .tint(Color(nsColor: .controlAccentColor))
         }
         .ignoresSafeArea(.container, edges: .top)
     }
