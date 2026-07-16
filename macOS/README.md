@@ -39,6 +39,8 @@ XcodeGenは`.xcodegen-version`でexact pinし、公式release archiveのSHA-256�
 
 設定画面ではプロフィール／URL rule、dashboard assetと権限、bookmark・history・download、site media権限、workspace/OpenVSCode、三形式extension、Automation endpointを共通管理できます。dashboardはWebKit固有の内部ページではなく、`index.html`を含むHTML/CSS/JavaScript directoryをprofile専用revisionへ取り込み、選択したWebKit/Chromiumで描画します。renderer storageは通常閲覧profileから分離し、Coreと履歴には`gargantua-dashboard:`の論理URLだけを保持します。検索時は同じengineの通常profile sessionへ移り、local dataやworkspaceへは両engine共通の許可済みbridge APIだけでアクセスします。
 
+ユーザー向けの内部URLは`gargantua://dashboard`と`gargantua://settings/profile`です。アドレス欄への入力とmacOSのcustom URL schemeの両方から直接開けます。設定画面は選択項目に応じて`gargantua://settings/design`、`gargantua://settings/browser`のようなパスを表示します。`gargantua://settings`もプロフィール設定への互換aliasとして受け付けますが、表示は`/profile`付きの正規URLへ統一します。プロフィールUUIDやloopback transportを含むrenderer用URLはアドレス欄へ公開しません。
+
 CLI / MCP / ローカルサーバーはそれぞれ独立した実行ファイルです。
 
 ```sh

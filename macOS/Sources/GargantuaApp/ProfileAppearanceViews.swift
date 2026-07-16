@@ -11,23 +11,7 @@ struct GargantuaSettingsView: View {
         case global = "グローバル"
     }
 
-    private enum Destination: Hashable {
-        case profile
-        case design
-        case browser
-        case permissions
-        case launcher
-        case database
-        case bookmarks
-        case activity
-        case workspace
-        case extensions
-        case automation
-    }
-
     @EnvironmentObject private var model: BrowserAppModel
-    @State private var scope: Scope = .profile
-    @State private var destination: Destination = .profile
 
     var body: some View {
         HStack(spacing: 0) {
@@ -39,14 +23,11 @@ struct GargantuaSettingsView: View {
         // Keep action colors independent from the decorative profile palette. Some valid
         // profile colors are intentionally dark and otherwise make enabled controls look disabled.
         .tint(Color(nsColor: .controlAccentColor))
-        .onChange(of: scope) { _, newScope in
-            destination = newScope == .profile ? .profile : .automation
-        }
     }
 
     private var sidebar: some View {
         VStack(spacing: 10) {
-            Picker("設定範囲", selection: $scope) {
+            Picker("設定範囲", selection: scopeBinding) {
                 ForEach(Scope.allCases, id: \.self) { item in
                     Text(item.rawValue).tag(item)
                 }
@@ -56,42 +37,42 @@ struct GargantuaSettingsView: View {
             .padding(.horizontal, 12)
             .padding(.top, 14)
 
-            List(selection: $destination) {
-                if scope == .profile {
+            List(selection: settingsPageSelection) {
+                if scopeBinding.wrappedValue == .profile {
                     Section("プロフィール") {
                         Label("プロフィール", systemImage: "person.crop.circle")
-                            .tag(Destination.profile)
+                            .tag(InternalSettingsPage.profile)
                         Label("デザイン", systemImage: "paintpalette")
-                            .tag(Destination.design)
+                            .tag(InternalSettingsPage.design)
                     }
 
                     Section("ブラウザ") {
                         Label("ブラウザとURL", systemImage: "safari")
-                            .tag(Destination.browser)
+                            .tag(InternalSettingsPage.browser)
                         Label("権限", systemImage: "hand.raised")
-                            .tag(Destination.permissions)
+                            .tag(InternalSettingsPage.permissions)
                     }
 
                     Section("コンテンツ") {
                         Label("ランチャー", systemImage: "square.grid.2x2")
-                            .tag(Destination.launcher)
+                            .tag(InternalSettingsPage.launcher)
                         Label("ブックマーク", systemImage: "book")
-                            .tag(Destination.bookmarks)
+                            .tag(InternalSettingsPage.bookmarks)
                         Label("履歴とダウンロード", systemImage: "clock.arrow.circlepath")
-                            .tag(Destination.activity)
+                            .tag(InternalSettingsPage.activity)
                     }
 
                     Section("データと連携") {
                         Label("データベース", systemImage: "cylinder.split.1x2")
-                            .tag(Destination.database)
+                            .tag(InternalSettingsPage.database)
                         Label("ワークスペース", systemImage: "folder.badge.gearshape")
-                            .tag(Destination.workspace)
+                            .tag(InternalSettingsPage.workspace)
                         Label("拡張機能", systemImage: "puzzlepiece.extension")
-                            .tag(Destination.extensions)
+                            .tag(InternalSettingsPage.extensions)
                     }
                 } else {
                     Label("Automation", systemImage: "network")
-                        .tag(Destination.automation)
+                        .tag(InternalSettingsPage.automation)
                 }
             }
             .listStyle(.sidebar)
@@ -103,7 +84,7 @@ struct GargantuaSettingsView: View {
 
     @ViewBuilder
     private var detail: some View {
-        switch destination {
+        switch model.settingsPage {
         case .profile:
             ProfileIdentitySettingsView()
                 .environmentObject(model)
@@ -138,6 +119,22 @@ struct GargantuaSettingsView: View {
             AutomationSettingsView()
                 .environmentObject(model)
         }
+    }
+
+    private var scopeBinding: Binding<Scope> {
+        Binding(
+            get: { model.settingsPage == .automation ? .global : .profile },
+            set: { model.selectSettingsPage($0 == .profile ? .profile : .automation) }
+        )
+    }
+
+    private var settingsPageSelection: Binding<InternalSettingsPage?> {
+        Binding(
+            get: { model.settingsPage },
+            set: { page in
+                if let page { model.selectSettingsPage(page) }
+            }
+        )
     }
 }
 

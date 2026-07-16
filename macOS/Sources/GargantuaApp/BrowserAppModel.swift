@@ -124,6 +124,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     @Published private(set) var tabPageTransitionDirection: TabPageTransitionDirection = .none
     @Published private(set) var isSettingsTabOpen = false
     @Published private(set) var isSettingsTabSelected = false
+    @Published private(set) var settingsPage: InternalSettingsPage = .profile
     @Published var addressText = ""
     @Published var showProfileChooser = false
     @Published var showCreateProfile = false
@@ -168,6 +169,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     private var dashboardBrokerCreationTasks: [ProfileID: DashboardBrokerCreation] = [:]
     private var dashboardAssetMonitors: [ProfileID: DashboardAssetChangeMonitor] = [:]
     private var deletingProfileIDs: Set<ProfileID> = []
+    private var pendingInternalDestination: GargantuaInternalDestination?
     private var deferredExternalOpenRequests: [(URL, ExternalOpenSource)] = []
     private var externalSelectionQueue: [PendingExternalOpen] = []
     private var externalRequestAwaitingProfileCreation: ExternalOpenRequest?
@@ -228,6 +230,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             let deferred = deferredExternalOpenRequests
             deferredExternalOpenRequests.removeAll()
             for (url, source) in deferred { await handleExternalURL(url, source: source) }
+            if let destination = pendingInternalDestination {
+                await navigateInternal(destination)
+            }
         } catch {
             runtimeEventsTask?.cancel()
             runtimeEventsTask = nil
@@ -373,6 +378,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         showProfileChooser = false
         syncAddress()
         await refreshProfileIntegrations()
+        if pendingInternalDestination == .dashboard {
+            await navigateInternal(.dashboard)
+        }
     }
 
     private func canRestoreSession(for tab: BrowserTab) -> Bool {
@@ -423,16 +431,25 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         } catch { alertMessage = error.localizedDescription }
     }
 
-    func openSettingsTab() {
+    func openSettingsTab(page: InternalSettingsPage? = nil) {
+        if let page { settingsPage = page }
         preparePageTransition(to: .settings)
         isSettingsTabOpen = true
         isSettingsTabSelected = true
+        showProfileChooser = false
+        syncAddress()
     }
 
     func selectSettingsTab() {
         guard isSettingsTabOpen else { return }
         preparePageTransition(to: .settings)
         isSettingsTabSelected = true
+        syncAddress()
+    }
+
+    func selectSettingsPage(_ page: InternalSettingsPage) {
+        settingsPage = page
+        syncAddress()
     }
 
     func closeSettingsTab() {
@@ -441,6 +458,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         }
         isSettingsTabOpen = false
         isSettingsTabSelected = false
+        syncAddress()
     }
 
     func closeTab(_ tabID: TabID) async {
@@ -492,6 +510,16 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func navigateAddress() async {
+        let normalizedAddress = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let candidate = URL(string: normalizedAddress),
+           candidate.scheme?.lowercased() == GargantuaInternalURL.scheme {
+            guard let destination = GargantuaInternalURL.destination(for: candidate) else {
+                alertMessage = "Gargantua内のURLが正しくありません。"
+                return
+            }
+            await navigateInternal(destination)
+            return
+        }
         guard let tab = selectedTab else { return }
         guard let url = Self.url(from: addressText) else {
             alertMessage = "URLまたは検索語を入力してください。"
@@ -507,23 +535,70 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         } catch { alertMessage = error.localizedDescription }
     }
 
+    private func navigateInternal(_ destination: GargantuaInternalDestination) async {
+        switch destination {
+        case let .settings(page):
+            pendingInternalDestination = nil
+            openSettingsTab(page: page)
+
+        case .dashboard:
+            guard runtime != nil else {
+                pendingInternalDestination = .dashboard
+                return
+            }
+            guard let tab = selectedTab else {
+                pendingInternalDestination = .dashboard
+                showProfileChooser = true
+                return
+            }
+            guard pendingSwitches[tab.id] == nil,
+                  !engineSwitchOperationTabIDs.contains(tab.id) else {
+                alertMessage = "ブラウザ切替の完了後に移動してください。"
+                return
+            }
+            pendingInternalDestination = nil
+            if tab.url?.scheme?.lowercased() == "gargantua-dashboard" {
+                selectBrowserTabInUI(tab.id)
+                showBrowserContent()
+                syncAddress()
+                return
+            }
+            do {
+                try await navigate(
+                    dashboardURL(tab.profileID),
+                    from: tab,
+                    transition: .typed,
+                    honorsURLRules: false
+                )
+            } catch {
+                alertMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func navigate(
         _ url: URL,
         from tab: BrowserTab,
-        transition: HistoryTransition
+        transition: HistoryTransition,
+        honorsURLRules: Bool = true
     ) async throws {
         guard let runtime else { return }
-        let decision = await runtime.resolveAddressNavigation(url: url, currentProfileID: tab.profileID)
         let targetProfileID: ProfileID
         let ruledEngineID: RenderingEngineID?
-        switch decision {
-        case let .resolved(profileID, engineID, _):
-            targetProfileID = profileID
-            ruledEngineID = engineID
-        case .conflictingRules:
-            throw GargantuaRuntimeError.unavailable(
-                "同じ優先度のURLルールが競合しています。設定で使用するプロフィールとブラウザを一意にしてください。"
-            )
+        if honorsURLRules {
+            let decision = await runtime.resolveAddressNavigation(url: url, currentProfileID: tab.profileID)
+            switch decision {
+            case let .resolved(profileID, engineID, _):
+                targetProfileID = profileID
+                ruledEngineID = engineID
+            case .conflictingRules:
+                throw GargantuaRuntimeError.unavailable(
+                    "同じ優先度のURLルールが競合しています。設定で使用するプロフィールとブラウザを一意にしてください。"
+                )
+            }
+        } else {
+            targetProfileID = tab.profileID
+            ruledEngineID = tab.engineID
         }
         guard let targetProfile = (await runtime.snapshot()).profiles.first(where: { $0.id == targetProfileID }) else {
             throw BrowserCoreError.missingProfile(targetProfileID)
@@ -548,7 +623,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         )
         if targetProfileID == tab.profileID, targetEngineID == tab.engineID,
            let session = sessions[tab.id],
-           session.configuration.dashboard == nil {
+           (session.configuration.dashboard != nil)
+                == (url.scheme?.lowercased() == "gargantua-dashboard") {
             try await session.navigate(request)
             return
         }
@@ -848,6 +924,18 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         _ input: URL,
         source: ExternalOpenSource = .externalApplication(bundleIdentifier: nil)
     ) async {
+        if input.scheme?.lowercased() == GargantuaInternalURL.scheme {
+            guard let destination = GargantuaInternalURL.destination(for: input) else {
+                alertMessage = "Gargantua内のURLが正しくありません。"
+                return
+            }
+            guard runtime != nil else {
+                pendingInternalDestination = destination
+                return
+            }
+            await navigateInternal(destination)
+            return
+        }
         do {
             await handleExternalURL(try Self.externalWebURL(from: input), source: source)
         } catch {
@@ -3171,8 +3259,14 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     private func syncAddress() {
+        if isSettingsTabSelected {
+            addressText = GargantuaInternalURL.settings(settingsPage).absoluteString
+            return
+        }
         guard let tab = selectedTab else { addressText = ""; return }
-        addressText = tab.url?.scheme == "gargantua-dashboard" ? "" : tab.url?.absoluteString ?? ""
+        addressText = tab.url?.scheme?.lowercased() == "gargantua-dashboard"
+            ? GargantuaInternalURL.dashboard.absoluteString
+            : tab.url?.absoluteString ?? ""
     }
 
     private func selectBrowserTabInUI(_ tabID: TabID, orderedTabIDs: [TabID]? = nil) {

@@ -32,7 +32,6 @@ struct GargantuaApplication: App {
                     NotificationCenter.default.post(name: .focusGargantuaAddress, object: nil)
                 }
                 .keyboardShortcut("l", modifiers: .command)
-                .disabled(model.isSettingsTabSelected)
             }
             CommandMenu("開発") {
                 Button("開発者ツール") {

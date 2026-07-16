@@ -56,9 +56,7 @@ struct BrowserShellView: View {
             Text(model.alertMessage ?? "")
         }
         .onReceive(NotificationCenter.default.publisher(for: .focusGargantuaAddress)) { _ in
-            if !model.isSettingsTabSelected {
-                addressFocused = true
-            }
+            addressFocused = true
         }
     }
 
@@ -198,18 +196,7 @@ struct BrowserShellView: View {
             .foregroundStyle(.secondary)
             .frame(width: 24, height: 24)
 
-            HStack(spacing: 8) {
-                Image(systemName: secureIcon)
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
-                TextField("検索またはURLを入力", text: $model.addressText)
-                    .textFieldStyle(.plain)
-                    .focused($addressFocused)
-                    .onSubmit { Task { await model.navigateAddress() } }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(themeColors.tertiary.opacity(0.11), in: RoundedRectangle(cornerRadius: 9))
+            addressField
 
             Button { Task { await model.toggleBookmark() } } label: {
                 Image(systemName: model.selectedBookmark == nil ? "star" : "star.fill")
@@ -265,12 +252,13 @@ struct BrowserShellView: View {
     }
 
     private var settingsNavigationBar: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 10) {
             Image(systemName: "gearshape.fill")
                 .foregroundStyle(themeColors.primary)
-            Text("設定")
-                .font(.callout.weight(.semibold))
-            Spacer()
+                .frame(width: 24, height: 24)
+
+            addressField
+
             if let profile = model.activeProfile {
                 ProfileAvatarBadge(profile: profile, size: 24)
                 Text(profile.name)
@@ -279,9 +267,24 @@ struct BrowserShellView: View {
                     .lineLimit(1)
             }
         }
-        .padding(.horizontal, 16)
-        .frame(height: 44)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
         .background(BrowserChromeStyle.connectedBackground)
+    }
+
+    private var addressField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: secureIcon)
+                .foregroundStyle(.secondary)
+                .font(.caption)
+            TextField("検索またはURLを入力", text: $model.addressText)
+                .textFieldStyle(.plain)
+                .focused($addressFocused)
+                .onSubmit { Task { await model.navigateAddress() } }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(themeColors.tertiary.opacity(0.11), in: RoundedRectangle(cornerRadius: 9))
     }
 
     @ViewBuilder
@@ -366,7 +369,8 @@ struct BrowserShellView: View {
     }
 
     private var secureIcon: String {
-        switch model.selectedTab?.url?.scheme {
+        if model.isSettingsTabSelected { return "gearshape.fill" }
+        return switch model.selectedTab?.url?.scheme {
         case "https": "lock.fill"
         case "gargantua-dashboard": "house.fill"
         default: "info.circle"

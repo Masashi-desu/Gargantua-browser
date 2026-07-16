@@ -3,6 +3,52 @@ import XCTest
 @testable import GargantuaCore
 
 final class BrowserCoreTests: XCTestCase {
+    func testGargantuaInternalURLsRoundTripToStableRoutes() throws {
+        XCTAssertEqual(
+            GargantuaInternalURL.destination(for: GargantuaInternalURL.dashboard),
+            .dashboard
+        )
+        XCTAssertEqual(
+            GargantuaInternalURL.destination(for: GargantuaInternalURL.settings()),
+            .settings(.profile)
+        )
+        XCTAssertEqual(
+            GargantuaInternalURL.settings().absoluteString,
+            "gargantua://settings/profile"
+        )
+        XCTAssertEqual(
+            GargantuaInternalURL.destination(for: try XCTUnwrap(URL(string: "gargantua://settings"))),
+            .settings(.profile),
+            "The legacy root route remains an accepted alias"
+        )
+
+        for page in InternalSettingsPage.allCases {
+            let url = GargantuaInternalURL.settings(page)
+            XCTAssertEqual(GargantuaInternalURL.destination(for: url), .settings(page))
+            XCTAssertEqual(
+                GargantuaInternalURL.url(for: .settings(page)),
+                url
+            )
+        }
+    }
+
+    func testGargantuaInternalURLsRejectUnknownOrAmbiguousRoutes() throws {
+        let invalidValues = [
+            "gargantua://unknown",
+            "gargantua://dashboard/nested",
+            "gargantua://settings/unknown",
+            "gargantua://settings/profile/extra",
+            "gargantua://settings?section=profile",
+            "gargantua://user@settings",
+            "https://settings",
+        ]
+
+        for value in invalidValues {
+            let url = try XCTUnwrap(URL(string: value))
+            XCTAssertNil(GargantuaInternalURL.destination(for: url), value)
+        }
+    }
+
     func testLegacyBookmarkPayloadDefaultsToBookmarkBar() throws {
         let bookmark = Bookmark(
             profileID: ProfileID(),
