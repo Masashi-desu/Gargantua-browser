@@ -30,6 +30,7 @@ enum class Phase {
   kWaitingReset,
   kWaitingResetNavigation,
   kWaitingResetEvaluation,
+  kWaitingEmbeddedClose,
   kFinished,
 };
 
@@ -113,6 +114,7 @@ NSDictionary<NSString*, NSString*>* ParseArguments(int argc, char* argv[]) {
   NSString* _rootCachePath;
   NSString* _extensionID;
   Phase _phase;
+  BOOL _lifecycleOnly;
   BOOL _done;
   int _exitCode;
 }
@@ -152,10 +154,11 @@ static void ReceiveCEFEvent(const char* session_id,
     _extensionRoot = RequiredArgument(arguments, @"extension");
     _testURL = RequiredArgument(arguments, @"url");
     _rootCachePath = RequiredArgument(arguments, @"root-cache");
+    _lifecycleOnly = [arguments[@"mode"] isEqualToString:@"lifecycle"];
     _phase = Phase::kStarting;
     _exitCode = 1;
-    if (!_frameworkPath || !_helperPath || !_extensionRoot || !_testURL ||
-        !_rootCachePath) {
+    if (!_frameworkPath || !_helperPath || !_rootCachePath ||
+        (!_lifecycleOnly && (!_extensionRoot || !_testURL))) {
       return nil;
     }
   }
@@ -332,10 +335,35 @@ static void ReceiveCEFEvent(const char* session_id,
                          payload[@"message"] ?: @"unknown error"]];
     return;
   }
+  if ([type isEqualToString:@"closed"] &&
+      _phase == Phase::kWaitingEmbeddedClose &&
+      [sessionID isEqualToString:_lifecycleOnly ? @"profile-a" : @"profile-b"]) {
+    NSWindow* parentWindow = _lifecycleOnly ? _profileAWindow : _profileBWindow;
+    NSView* container = parentWindow.contentView.subviews.firstObject;
+    if (!parentWindow.isVisible || !container || container.subviews.count != 0) {
+      [self fail:@"closing an embedded browser closed its application-owned parent window"];
+      return;
+    }
+    if (_lifecycleOnly) {
+      std::printf("{\"embeddedClosePreservedParentWindow\":true}\n");
+      std::fflush(stdout);
+      _exitCode = 0;
+      [self finish];
+      return;
+    }
+    [self succeed];
+    return;
+  }
 
   if ([type isEqualToString:@"ready"] &&
       _phase == Phase::kWaitingProfileAReady &&
     [sessionID isEqualToString:@"profile-a"]) {
+    if (_lifecycleOnly) {
+      _phase = Phase::kWaitingEmbeddedClose;
+      gargantua_cef_close_session(_profileASession);
+      _profileASession = nullptr;
+      return;
+    }
     _phase = Phase::kWaitingPreflightNavigation;
     [self navigate:@"preflight" session:_profileASession];
     return;
@@ -514,7 +542,9 @@ static void ReceiveCEFEvent(const char* session_id,
       [self fail:@"reset extension continued executing"];
       return;
     }
-    [self succeed];
+    _phase = Phase::kWaitingEmbeddedClose;
+    gargantua_cef_close_session(_profileBSession);
+    _profileBSession = nullptr;
   }
 }
 
@@ -592,7 +622,8 @@ int main(int argc, char* argv[]) {
     if (!arguments) {
       std::fprintf(stderr,
                    "usage: Gargantua CEF Conformance --framework PATH --helper PATH "
-                   "--extension PATH --url URL --root-cache PATH\n");
+                   "--extension PATH --url URL --root-cache PATH "
+                   "[--mode lifecycle]\n");
       return 64;
     }
     [GargantuaCEFConformanceApplication sharedApplication];

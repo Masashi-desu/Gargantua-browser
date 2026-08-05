@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <pthread/qos.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -89,6 +90,42 @@ CefMessageRouterConfig RouterConfiguration() {
   configuration.js_cancel_function = "__gargantuaQueryCancel";
   return configuration;
 }
+
+// CefInitialize must run on the macOS main thread, but it synchronously waits
+// for CEF worker threads whose native QoS is Default. Temporarily classifying
+// only that blocking initialization interval as Default prevents a
+// user-interactive main thread from waiting on lower-priority work. Restore the
+// exact caller QoS before returning to Gargantua's UI event handling.
+class ScopedCEFInitializationQoS final {
+ public:
+  ScopedCEFInitializationQoS() {
+    if (pthread_get_qos_class_np(
+            pthread_self(), &original_class_, &original_relative_priority_) != 0) {
+      return;
+    }
+    if (original_class_ != QOS_CLASS_USER_INTERACTIVE &&
+        original_class_ != QOS_CLASS_USER_INITIATED) {
+      return;
+    }
+    changed_ =
+        pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0) == 0;
+  }
+
+  ~ScopedCEFInitializationQoS() {
+    if (changed_) {
+      pthread_set_qos_class_self_np(
+          original_class_, original_relative_priority_);
+    }
+  }
+
+  ScopedCEFInitializationQoS(const ScopedCEFInitializationQoS&) = delete;
+  ScopedCEFInitializationQoS& operator=(const ScopedCEFInitializationQoS&) = delete;
+
+ private:
+  qos_class_t original_class_ = QOS_CLASS_UNSPECIFIED;
+  int original_relative_priority_ = 0;
+  bool changed_ = false;
+};
 
 }  // namespace
 
@@ -572,6 +609,27 @@ struct GargantuaCEFSession final
     host->ScheduleMessagePump(0);
   }
 
+  bool DoClose(CefRefPtr<CefBrowser> browser_value) override {
+    CEF_REQUIRE_UI_THREAD();
+    NSView* browser_view = CAST_CEF_WINDOW_HANDLE_TO_NSVIEW(
+        browser_value->GetHost()->GetWindowHandle());
+    if (!browser_view || browser_view.superview != container) {
+      // Popups such as DevTools own their top-level window and retain CEF's
+      // standard close behavior.
+      return false;
+    }
+
+    // This browser is a child of Gargantua's application-owned NSWindow. The
+    // default Alloy close path sends performClose: to the top-level parent on
+    // macOS, which would close the whole browser window when only this engine
+    // session is being replaced. Tear down CEF's internal child view instead;
+    // its deallocation completes WindowDestroyed() and the asynchronous close.
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [browser_view removeFromSuperview];
+    });
+    return true;
+  }
+
   bool OnBeforePopup(CefRefPtr<CefBrowser>,
                      CefRefPtr<CefFrame>,
                      int,
@@ -1037,6 +1095,7 @@ int32_t gargantua_cef_create_host(
   if (configuration->abi_version != GARGANTUA_CEF_ABI_VERSION) {
     return kABIMismatch;
   }
+  ScopedCEFInitializationQoS initialization_qos;
   auto host = std::make_unique<GargantuaCEFHost>();
   host->callback = callback;
   host->callback_context = context;
