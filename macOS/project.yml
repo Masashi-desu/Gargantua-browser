@@ -13,6 +13,7 @@ options:
 
 configs:
   Debug: debug
+  SignedDebug: debug
   Release: release
 
 packages:
@@ -86,6 +87,14 @@ targets:
         SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
         GCC_TREAT_WARNINGS_AS_ERRORS: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
+      configs:
+        SignedDebug:
+          CODE_SIGN_ENTITLEMENTS: Packaging/Gargantua.development.entitlements
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "$(MAC_APP_DEVELOPMENT_IDENTITY)"
+          DEVELOPMENT_TEAM: "$(MAC_APP_DEVELOPMENT_TEAM_ID)"
+    configFiles:
+      SignedDebug: Config/Signing.xcconfig
     postBuildScripts:
       - name: Embed pinned CEF runtime
         basedOnDependencyAnalysis: false
@@ -114,3 +123,20 @@ schemes:
     management:
       shared: true
       orderHint: 0
+  Gargantua Signed Development:
+    build:
+      targets:
+        Gargantua: all
+    run:
+      config: SignedDebug
+      executable: Gargantua
+    profile:
+      config: SignedDebug
+      executable: Gargantua
+    analyze:
+      config: SignedDebug
+    archive:
+      config: SignedDebug
+    management:
+      shared: true
+      orderHint: 1

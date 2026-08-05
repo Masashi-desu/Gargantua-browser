@@ -2,6 +2,8 @@
 
 Gargantua は、プロフィール／タブごとに描画エンジンを選べるローカルファーストのマルチエンジンブラウザです。初期実装は [`macOS/`](macOS/) にあり、WebKitは`WKWebView`、Chromeはnative child `NSView`を埋め込むCEFとして動作します。外部Chrome、headless screenshot surface、CDP sidecarは使用しません。
 
+ローカルbuild、Apple Development署名、Xcode scheme、変更後の検証手順は[`CONTRIBUTING.md`](CONTRIBUTING.md)にまとめています。
+
 ```sh
 cd macOS
 swift build
@@ -20,13 +22,15 @@ open DerivedData/Build/Products/Debug/Gargantua.app
 
 `project.yml`がXcode projectの正本です。source/resource/package依存やbuild settingを変更した後は`make xcodegen`で`Gargantua.xcodeproj`を更新し、作業終了前に`make xcodegen-check`（コード変更時は`make quality`）を通してください。固定したXcodeGenが未導入の場合、公式releaseをSHA-256検証して`.build/tools`へ自動取得します。
 
-開発用の署名済みnative CEF preview `.app` は次で組み立てられます（Developer ID配布・notarization・universal packagingはrelease gateです）。
+証明書を必要としないad-hoc署名のnative CEF preview `.app` は次で組み立てられます（Developer ID配布・notarization・universal packagingはrelease gateです）。
 
 ```sh
 cd macOS
 make app
 open .build/app/Gargantua.app
 ```
+
+安定したKeychainアクセス主体を持つローカル開発版は、repository rootの`.env`と`.env.d/MAC_APP_DEVELOPMENT_CERTIFICATE.p12`を設定したうえで`make development-app`を使用します。Xcode向けには共有scheme `Gargantua Signed Development`を用意しています。詳細は[`macOS/README.md`](macOS/README.md)を参照してください。
 
 XcodeのApp targetはUI本体、dashboard資源、固定・検証済みCEF framework、Objective-C++ bridge、CEF Helper appsをビルドします。CLI／MCP／standalone agentも同梱した完全なpreview bundleが必要な場合は、`make app`の成果物を使用してください。
 

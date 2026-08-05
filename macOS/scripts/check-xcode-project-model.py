@@ -142,6 +142,31 @@ for setting_name, expected_value in expected_preview_settings.items():
 if "--options=runtime" not in str(settings.get("OTHER_CODE_SIGN_FLAGS", "")).split():
     fail("OTHER_CODE_SIGN_FLAGS must force Hardened Runtime for ad-hoc preview signing")
 
+if spec.get("configs", {}).get("SignedDebug") != "debug":
+    fail("SignedDebug must remain a debug configuration")
+signed_debug_settings = (
+    app_target.get("settings", {}).get("configs", {}).get("SignedDebug", {})
+)
+expected_signed_debug_settings = {
+    "CODE_SIGN_ENTITLEMENTS": "Packaging/Gargantua.development.entitlements",
+    "CODE_SIGN_STYLE": "Manual",
+    "CODE_SIGN_IDENTITY": "$(MAC_APP_DEVELOPMENT_IDENTITY)",
+    "DEVELOPMENT_TEAM": "$(MAC_APP_DEVELOPMENT_TEAM_ID)",
+}
+for setting_name, expected_value in expected_signed_debug_settings.items():
+    if signed_debug_settings.get(setting_name) != expected_value:
+        fail(f"SignedDebug {setting_name} does not use the repository signing boundary")
+if app_target.get("configFiles", {}).get("SignedDebug") != "Config/Signing.xcconfig":
+    fail("SignedDebug must use the repository-safe Signing.xcconfig")
+
+signed_development_scheme = spec.get("schemes", {}).get(
+    "Gargantua Signed Development", {}
+)
+if signed_development_scheme.get("run", {}).get("config") != "SignedDebug":
+    fail("Gargantua Signed Development run action must use SignedDebug")
+if signed_development_scheme.get("build", {}).get("targets", {}).get("Gargantua") != "all":
+    fail("Gargantua Signed Development scheme must build the app target")
+
 resources = {
     (source.get("path"), source.get("type"), source.get("buildPhase"))
     for source in app_target.get("sources", [])
@@ -180,6 +205,27 @@ with (ROOT / "Packaging" / "Gargantua.preview.entitlements").open("rb") as entit
     preview_entitlements = plistlib.load(entitlements_file)
 if preview_entitlements.get("com.apple.security.cs.disable-library-validation") is not True:
     fail("ad-hoc preview entitlements must allow the separately signed CEF runtime")
+with (ROOT / "Packaging" / "Gargantua.development.entitlements").open(
+    "rb"
+) as entitlements_file:
+    development_entitlements = plistlib.load(entitlements_file)
+if development_entitlements:
+    fail("Apple Development main app entitlements must remain minimal")
+
+signing_configuration = (ROOT / "Config" / "Signing.xcconfig").read_text(
+    encoding="utf-8"
+)
+if "MAC_APP_DEVELOPMENT_IDENTITY = Apple Development" not in signing_configuration:
+    fail("Signing.xcconfig must keep the repository-safe Apple Development default")
+if "#include? \"Signing.local.xcconfig\"" not in signing_configuration:
+    fail("Signing.xcconfig must optionally include the ignored local override")
+team_setting_lines = [
+    line.strip()
+    for line in signing_configuration.splitlines()
+    if line.strip().startswith("MAC_APP_DEVELOPMENT_TEAM_ID =")
+]
+if team_setting_lines != ["MAC_APP_DEVELOPMENT_TEAM_ID ="]:
+    fail("Signing.xcconfig must not commit a concrete Team ID")
 if app_info.get("CFBundleExecutable") != "Gargantua":
     fail("CFBundleExecutable must match the Gargantua product name")
 if settings.get("PRODUCT_BUNDLE_IDENTIFIER") != app_info.get("CFBundleIdentifier"):

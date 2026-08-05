@@ -47,6 +47,7 @@
 		2B308420ABAC7A98B719D617 /* check-xcode-project.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "check-xcode-project.sh"; sourceTree = "<group>"; };
 		31067F32227E2BF113F0574B /* Helper-Info.plist.in */ = {isa = PBXFileReference; path = "Helper-Info.plist.in"; sourceTree = "<group>"; };
 		311EF816E725E1D89941FC85 /* ImplementationStatus.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = ImplementationStatus.md; sourceTree = "<group>"; };
+		34DA6CCBD85EF41837C6365F /* with-apple-development-signing.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "with-apple-development-signing.sh"; sourceTree = "<group>"; };
 		3624FF72277901C3D5DD8C0C /* embed-cef.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "embed-cef.sh"; sourceTree = "<group>"; };
 		3A0BFBFE78E7AD8EC5F35D9F /* AutomationAPI.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = AutomationAPI.md; sourceTree = "<group>"; };
 		493320772A5F97226D58F7DB /* verify-custom-cef-conformance.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "verify-custom-cef-conformance.py"; sourceTree = "<group>"; };
@@ -74,11 +75,15 @@
 		8DB3C436774F908F302E6516 /* ProfileBookmarkManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileBookmarkManagerView.swift; sourceTree = "<group>"; };
 		8E006B812E35DCC8AD33077A /* BrowserAppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserAppModel.swift; sourceTree = "<group>"; };
 		94FC8C401948AB4243C902C9 /* verify-custom-cef-source.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "verify-custom-cef-source.py"; sourceTree = "<group>"; };
+		9539C283B9AB2D649A2E9DDB /* build-development-app.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-development-app.sh"; sourceTree = "<group>"; };
 		9806C7033297DC1AA835AFF3 /* package-custom-cef.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "package-custom-cef.py"; sourceTree = "<group>"; };
 		9D0379AD8F91C098630307F1 /* ADR-0001-platform.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "ADR-0001-platform.md"; sourceTree = "<group>"; };
+		9D2C3012DF1C4ED31BA56EE2 /* build-development-xcode-app.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-development-xcode-app.sh"; sourceTree = "<group>"; };
+		9E1F14B6FEF514EB0669731E /* configure-development-signing.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "configure-development-signing.sh"; sourceTree = "<group>"; };
 		9F9FECAEB7B03ACAB0767AA9 /* verify-xcode-app.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "verify-xcode-app.sh"; sourceTree = "<group>"; };
 		A0395FA5D11CF0517AE288C7 /* ProfileChooserViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileChooserViews.swift; sourceTree = "<group>"; };
 		AABAB192610C1B85D3086C26 /* build-cef-bridge.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-cef-bridge.sh"; sourceTree = "<group>"; };
+		B1D6FDF5B906AF58CCFE1A07 /* Gargantua.development.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Gargantua.development.entitlements; sourceTree = "<group>"; };
 		B6C74BDB26731CB03D957890 /* run-custom-cef-conformance.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "run-custom-cef-conformance.py"; sourceTree = "<group>"; };
 		B9316C832B0EEA91113909A9 /* test-custom-cef-tooling.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "test-custom-cef-tooling.py"; sourceTree = "<group>"; };
 		BA01EE28E976B5549D74CC90 /* BrowserShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserShellView.swift; sourceTree = "<group>"; };
@@ -96,6 +101,7 @@
 		E513B48820E43950571A2DB3 /* ADR-0005-workspace-extensions-servo.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "ADR-0005-workspace-extensions-servo.md"; sourceTree = "<group>"; };
 		E5A20756321FBA2370C69784 /* CMakeLists.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = CMakeLists.txt; sourceTree = "<group>"; };
 		F23180D7ED4EF4EF9F4068F2 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		F726D28F85FF67EA468B0402 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		FAB060020AEB63DAC6A0FE37 /* .xcodegen-sha256 */ = {isa = PBXFileReference; path = ".xcodegen-sha256"; sourceTree = "<group>"; };
 		FCB7EC0542EED6ABC505A20B /* GargantuaSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GargantuaSettingsView.swift; sourceTree = "<group>"; };
 		FE842372691DBB008C93DA36 /* custom_cef_tools.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = custom_cef_tools.py; sourceTree = "<group>"; };
@@ -160,6 +166,7 @@
 			isa = PBXGroup;
 			children = (
 				EE420B2120E940F55C20BA4C /* CEFBridge */,
+				3D93E7368DCB1D4C69A6D473 /* Config */,
 				6C3A087A433D3C1942D177C0 /* Documentation */,
 				ABD089D3C596668B19E2D314 /* Packages */,
 				9F2EBAA69D7A1EEA71B6D39B /* Packaging */,
@@ -173,6 +180,14 @@
 				C2712CD178A8619AB7889E98 /* README.md */,
 				270553A2B4BBB3D968DD3F90 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		3D93E7368DCB1D4C69A6D473 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				F726D28F85FF67EA468B0402 /* Signing.xcconfig */,
+			);
+			path = Config;
 			sourceTree = "<group>";
 		};
 		4185BB2BEA1B8151193CA387 /* Resources */ = {
@@ -219,6 +234,7 @@
 				1B1171623AFE54F5C86C116C /* Gargantua-Info.plist */,
 				02DAC59C232F572D358026CB /* Gargantua.cef-renderer.entitlements */,
 				C87A719CB4E969D6B15336F0 /* Gargantua.cef-renderer.preview.entitlements */,
+				B1D6FDF5B906AF58CCFE1A07 /* Gargantua.development.entitlements */,
 				660B67C5189EAC9034E5FBE3 /* Gargantua.entitlements */,
 				D0241A30717A9CC452C0AD6E /* Gargantua.preview.entitlements */,
 			);
@@ -249,8 +265,11 @@
 				6C42F8C7577B3EE0F6A812C9 /* build-app.sh */,
 				AABAB192610C1B85D3086C26 /* build-cef-bridge.sh */,
 				5AB6E844CC7D1BBAFB64760B /* build-custom-cef.sh */,
+				9539C283B9AB2D649A2E9DDB /* build-development-app.sh */,
+				9D2C3012DF1C4ED31BA56EE2 /* build-development-xcode-app.sh */,
 				1896BA9C87CBB7EB8E5F8721 /* check-xcode-project-model.py */,
 				2B308420ABAC7A98B719D617 /* check-xcode-project.sh */,
+				9E1F14B6FEF514EB0669731E /* configure-development-signing.sh */,
 				FE842372691DBB008C93DA36 /* custom_cef_tools.py */,
 				3624FF72277901C3D5DD8C0C /* embed-cef.sh */,
 				FFF634778B26C61678CBD94B /* fetch-cef.sh */,
@@ -265,6 +284,7 @@
 				DE5100B639D398E7E6485364 /* verify-custom-cef-distribution.py */,
 				94FC8C401948AB4243C902C9 /* verify-custom-cef-source.py */,
 				9F9FECAEB7B03ACAB0767AA9 /* verify-xcode-app.sh */,
+				34DA6CCBD85EF41837C6365F /* with-apple-development-signing.sh */,
 				68C78143217C3C0512708C23 /* xcodegen-tool.sh */,
 			);
 			path = scripts;
@@ -416,6 +436,38 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
+		304709149D4B855ACF76D00F /* SignedDebug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = F726D28F85FF67EA468B0402 /* Signing.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				CODE_SIGN_ENTITLEMENTS = Packaging/Gargantua.development.entitlements;
+				CODE_SIGN_IDENTITY = "$(MAC_APP_DEVELOPMENT_IDENTITY)";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = "$(MAC_APP_DEVELOPMENT_TEAM_ID)";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_DEBUG_DYLIB = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_TREAT_WARNINGS_AS_ERRORS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Packaging/Gargantua-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				OTHER_CODE_SIGN_FLAGS = "--options=runtime";
+				PRODUCT_BUNDLE_IDENTIFIER = org.gargantua.browser;
+				PRODUCT_NAME = Gargantua;
+				SDKROOT = macosx;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = SignedDebug;
+		};
 		71B6182AFC7583D0AD5E32FE /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -595,6 +647,69 @@
 			};
 			name = Debug;
 		};
+		DE85554B4D70D5F7BBE5C7B9 /* SignedDebug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = SignedDebug;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -603,6 +718,7 @@
 			buildConfigurations = (
 				BE93A15F90AE6E228484ABEC /* Debug */,
 				7C9248A941B46ABDC4882198 /* Release */,
+				DE85554B4D70D5F7BBE5C7B9 /* SignedDebug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -612,6 +728,7 @@
 			buildConfigurations = (
 				C32301C1ABD51ADA840EEFBF /* Debug */,
 				71B6182AFC7583D0AD5E32FE /* Release */,
+				304709149D4B855ACF76D00F /* SignedDebug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

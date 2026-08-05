@@ -21,7 +21,7 @@ swift run GargantuaBrowser
 
 ### Xcode Application target
 
-`Gargantua.xcodeproj`はXcodeGenで生成済みです。Xcodeでprojectを開いて共有scheme `Gargantua`を選ぶと、Cmd+Bで`Gargantua.app`、Cmd+Rで実行可能なnative macOS Application targetを利用できます。
+`Gargantua.xcodeproj`はXcodeGenで生成済みです。Xcodeでprojectを開いて共有scheme `Gargantua`を選ぶと、証明書を必要としないad-hoc previewのCmd+B／Cmd+Rを利用できます。共有scheme `Gargantua Signed Development`は、安定したApple Development署名用です。
 
 ```sh
 make xcodegen-check
@@ -29,9 +29,38 @@ make xcode-build
 open DerivedData/Build/Products/Debug/Gargantua.app
 ```
 
+Apple Development署名では、repository rootにGit管理外の次のファイルを用意します。`.env`と`.p12`は秘密情報としてmode `600`にし、証明書の個人名、Team ID、hash、passwordをcommitしません。
+
+```text
+.env
+.env.d/MAC_APP_DEVELOPMENT_CERTIFICATE.p12
+```
+
+`.env`には次の変数を設定します。`MAC_APP_DEVELOPMENT_CERTIFICATE_BASE64`は将来のCI向けで、ローカルの`.p12`を使う場合は空のままにします。
+
+```sh
+MAC_APP_DEVELOPMENT_CERTIFICATE_PATH=".env.d/MAC_APP_DEVELOPMENT_CERTIFICATE.p12"
+MAC_APP_DEVELOPMENT_CERTIFICATE_BASE64=""
+MAC_APP_DEVELOPMENT_CERTIFICATE_PASSWORD="..."
+MAC_APP_DEVELOPMENT_IDENTITY="Apple Development"
+MAC_APP_DEVELOPMENT_TEAM_ID="..."
+```
+
+完全なCEF bundleとXcode App targetは、それぞれ次で署名・検証できます。コマンドは`.p12`を一時Keychainへimportし、main app、CEF Framework、bridge、全Helperを同じidentityで署名してから、一時Keychainと検索listを復元します。
+
+```sh
+make development-app
+open .build/development-app/Gargantua.app
+
+make xcode-development-build
+open DerivedData/Build/Products/SignedDebug/Gargantua.app
+```
+
+Xcode GUIで`Gargantua Signed Development`を直接Cmd+Rする場合は、Apple Development identityをlogin Keychainへ事前にimportし、`make development-signing-config`でGit管理外の`Config/Signing.local.xcconfig`を生成します。既存のad-hoc Keychain itemを引き継ぐ初回だけは、macOSの確認で新しい安定した署名主体を明示的に許可する必要があります。
+
 `project.yml`を唯一の正本とし、生成された`.pbxproj`やschemeは直接編集しません。source/resource/package product、Info.plist、entitlements、build settingを変更した後は`make xcodegen`を実行し、作業終了前に必ず`make xcodegen-check`を通します。`make quality`はこのfreshness checkに加えてSwiftPMのwarnings-as-errors build/testとXcode App buildを実行します。
 
-Xcode targetと`make app`のローカルpreviewは、任意の開発者環境でad-hoc署名＋Hardened Runtimeのnative CEFを同じ構成で起動します。Team IDを持たない個別署名ではmain app、CEF bridge/framework、Helperをsame-Teamとして検証できないため、preview専用entitlementだけLibrary Validationを無効化します。Developer ID署名時は全nested codeを同じidentityで署名し、この例外を使わずLibrary Validationを維持します。分割Debug Dylibは生成しません。
+Xcode targetと`make app`の既定previewは、任意の開発者環境でad-hoc署名＋Hardened Runtimeのnative CEFを同じ構成で起動します。Team IDを持たない個別署名ではmain app、CEF bridge/framework、Helperをsame-Teamとして検証できないため、preview専用entitlementだけLibrary Validationを無効化します。`SignedDebug`／`make development-app`は全nested codeを同じApple Development identityで署名し、この例外を使わずLibrary Validationを維持します。Developer ID配布buildも同じ境界を使用します。分割Debug Dylibは生成しません。
 
 XcodeGenは`.xcodegen-version`でexact pinし、公式release archiveのSHA-256を検証して`.build/tools/xcodegen`へ自動取得します。更新時はversion、checksum、`project.yml`のminimum version、生成済み`Gargantua.xcodeproj`を同じ変更に含めます。
 
@@ -51,7 +80,7 @@ swift run gargantua-mcp
 
 アプリ本体もrandom loopback portでlocalhost serverを起動します。standalone serverはアプリを起動しないagent-only運用向けで、アプリとは別のdata rootを所有します。CLI/MCPは通常、owner-only discovery fileからアプリのendpoint、instance ID、同じディレクトリのtoken fileを自動解決します。standaloneへは起動時に出力される`endpoint`、`instanceID`、`tokenFile`を明示して接続し、別data rootへの誤接続を防ぎます。開発用token fileはowner-only (`0600`) です。MCPには別のread-only tokenを使い、mutating toolは既定で公開しません。署名配布版ではKeychain-backed token brokerへ置換する境界を維持しています。
 
-XcodeのApp targetと`make app`は、UI本体、dashboard資源、固定・検証済みCEF Framework、Objective-C++ bridge、5種類のHelper appを含む同じnative Chromium buildを生成します。外部Chromeやheadless screenshot surfaceは使用しません。CEFのKeychain service名は埋め込み時にGargantua専用名へ同長置換し、更新でmarkerが変わればbuildを停止します。nested codeを個別署名した後にouter appを署名し、Hardened Runtimeを維持します。Library Validationの例外はTeam IDのないローカルpreviewに限定し、Developer ID buildでは同一identityによる検証を維持します。Developer ID / notarization、universal packaging、App Sandbox適用範囲は配布release pipelineの残るgateです。
+XcodeのApp targetと`make app`は、UI本体、dashboard資源、固定・検証済みCEF Framework、Objective-C++ bridge、5種類のHelper appを含む同じnative Chromium buildを生成します。外部Chromeやheadless screenshot surfaceは使用しません。CEFのKeychain service名は埋め込み時にGargantua専用名へ同長置換し、更新でmarkerが変わればbuildを停止します。nested codeを個別署名した後にouter appを署名し、Hardened Runtimeを維持します。Library Validationの例外はTeam IDのないローカルpreviewに限定し、Apple Development／Developer ID buildでは同一identityによる検証を維持します。Developer ID / notarization、universal packaging、App Sandbox適用範囲は配布release pipelineの残るgateです。
 
 詳細な境界、脅威モデル、CEF/OpenVSCode Server の統合方針は [Documentation](Documentation/) を参照してください。
 

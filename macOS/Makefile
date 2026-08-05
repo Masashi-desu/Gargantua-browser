@@ -1,4 +1,4 @@
-.PHONY: build test app cef cef-fetch cef-manifest-verify cef-source-verify cef-custom cef-custom-conformance cef-custom-release cef-custom-promote xcodegen xcodegen-check xcode-generate xcode-check xcode-build xcode-open quality clean
+.PHONY: build test app development-app development-signing-config cef cef-fetch cef-manifest-verify cef-source-verify cef-custom cef-custom-conformance cef-custom-release cef-custom-promote xcodegen xcodegen-check xcode-generate xcode-check xcode-build xcode-development-build xcode-open quality clean
 
 build: xcode-check
 	swift build
@@ -8,6 +8,12 @@ test: xcode-check
 
 app: xcode-check
 	./scripts/build-app.sh
+
+development-signing-config:
+	./scripts/configure-development-signing.sh
+
+development-app: xcode-check development-signing-config
+	./scripts/build-development-app.sh
 
 cef-fetch:
 	./scripts/fetch-cef.sh
@@ -64,6 +70,9 @@ xcodegen-check: xcode-check
 
 xcode-build: xcode-check
 	xcodebuild -project Gargantua.xcodeproj -scheme Gargantua -destination 'platform=macOS' -derivedDataPath DerivedData build
+
+xcode-development-build: xcode-check development-signing-config
+	./scripts/build-development-xcode-app.sh
 
 xcode-open: xcode-check
 	open Gargantua.xcodeproj

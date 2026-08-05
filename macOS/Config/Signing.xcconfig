@@ -1,0 +1,6 @@
+// Repository-safe defaults for the SignedDebug configuration.
+// Run `make development-signing-config` to generate the ignored local override.
+MAC_APP_DEVELOPMENT_IDENTITY = Apple Development
+MAC_APP_DEVELOPMENT_TEAM_ID =
+
+#include? "Signing.local.xcconfig"

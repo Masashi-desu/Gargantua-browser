@@ -10,7 +10,7 @@
 |---|---|---|
 | WebKit adapter | `WKWebView`、profile別`WKWebsiteDataStore`、native surface、navigation、permission、download、automation | 動作。ephemeral profileは全tabで一つのnon-persistent storeを共有し、dashboardは通常閲覧storeと分けたrevision別non-persistent storeで描画する |
 | Chromium adapter | 固定・検証済みCEF、versioned C ABI、native child `NSView`、profile別`CefRequestContext`、navigation、input、automation | 動作。外部Chrome、headless screenshot surface、CDP sidecarは使わない。dashboard revisionは通常profileのpersistent contextから分けたin-memory contextで描画する |
-| 配布版Chromium | CEF Framework、Objective-C++ bridge、5種類のHelper app、license、nested signing、capability gate | 開発署名buildとして動作。universal packaging、Developer ID/notarization、App Sandbox適用範囲がrelease gate |
+| 配布版Chromium | CEF Framework、Objective-C++ bridge、5種類のHelper app、license、nested signing、capability gate | ad-hoc previewと安定したApple Development署名buildが動作。universal packaging、Developer ID/notarization、App Sandbox適用範囲がrelease gate |
 | engine plugin | manifest DTO、ABI version、length-prefixed message codec、bundle外path拒否、Servo promotion gate | schema/codecのみ。`signatureRequirement`検証、digest list、code identity、host launcher/handshakeは未実装で、discovery結果はEngineRegistryへ接続しない |
 | engine非依存Core | profile、window、tab、history、bookmark、download、permission、dashboard、extension、routing | 動作 |
 | capability | opaqueな`EngineCapability`とformat固有load capability。未接続機能はmanagerで明示拒否 | 動作 |
@@ -74,8 +74,9 @@ standalone agent、CEF bridge/Framework/Helperを同梱してnested signingま�
 Team IDを持たないad-hoc Hardened Runtime署名では、Xcodeの分割`debug.dylib`だけでなく個別署名した
 CEF bridge/framework/Helperもlibrary validationが同一teamと認識しない。native targetは
 `ENABLE_DEBUG_DYLIB=NO`で単一実行ファイル化し、Xcodeと`make app`のローカルpreviewに限って
-Library Validation例外をmain appとCEF Helperへ付与する。Developer ID buildは同じsigning identityで
-nested codeを署名し、このpreview例外を使わない。
+Library Validation例外をmain appとCEF Helperへ付与する。`SignedDebug`と`make development-app`は
+Apple Developmentの同じsigning identityでnested codeを署名し、このpreview例外を使わない。
+Developer ID buildも同じ署名境界を引き継ぐ。
 
 ## 意図的な非目標
 
