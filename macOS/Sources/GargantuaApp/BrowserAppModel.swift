@@ -1131,9 +1131,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         } catch { alertMessage = error.localizedDescription }
     }
 
-    func setDefaultProfile(_ enabled: Bool) async {
+    func setDefaultProfile(_ profileID: ProfileID?) async {
         guard let runtime else { return }
-        do { try await runtime.setExplicitDefaultProfile(enabled ? activeProfileID : nil) }
+        do { try await runtime.setExplicitDefaultProfile(profileID) }
         catch { alertMessage = error.localizedDescription }
     }
 

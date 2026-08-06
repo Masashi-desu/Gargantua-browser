@@ -21,6 +21,10 @@ final class BrowserCoreTests: XCTestCase {
             .settings(.profile),
             "The legacy root route remains an accepted alias"
         )
+        XCTAssertEqual(
+            GargantuaInternalURL.settings(.routing).absoluteString,
+            "gargantua://settings/routing"
+        )
 
         for page in InternalSettingsPage.allCases {
             let url = GargantuaInternalURL.settings(page)

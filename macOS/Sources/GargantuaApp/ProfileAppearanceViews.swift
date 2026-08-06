@@ -47,7 +47,7 @@ struct GargantuaSettingsView: View {
                     }
 
                     Section("ブラウザ") {
-                        Label("ブラウザとURL", systemImage: "safari")
+                        Label("ブラウザ", systemImage: "safari")
                             .tag(InternalSettingsPage.browser)
                         Label("権限", systemImage: "hand.raised")
                             .tag(InternalSettingsPage.permissions)
@@ -71,6 +71,8 @@ struct GargantuaSettingsView: View {
                             .tag(InternalSettingsPage.extensions)
                     }
                 } else {
+                    Label("URLルーティング", systemImage: "arrow.triangle.branch")
+                        .tag(InternalSettingsPage.routing)
                     Label("Automation", systemImage: "network")
                         .tag(InternalSettingsPage.automation)
                 }
@@ -115,6 +117,9 @@ struct GargantuaSettingsView: View {
         case .extensions:
             ExtensionSettingsView()
                 .environmentObject(model)
+        case .routing:
+            GlobalURLRoutingSettingsView()
+                .environmentObject(model)
         case .automation:
             AutomationSettingsView()
                 .environmentObject(model)
@@ -123,8 +128,13 @@ struct GargantuaSettingsView: View {
 
     private var scopeBinding: Binding<Scope> {
         Binding(
-            get: { model.settingsPage == .automation ? .global : .profile },
-            set: { model.selectSettingsPage($0 == .profile ? .profile : .automation) }
+            get: {
+                switch model.settingsPage {
+                case .routing, .automation: .global
+                default: .profile
+                }
+            },
+            set: { model.selectSettingsPage($0 == .profile ? .profile : .routing) }
         )
     }
 

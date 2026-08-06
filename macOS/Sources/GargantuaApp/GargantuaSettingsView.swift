@@ -7,8 +7,8 @@ struct ProfileBrowserSettingsView: View {
 
     var body: some View {
         SettingsPage(
-            title: "ブラウザとURL",
-            description: "このプロフィールで使うブラウザと、外部URLの開き方を設定します。",
+            title: "ブラウザ",
+            description: "このプロフィールで使うブラウザを設定します。",
             profileScoped: true
         ) {
             SettingsSurface {
@@ -123,52 +123,7 @@ struct ProfileBrowserSettingsView: View {
                 }
                 .disabled(model.activeProfileID == nil)
             }
-
-            SettingsSurface {
-                SettingsSectionHeader(
-                    title: "外部URL",
-                    description: "アプリ外から届いたURLを開くプロフィールを決めます。",
-                    systemImage: "arrow.up.forward.app"
-                )
-
-                SettingsDivider()
-
-                SettingsRelationRow(steps: [
-                    .init(title: "外部アプリ・CLI・MCP", systemImage: "square.and.arrow.down"),
-                    .init(title: "URLルール", systemImage: "arrow.triangle.branch"),
-                    .init(title: "プロフィールとブラウザ", systemImage: "person.crop.circle"),
-                ])
-
-                SettingsDivider()
-
-                Toggle(isOn: defaultProfileBinding) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("現在のプロフィールを明示的な既定にする")
-                            .font(.body.weight(.medium))
-                        Text("無効時は、外部URLを開くたびにプロフィール選択画面を表示します。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .toggleStyle(.switch)
-                .disabled(model.activeProfileID == nil)
-            }
-
-            URLRuleSettingsView()
         }
-    }
-
-    private var defaultProfileBinding: Binding<Bool> {
-        Binding(
-            get: {
-                guard let profileID = model.activeProfileID else { return false }
-                if case let .explicitlySelected(defaultID) = model.snapshot.externalOpenPolicy.defaultProfile {
-                    return defaultID == profileID
-                }
-                return false
-            },
-            set: { enabled in Task { await model.setDefaultProfile(enabled) } }
-        )
     }
 
     private func browserSettingBinding(
@@ -193,6 +148,68 @@ struct ProfileBrowserSettingsView: View {
             set: { enabled in
                 Task { await model.setProfileBrowserSetting(setting, enabled: enabled) }
             }
+        )
+    }
+}
+
+struct GlobalURLRoutingSettingsView: View {
+    @EnvironmentObject private var model: BrowserAppModel
+
+    var body: some View {
+        SettingsPage(
+            title: "URLルーティング",
+            description: "外部URLとURL別ルールを、すべてのプロフィールに共通する設定として管理します。"
+        ) {
+            SettingsSurface {
+                SettingsSectionHeader(
+                    title: "外部URL",
+                    description: "アプリ外から届いたURLを開くプロフィールを決めます。",
+                    systemImage: "arrow.up.forward.app"
+                )
+
+                SettingsDivider()
+
+                SettingsRelationRow(steps: [
+                    .init(title: "外部アプリ・CLI・MCP", systemImage: "square.and.arrow.down"),
+                    .init(title: "URLルール", systemImage: "arrow.triangle.branch"),
+                    .init(title: "プロフィールとブラウザ", systemImage: "person.crop.circle"),
+                ])
+
+                SettingsDivider()
+
+                HStack(spacing: 18) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("既定のプロフィール")
+                            .font(.body.weight(.medium))
+                        Text("「開くたびに選択」では、ルールに一致しないURLごとにプロフィールを選びます。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Picker("既定のプロフィール", selection: defaultProfileBinding) {
+                        Text("開くたびに選択").tag(ProfileID?.none)
+                        ForEach(model.profiles) { profile in
+                            Text(profile.name).tag(Optional(profile.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 190)
+                }
+            }
+
+            URLRuleSettingsView()
+        }
+    }
+
+    private var defaultProfileBinding: Binding<ProfileID?> {
+        Binding(
+            get: {
+                if case let .explicitlySelected(profileID) = model.snapshot.externalOpenPolicy.defaultProfile {
+                    return profileID
+                }
+                return nil
+            },
+            set: { profileID in Task { await model.setDefaultProfile(profileID) } }
         )
     }
 }
