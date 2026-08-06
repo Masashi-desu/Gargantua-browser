@@ -448,6 +448,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func selectSettingsPage(_ page: InternalSettingsPage) {
+        guard settingsPage != page else { return }
         settingsPage = page
         syncAddress()
     }
@@ -3259,14 +3260,18 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     private func syncAddress() {
+        let address: String
         if isSettingsTabSelected {
-            addressText = GargantuaInternalURL.settings(settingsPage).absoluteString
-            return
+            address = GargantuaInternalURL.settings(settingsPage).absoluteString
+        } else if let tab = selectedTab {
+            address = tab.url?.scheme?.lowercased() == "gargantua-dashboard"
+                ? GargantuaInternalURL.dashboard.absoluteString
+                : tab.url?.absoluteString ?? ""
+        } else {
+            address = ""
         }
-        guard let tab = selectedTab else { addressText = ""; return }
-        addressText = tab.url?.scheme?.lowercased() == "gargantua-dashboard"
-            ? GargantuaInternalURL.dashboard.absoluteString
-            : tab.url?.absoluteString ?? ""
+        guard addressText != address else { return }
+        addressText = address
     }
 
     private func selectBrowserTabInUI(_ tabID: TabID, orderedTabIDs: [TabID]? = nil) {

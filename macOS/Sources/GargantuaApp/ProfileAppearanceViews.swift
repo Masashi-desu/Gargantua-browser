@@ -134,7 +134,9 @@ struct GargantuaSettingsView: View {
                 default: .profile
                 }
             },
-            set: { model.selectSettingsPage($0 == .profile ? .profile : .routing) }
+            set: { scope in
+                scheduleSettingsPageSelection(scope == .profile ? .profile : .routing)
+            }
         )
     }
 
@@ -142,9 +144,20 @@ struct GargantuaSettingsView: View {
         Binding(
             get: { model.settingsPage },
             set: { page in
-                if let page { model.selectSettingsPage(page) }
+                if let page { scheduleSettingsPageSelection(page) }
             }
         )
+    }
+
+    private func scheduleSettingsPageSelection(_ page: InternalSettingsPage) {
+        guard page != model.settingsPage else { return }
+
+        // Picker and List can reconcile their selection while SwiftUI is updating this view.
+        // Publish the resulting model change after that update has completed.
+        Task { @MainActor [model] in
+            guard page != model.settingsPage else { return }
+            model.selectSettingsPage(page)
+        }
     }
 }
 
