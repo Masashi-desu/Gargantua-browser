@@ -3,6 +3,7 @@ import GargantuaBridge
 import GargantuaCore
 import GargantuaSync
 import Network
+import UIKit
 import WebKit
 import XCTest
 @testable import GargantuaMobile
@@ -84,7 +85,17 @@ final class MobileTests: XCTestCase {
         XCTAssertEqual(saved, package)
         let handler = LocalHomePage.Handler(saved) { _ in XCTFail("No automatic navigation") }
         let view = handler.makeView()
-        try await eventually { view.url == LocalHomePage.Handler.entry && !view.isLoading && view.title != nil }
+        // Match the visible, sized view SwiftUI provides during a cold WebKit launch.
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap {
+            ($0 as? UIWindowScene)?.keyWindow
+        }.first)
+        view.frame = window.bounds
+        window.addSubview(view)
+        defer { view.removeFromSuperview() }
+        let loaded = try await eventually("home (loading: \(view.isLoading), title: \(view.title ?? "nil"))") {
+            view.url == LocalHomePage.Handler.entry && !view.isLoading && view.title?.isEmpty == false
+        }
+        guard loaded else { return } // The timeout was recorded. There is no DOM to inspect.
         XCTAssertEqual(view.title, "Local home")
         XCTAssertFalse(view.configuration.websiteDataStore.isPersistent)
         XCTAssertFalse(view.configuration.defaultWebpagePreferences.allowsContentJavaScript)
@@ -360,10 +371,22 @@ final class MobileTests: XCTestCase {
         XCTAssertLessThan(WebSession.safeName(String(repeating: "🐙", count: 200)).utf8.count, 255)
     }
 
-    private func eventually(_ test: @MainActor () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(12))
-        while !test() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(test())
+    @discardableResult
+    private func eventually(
+        _ detail: @autoclosure () -> String = "expected state",
+        file: StaticString = #filePath, line: UInt = #line,
+        _ test: @MainActor () -> Bool
+    ) async throws -> Bool {
+        // The first navigation on a cold simulator starts several WebKit processes.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(45))
+        while !test() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out waiting for \(detail())", file: file, line: line)
+                return false
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return true
     }
 }
 
