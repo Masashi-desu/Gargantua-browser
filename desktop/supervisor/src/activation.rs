@@ -70,8 +70,14 @@ impl Timed {
         while Instant::now() < self.until {
             match f(&mut self.stream) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
+                // PIPE_NOWAIT can report ERROR_NO_DATA before the peer replies.
+                // Rust maps it to BrokenPipe, which interprocess turns into
+                // Ok(0) on read. Only the frame deadline distinguishes a
+                // stalled/disconnected pipe from one still waiting for data.
                 #[cfg(windows)]
-                Err(e) if e.raw_os_error() == Some(232) => (), // ERROR_NO_DATA
+                Ok(0) => (),
+                #[cfg(windows)]
+                Err(e) if e.raw_os_error() == Some(232) => (),
                 other => return other,
             }
             thread::sleep(Duration::from_millis(5));
@@ -81,11 +87,17 @@ impl Timed {
 }
 impl Read for Timed {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         self.poll(|s| s.read(buf))
     }
 }
 impl Write for Timed {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         self.poll(|s| s.write(buf))
     }
     // Direct writes. Flushing a Windows named pipe waits for the peer.
@@ -189,5 +201,44 @@ pub fn forward(home: &Path, request: Open) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other("The browser rejected the request."))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_for_delayed_request_and_acknowledgement() -> io::Result<()> {
+        let name = format!("gargantua-test-{}.sock", Uuid::new_v4());
+        let name = name.as_str().to_ns_name::<GenericNamespaced>()?;
+        let listener = ListenerOptions::new().name(name.clone()).create_sync()?;
+        let token = Uuid::new_v4();
+        let (events, rx) = sync_channel(1);
+        let server = thread::spawn(move || receive(listener.accept()?, token, &events));
+        let mut client = Timed::new(Stream::connect(name)?)?;
+        let url = "https://example.org/activation";
+        let payload = serde_json::to_vec(&Activation {
+            token,
+            request: Open {
+                profile: None,
+                url: Some(url.into()),
+            },
+        })?;
+        thread::sleep(Duration::from_millis(50));
+        write_frame(&mut client, &payload)?;
+        let Event::Activate(open, reply) = rx.recv_timeout(TIMEOUT).unwrap() else {
+            panic!("Expected a single activation request");
+        };
+        assert_eq!(open.url.as_deref(), Some(url));
+        let responder = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            reply.send(true).unwrap();
+        });
+        let mut ack = [0];
+        client.read_exact(&mut ack)?;
+        assert_eq!(ack, [1]);
+        responder.join().unwrap();
+        server.join().unwrap()
     }
 }

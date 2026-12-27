@@ -48,9 +48,18 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-printf 'no\n' | avdmanager create avd -n "$NAME" -k "system-images;android-36;default;$ABI" -d pixel_8
+# Command-line SDKs and Android Studio installations ship different hardware
+# catalogs. Specify the tested display geometry on the disposable AVD itself.
+printf 'no\n' | avdmanager create avd -n "$NAME" -k "system-images;android-36;default;$ABI"
 config="$ANDROID_AVD_HOME/$NAME.avd/config.ini"
-sed 's/^disk.dataPartition.size=.*/disk.dataPartition.size=6144M/' "$config" > "$config.new"
+sed -E '/^(disk\.dataPartition\.size|hw\.lcd\.(width|height|density))[[:space:]]*=/d' \
+    "$config" > "$config.new"
+cat >> "$config.new" <<'AVD'
+disk.dataPartition.size=6144M
+hw.lcd.width=1080
+hw.lcd.height=2400
+hw.lcd.density=420
+AVD
 mv "$config.new" "$config"
 echo "Starting isolated $NAME on $ANDROID_SERIAL"
 emulator -avd "$NAME" -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
@@ -70,6 +79,8 @@ device() {
     adb -s "$ANDROID_SERIAL" "$@" </dev/null
 }
 suite() {
+    device shell wm size
+    device shell wm density
     device shell am instrument -w org.gargantua.browser.test/androidx.test.runner.AndroidJUnitRunner > "$TEMP/tests"
     cat "$TEMP/tests"
     grep -Eq '^OK \([1-9][0-9]* tests?\)' "$TEMP/tests"

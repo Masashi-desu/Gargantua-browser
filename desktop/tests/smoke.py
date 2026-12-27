@@ -266,8 +266,9 @@ def linux_flow(app, root, base):
 
 
 def run_another(exe: str, home: Path, *args: str):
+    # Explicitly pass handles so the Windows GUI executable can report errors.
     subprocess.run([exe, *args], env=dict(os.environ, GARGANTUA_HOME=str(home)),
-                   check=True, timeout=10)
+                   stdout=sys.stdout, stderr=sys.stderr, check=True, timeout=10)
 
 
 def run(exe: Path):
@@ -286,7 +287,8 @@ def run(exe: Path):
             history = set()
             for start in [True, False]:
                 command = [str(exe)]
-                process = subprocess.Popen(command, env=dict(os.environ, GARGANTUA_HOME=folder))
+                process = subprocess.Popen(command, env=dict(os.environ, GARGANTUA_HOME=folder),
+                                           stdout=sys.stdout, stderr=sys.stderr)
                 try:
                     if start:
                         profile = wait_for("profile", lambda: rows(home, "profiles"), 40)[0]
@@ -319,7 +321,12 @@ def run(exe: Path):
                         assert history
                 finally:
                     if process.poll() is None:
-                        process.terminate()
+                        if IS_WINDOWS:
+                            # On failure, stop only our test tree before removing its open CEF files.
+                            subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
+                                           check=False, timeout=10)
+                        else:
+                            process.terminate()
                         process.wait(timeout=10)
             if not IS_WINDOWS:
                 assert Site.posted == 1 and Site.replayed == 0
