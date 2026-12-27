@@ -22,7 +22,7 @@ settings:
     CURRENT_PROJECT_VERSION: 1
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/.build/rust/$(PLATFORM_NAME)/$(CONFIGURATION)"
-    OTHER_LDFLAGS: "$(inherited) -lgargantua_bridge -lsqlite3"
+    OTHER_LDFLAGS: "$(inherited) -lgargantua_bridge"
 targets:
   GargantuaMobile:
     type: application

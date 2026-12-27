@@ -14,7 +14,7 @@ Windows と Linux では [Rust の親プロセス](../desktop/supervisor/src/cor
 
 ## ビルドとテスト
 
-Rust 1.90 以上の stable、Cargo、ホストの C コンパイラを用意し、リポジトリのルートで実行します。Apple プラットフォームでは SDK の SQLite を使用します。
+Rust 1.90 以上の stable、Cargo、ホストの C コンパイラを用意し、リポジトリのルートで実行します。すべての OS で `rusqlite` の `bundled` 機能を使い、`Cargo.lock` で固定した SQLite をコアに静的リンクします。macOS と iOS のパッケージ検査は、実行ファイルにシステム SQLite への未解決参照がある場合に失敗します。
 
 ```sh
 cargo build --locked -p gargantua-bridge

@@ -197,7 +197,7 @@ L2 は [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html) に従い、metho
 
 ## 9. データ層
 
-[スキーマ](../../core/store/src/schema.sql) の版は 4 です。SQLite を開くときに形式とチェックサムを照合し、既存の異なるスキーマを拒否します。macOS はシステムの SQLite を Rust の `rusqlite` から使用します。
+[スキーマ](../../core/store/src/schema.sql) の版は 4 です。SQLite を開くときに形式とチェックサムを照合し、既存の異なるスキーマを拒否します。全端末の Rust コアは `rusqlite` の `bundled` 機能を使って SQLite を静的リンクします。macOS の Swift テストで DB の内容を独立に検査するときだけシステムの SQLite を使用します。
 
 ```text
 Application Support/Gargantua-v2/

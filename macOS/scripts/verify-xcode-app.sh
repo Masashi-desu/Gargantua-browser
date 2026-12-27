@@ -72,6 +72,12 @@ do
   fi
 done
 
+CORE_IMPORTS=$(xcrun nm -arch all -u "$APP/Contents/Helpers/gargantua-core")
+if printf '%s\n' "$CORE_IMPORTS" | grep -Eq '(^|[[:space:]])_sqlite3_'; then
+  echo "The Rust service must bundle SQLite for all supported macOS versions" >&2
+  exit 1
+fi
+
 HELPER_ENTITLEMENTS=$(mktemp \
   "${TMPDIR:-/tmp}/gargantua-cef-helper-entitlements.XXXXXX")
 ENTITLEMENTS=$(mktemp \

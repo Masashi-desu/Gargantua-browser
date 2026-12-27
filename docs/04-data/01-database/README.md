@@ -33,7 +33,7 @@
 
 ## 保存領域の識別
 
-`core/store/src/schema.sql` がスキーマの正本です。`core/store/src/lib.rs` がアプリケーション ID、版 4、SHA-256 の検証値を照合し、他形式の既存ファイルを拒否します。初期開発版のデータは引き継ぎません。Apple は SDK の SQLite、Windows・Linux・Android は Rust 依存に含まれる SQLite をリンクします。
+`core/store/src/schema.sql` がスキーマの正本です。`core/store/src/lib.rs` がアプリケーション ID、版 4、SHA-256 の検証値を照合し、他形式の既存ファイルを拒否します。初期開発版のデータは引き継ぎません。すべての OS で Rust コアに同じ版の SQLite を静的リンクします。古い SDK に含まれない関数への依存を避けるためです。SQLite の更新は Rust 依存関係の更新とあわせて検証します。
 
 通常領域は `main`、プライベート領域は同じ接続に付加したメモリ DB です。外部キー制約を有効化し、通常のファイル DB では `journal_mode=DELETE`、`synchronous=FULL` を使います。更新を管理するプロセスは同じ保存先で 1 つに限定します。
 

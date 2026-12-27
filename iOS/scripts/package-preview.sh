@@ -7,6 +7,11 @@ for SDK in iphoneos iphonesimulator; do
     APP=".build/DerivedData/Build/Products/Release-$SDK/GargantuaMobile.app"
     test -s "$APP/Assets.car"
     test -x "$APP/GargantuaMobile"
+    IMPORTS=$(xcrun nm -arch all -u "$APP/GargantuaMobile")
+    if printf '%s\n' "$IMPORTS" | grep -Eq '(^|[[:space:]])_sqlite3_'; then
+        echo "$SDK: the Rust core must bundle SQLite for all supported devices" >&2
+        exit 1
+    fi
     test ! -d "$APP/PlugIns"
     test ! -e "$APP/embedded.mobileprovision"
     test "$(/usr/libexec/PlistBuddy -c 'Print :DTPlatformName' "$APP/Info.plist")" = "$SDK"
