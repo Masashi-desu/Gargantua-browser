@@ -20,6 +20,7 @@
 		9DE42A688B4AFDBD0CEE2745 /* EngineContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B6355D69523FBDFB129F0DA /* EngineContentView.swift */; };
 		AF5CF575767FA126A76F94B4 /* GargantuaDashboard in Frameworks */ = {isa = PBXBuildFile; productRef = 34DDD9E6833BA858B4765377 /* GargantuaDashboard */; };
 		BE258C146BACA4BEDBADFD30 /* BrowserAppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E006B812E35DCC8AD33077A /* BrowserAppModel.swift */; };
+		C1E61279D3A42840B7295F20 /* DatabaseRelationshipDiagram.swift in Sources */ = {isa = PBXBuildFile; fileRef = 845BDEAAB351F178918DB629 /* DatabaseRelationshipDiagram.swift */; };
 		CF9EC2C73312BEEE3F285B48 /* GargantuaRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 39BCCCE6285F794285D34ECB /* GargantuaRuntime */; };
 		D29C50F5C2FA11C584FCF2F0 /* GargantuaNetworkService in Frameworks */ = {isa = PBXBuildFile; productRef = F0879B65ED2F58ED38A6650F /* GargantuaNetworkService */; };
 		E3A2B85D5F16CB0D41710A0A /* GargantuaData in Frameworks */ = {isa = PBXBuildFile; productRef = 0F6E3B7073FA86DCA2EECE5D /* GargantuaData */; };
@@ -72,6 +73,7 @@
 		7A22BB38120EE48FDA2F5B7A /* ManagementSettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManagementSettingsViews.swift; sourceTree = "<group>"; };
 		7E2997886D8462394DE99533 /* Gargantua.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Gargantua.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		832E6A00C2B708B9B175A1E8 /* DefaultDashboard */ = {isa = PBXFileReference; lastKnownFileType = folder; name = DefaultDashboard; path = Sources/GargantuaApp/Resources/DefaultDashboard; sourceTree = SOURCE_ROOT; };
+		845BDEAAB351F178918DB629 /* DatabaseRelationshipDiagram.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseRelationshipDiagram.swift; sourceTree = "<group>"; };
 		8DB3C436774F908F302E6516 /* ProfileBookmarkManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileBookmarkManagerView.swift; sourceTree = "<group>"; };
 		8E006B812E35DCC8AD33077A /* BrowserAppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserAppModel.swift; sourceTree = "<group>"; };
 		94FC8C401948AB4243C902C9 /* verify-custom-cef-source.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "verify-custom-cef-source.py"; sourceTree = "<group>"; };
@@ -134,6 +136,7 @@
 				AAE2DF443A573F7E92C6ECBC /* Resources */,
 				8E006B812E35DCC8AD33077A /* BrowserAppModel.swift */,
 				BA01EE28E976B5549D74CC90 /* BrowserShellView.swift */,
+				845BDEAAB351F178918DB629 /* DatabaseRelationshipDiagram.swift */,
 				1B6355D69523FBDFB129F0DA /* EngineContentView.swift */,
 				041F8EAF59EA62990DD8E9A3 /* GargantuaApp.swift */,
 				FCB7EC0542EED6ABC505A20B /* GargantuaSettingsView.swift */,
@@ -422,6 +425,7 @@
 			files = (
 				BE258C146BACA4BEDBADFD30 /* BrowserAppModel.swift in Sources */,
 				8401E36BC709D0AEF957A6BD /* BrowserShellView.swift in Sources */,
+				C1E61279D3A42840B7295F20 /* DatabaseRelationshipDiagram.swift in Sources */,
 				9DE42A688B4AFDBD0CEE2745 /* EngineContentView.swift in Sources */,
 				8DAD9C19049F32E7E762F9B2 /* GargantuaApp.swift in Sources */,
 				0E1AC58FC828FA2C6854AC1E /* GargantuaSettingsView.swift in Sources */,

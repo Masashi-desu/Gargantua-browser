@@ -1,6 +1,6 @@
 # 初期実装の要件トレーサビリティ
 
-最終更新: 2026-07-13
+最終更新: 2026-12-27
 
 この表は、コードで動作する初期macOS実装、同梱済みCEFの境界、release前のhardeningを区別する。未同梱のServoを利用可能と偽装せず、対応adapterが実際に接続されたときだけcapabilityを公開する。
 
@@ -27,6 +27,7 @@
 | dashboard customization | `index.html`を含むHTML/CSS/JS directoryを検証し、profile専用revisionへ取り込み、profile別loopback originから選択engineへ配信 | WebKit/Chromium双方で動作。WebKit固有内部ページではなく指定engineの通常HTML/JSとして描画する。logical/physical URL mapping、private renderer storage、Host/token/openat/size/deadline/CSP/navigation gateを持つ。asset digestとowner書換不能なimmutable manifestは未実装 |
 | dashboard API | bookmark、history、profile内tab、structured data、workspace tree/read/search/write、agent statusを個別grantでbroker | WebKit reply bridge／Chromium Runtime bindingで動作。live tab/session、profile、dashboard ID、asset revisionを検証し、asset revision更新時はgrantを継承しない。agent invoke、data quotaは未実装 |
 | SQLite | checksum migration、foreign key、profile query boundary、owner/namespace/schema version/permission metadata付き任意JSON | owner/profile/namespaceとoperation scopeは強制。recordごとに任意ACLを設定するAPI、quota/CASは未実装。`data.list/query`はnamespace必須 |
+| 設定のデータベース | プロフィール内のテーブルとカスタムデータのスキーマを読み取り専用で表示 | SwiftUIのER図はSQLiteで宣言された外部キーを列ごとに結ぶ。テーブルを選んでテキスト表示に切り替えると、その列定義とCREATE文が開く |
 | browser library | history transition、bookmark、download metadata、権限のprofile永続化と設定UI | 動作 |
 
 ## Workspace、外部操作、拡張機能

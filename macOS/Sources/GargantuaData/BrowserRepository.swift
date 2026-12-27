@@ -110,6 +110,30 @@ public struct SQLiteTableColumnSummary: Hashable, Sendable, Identifiable {
     }
 }
 
+/// A declared foreign key between two tables visible to the profile inspector.
+public struct SQLiteForeignKeySummary: Hashable, Sendable {
+    public struct ColumnPair: Hashable, Sendable {
+        public let source: String
+        public let target: String
+
+        public init(source: String, target: String) {
+            self.source = source
+            self.target = target
+        }
+    }
+
+    public let sourceTableID: SQLiteTableSummary.ID
+    public let targetTableID: SQLiteTableSummary.ID
+    /// In constraint order, including each part of a composite key.
+    public let columns: [ColumnPair]
+
+    public init(sourceTableID: SQLiteTableSummary.ID, targetTableID: SQLiteTableSummary.ID, columns: [ColumnPair]) {
+        self.sourceTableID = sourceTableID
+        self.targetTableID = targetTableID
+        self.columns = columns
+    }
+}
+
 /// Read-only metadata for a SQLite table whose rows belong to the selected profile.
 public struct SQLiteTableSummary: Hashable, Sendable, Identifiable {
     public var schemaName: String
@@ -139,13 +163,16 @@ public struct SQLiteTableSummary: Hashable, Sendable, Identifiable {
 public struct ProfileDatabaseOverview: Hashable, Sendable {
     public var structuredDataSchemas: [StructuredDataSchemaSummary]
     public var tables: [SQLiteTableSummary]
+    public var foreignKeys: [SQLiteForeignKeySummary]
 
     public init(
         structuredDataSchemas: [StructuredDataSchemaSummary],
-        tables: [SQLiteTableSummary]
+        tables: [SQLiteTableSummary],
+        foreignKeys: [SQLiteForeignKeySummary] = []
     ) {
         self.structuredDataSchemas = structuredDataSchemas
         self.tables = tables
+        self.foreignKeys = foreignKeys
     }
 }
 

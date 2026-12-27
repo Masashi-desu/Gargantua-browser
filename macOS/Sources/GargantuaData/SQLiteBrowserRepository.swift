@@ -122,7 +122,57 @@ public actor SQLiteBrowserRepository: BrowserRepository {
             ))
         }
 
-        return ProfileDatabaseOverview(structuredDataSchemas: logicalSchemas, tables: tables)
+        return ProfileDatabaseOverview(
+            structuredDataSchemas: logicalSchemas,
+            tables: tables,
+            foreignKeys: try tables.flatMap { try foreignKeys(from: $0, in: tables) }
+        )
+    }
+
+    private func foreignKeys(
+        from source: SQLiteTableSummary,
+        in tables: [SQLiteTableSummary]
+    ) throws -> [SQLiteForeignKeySummary] {
+        typealias Part = (id: Int, table: String, from: String, to: String?)
+        let parts: [Part] = try connection.query(
+            """
+            SELECT id, "table", "from", "to"
+            FROM pragma_foreign_key_list(?, 'main')
+            ORDER BY id, seq
+            """,
+            bindings: [.text(source.name)]
+        ) { statement in
+            guard let table = sqlite3_column_text(statement, 1),
+                  let from = sqlite3_column_text(statement, 2) else {
+                throw SQLiteStoreError.unexpectedRow
+            }
+            return (
+                Int(sqlite3_column_int64(statement, 0)),
+                String(cString: table),
+                String(cString: from),
+                sqlite3_column_text(statement, 3).map { String(cString: $0) }
+            )
+        }
+
+        // Match visible identifiers using SQLite's own case rules. REFERENCES
+        // without a column list uses the parent's primary key in constraint order.
+        let constraints = Dictionary(grouping: parts, by: \.id)
+        return constraints.keys.sorted().compactMap { id in
+            guard let parts = constraints[id], let first = parts.first,
+                  let target = tables.first(where: { sqlite3_stricmp($0.name, first.table) == 0 })
+            else { return nil }
+
+            var columns: [SQLiteForeignKeySummary.ColumnPair] = []
+            for (index, part) in parts.enumerated() {
+                guard let from = source.columns.first(where: { sqlite3_stricmp($0.name, part.from) == 0 }),
+                      let to = target.columns.first(where: { column in
+                          if let name = part.to { return sqlite3_stricmp(column.name, name) == 0 }
+                          return column.primaryKeyPosition == index + 1
+                      }) else { return nil }
+                columns.append(.init(source: from.name, target: to.name))
+            }
+            return SQLiteForeignKeySummary(sourceTableID: source.id, targetTableID: target.id, columns: columns)
+        }
     }
 
     public func saveProfile(_ value: BrowserProfile) async throws {

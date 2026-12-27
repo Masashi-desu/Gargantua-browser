@@ -104,6 +104,7 @@ struct GargantuaSettingsView: View {
                 .environmentObject(model)
         case .database:
             ProfileDatabaseSettingsView()
+                .id(model.activeProfileID)
                 .environmentObject(model)
         case .bookmarks:
             ProfileBookmarkManagerView()
@@ -486,64 +487,125 @@ private struct ProfileLauncherSettingsView: View {
 }
 
 private struct ProfileDatabaseSettingsView: View {
+    private enum DisplayMode: String {
+        case diagram, text
+    }
+
     @EnvironmentObject private var model: BrowserAppModel
+    @SceneStorage("settings.database.displayMode") private var displayMode = DisplayMode.diagram
+    @State private var selectedTableID: SQLiteTableSummary.ID?
+    @State private var expandedTableIDs: Set<SQLiteTableSummary.ID> = []
     @State private var overview: ProfileDatabaseOverview?
     @State private var isLoading = false
     @State private var errorMessage: String?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                HStack(alignment: .top) {
-                    settingsTitle(
-                        "データベース",
-                        description: "このプロフィールに属するスキーマとSQLiteテーブルを読み取り専用で確認できます。"
-                    )
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
+                    Text("データベース")
+                        .font(.system(size: 28, weight: .semibold))
                     Spacer()
-                    if model.activeProfile != nil {
-                        Button {
-                            Task { await loadOverview() }
-                        } label: {
-                            Label("再読み込み", systemImage: "arrow.clockwise")
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(isLoading)
+                    Picker("データベースの表示方法", selection: $displayMode) {
+                        Text("ER図").tag(DisplayMode.diagram)
+                        Text("テキスト").tag(DisplayMode.text)
                     }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 174)
+                    Button {
+                        Task { await loadOverview() }
+                    } label: {
+                        Label("再読み込み", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isLoading || model.activeProfile == nil)
                 }
+                if let overview {
+                    HStack {
+                        Text("このプロフィールのSQLiteテーブル \(overview.tables.count)件 ・ 外部キー \(overview.foreignKeys.count)件 ・ 読み取り専用")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if displayMode == .diagram, let table = overview.tables.first(where: { $0.id == selectedTableID }) {
+                            Button("\(table.name) の定義を表示") { displayMode = .text }
+                                .buttonStyle(.link)
+                                .lineLimit(1)
+                        }
+                    }
+                    .font(.callout)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 24)
 
+            GeometryReader { geometry in
                 if model.activeProfile == nil {
                     ContentUnavailableView(
                         "プロフィールが選択されていません",
                         systemImage: "cylinder.split.1x2"
                     )
-                    .frame(maxWidth: .infinity, minHeight: 360)
                 } else if isLoading, overview == nil {
                     ProgressView("データベース情報を読み込んでいます…")
-                        .frame(maxWidth: .infinity, minHeight: 260)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let errorMessage, overview == nil {
                     ContentUnavailableView(
                         "データベース情報を読み込めませんでした",
                         systemImage: "exclamationmark.triangle",
                         description: Text(errorMessage)
                     )
-                    .frame(maxWidth: .infinity, minHeight: 360)
                 } else if let overview {
-                    structuredDataSchemas(overview.structuredDataSchemas)
-                    sqliteTables(overview.tables)
+                    databaseContents(overview, height: geometry.size.height)
+                        .id(displayMode)
+                }
+            }
+        }
+        .background(settingsBackground)
+        .task(id: model.activeProfileID) { await loadOverview() }
+    }
 
+    private func databaseContents(_ overview: ProfileDatabaseOverview, height: CGFloat) -> some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
                     if let errorMessage {
                         Label(errorMessage, systemImage: "exclamationmark.triangle")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
+                    if displayMode == .diagram {
+                        DatabaseRelationshipDiagram(overview: overview, selectedID: $selectedTableID)
+                            .frame(height: max(415, min(840, height - 24)))
+                    }
+                    structuredDataSchemas(overview.structuredDataSchemas)
+                    if displayMode == .text {
+                        sqliteTables(overview.tables)
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 24)
+                .frame(maxWidth: displayMode == .text ? 760 : .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onAppear {
+                if displayMode == .text, let selectedTableID {
+                    scroll.scrollTo(selectedTableID, anchor: .top)
                 }
             }
-            .padding(30)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(settingsBackground)
-        .task(id: model.activeProfileID) { await loadOverview() }
+    }
+
+    private func isExpanded(_ id: SQLiteTableSummary.ID) -> Binding<Bool> {
+        Binding(
+            get: { selectedTableID == id || expandedTableIDs.contains(id) },
+            set: { expanded in
+                if expanded {
+                    expandedTableIDs.insert(id)
+                } else {
+                    expandedTableIDs.remove(id)
+                    if selectedTableID == id { selectedTableID = nil }
+                }
+            }
+        )
     }
 
     @ViewBuilder
@@ -595,7 +657,7 @@ private struct ProfileDatabaseSettingsView: View {
                         .padding(8)
                 } else {
                     ForEach(Array(tables.enumerated()), id: \.element.id) { index, table in
-                        DisclosureGroup {
+                        DisclosureGroup(isExpanded: isExpanded(table.id)) {
                             VStack(alignment: .leading, spacing: 14) {
                                 VStack(alignment: .leading, spacing: 7) {
                                     Text("列")
@@ -642,6 +704,7 @@ private struct ProfileDatabaseSettingsView: View {
                             }
                         }
                         .padding(8)
+                        .id(table.id)
                         if index < tables.count - 1 { Divider() }
                     }
                 }

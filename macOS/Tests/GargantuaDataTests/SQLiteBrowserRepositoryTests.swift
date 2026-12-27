@@ -185,6 +185,69 @@ final class SQLiteBrowserRepositoryTests: XCTestCase {
         XCTAssertFalse(overview.tables.contains { $0.name == "extensions" })
     }
 
+    func testDatabaseOverviewUsesDeclaredForeignKeysIncludingSelfReferences() async throws {
+        let repository = try SQLiteBrowserRepository(inMemory: ())
+        let profile = BrowserProfile(name: "Selected")
+        try await repository.saveProfile(profile)
+        let overview = try await repository.databaseOverview(profileID: profile.id)
+
+        let references = overview.foreignKeys.flatMap { key in
+            key.columns.map { "\(key.sourceTableID).\($0.source) → \(key.targetTableID).\($0.target)" }
+        }
+        XCTAssertTrue(references.contains("main.tabs.window_id → main.windows.id"))
+        XCTAssertTrue(references.contains("main.tabs.profile_id → main.profiles.id"))
+        XCTAssertTrue(references.contains("main.bookmarks.parent_id → main.bookmarks.id"))
+        XCTAssertTrue(references.contains("main.url_rules.profile_id → main.profiles.id"))
+        // audit_log has a profile_id column but no REFERENCES constraint.
+        XCTAssertFalse(overview.foreignKeys.contains { $0.sourceTableID == "main.audit_log" })
+    }
+
+    private func databaseOverview(adding statements: [String]) async throws -> ProfileDatabaseOverview {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GargantuaDataTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("browser.sqlite3")
+        let repository = try SQLiteBrowserRepository(databaseURL: url)
+        let connection = try SQLiteConnection(path: url.path)
+        for statement in statements { try connection.execute(statement) }
+        return try await repository.databaseOverview(profileID: ProfileID())
+    }
+
+    func testDatabaseOverviewUsesSQLiteIdentifierCaseRules() async throws {
+        let overview = try await databaseOverview(adding: [
+            "CREATE TABLE Ä (profile_id TEXT, Ö TEXT PRIMARY KEY)",
+            "CREATE TABLE ä (profile_id TEXT, Ö TEXT, ö TEXT PRIMARY KEY)",
+            "CREATE TABLE links (profile_id TEXT, Ü TEXT, ü TEXT REFERENCES ä(ö))",
+        ])
+        XCTAssertEqual(overview.foreignKeys.filter { $0.sourceTableID == "main.links" }, [
+            SQLiteForeignKeySummary(
+                sourceTableID: "main.links",
+                targetTableID: "main.ä",
+                columns: [.init(source: "ü", target: "ö")]
+            ),
+        ])
+    }
+
+    func testDatabaseOverviewResolvesCompositeKeysAndOmitsHiddenTargets() async throws {
+        let overview = try await databaseOverview(adding: [
+            "CREATE TABLE items (profile_id TEXT, code TEXT, PRIMARY KEY (code, profile_id))",
+            """
+            CREATE TABLE "item links" (
+                profile_id TEXT, item_code TEXT, setting TEXT REFERENCES settings(key),
+                FOREIGN KEY (item_code, profile_id) REFERENCES ITEMS
+            )
+            """,
+        ])
+        let keys = overview.foreignKeys.filter { $0.sourceTableID == "main.item links" }
+        XCTAssertEqual(keys.count, 1)
+        let key = try XCTUnwrap(keys.first)
+        XCTAssertEqual(key.targetTableID, "main.items")
+        XCTAssertEqual(key.columns, [
+            .init(source: "item_code", target: "code"),
+            .init(source: "profile_id", target: "profile_id"),
+        ])
+    }
+
     func testProfilePayloadDefaultsBrowserSettings() throws {
         struct LegacyProfile: Encodable {
             let id: ProfileID
