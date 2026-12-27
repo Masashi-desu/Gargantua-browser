@@ -33,6 +33,10 @@ struct ProfileBrowserSettingsView: View {
                         get: { model.activeProfile?.preferredEngine ?? .webkit },
                         set: { engine in Task { await model.setPreferredEngine(engine) } }
                     )) {
+                        if let preferred = model.activeProfile?.preferredEngine,
+                           !model.availableEngines.contains(where: { $0.id == preferred }) {
+                            Text("利用できません").tag(preferred)
+                        }
                         ForEach(model.availableEngines, id: \.id) { engine in
                             Text(engine.displayName).tag(engine.id)
                         }
@@ -78,19 +82,17 @@ struct ProfileBrowserSettingsView: View {
                             description: "Web Inspectorを利用",
                             isOn: browserSettingBinding(.webKitDeveloperTools)
                         )
-                        BrowserCapabilityToggle(
-                            title: "拡張機能",
-                            description: "WebKit拡張機能を利用",
-                            isOn: browserSettingBinding(.webKitExtensions),
-                            showsDivider: false
+                        extensionControl(
+                            for: model.availableEngines.first { $0.id == .webkit },
+                            requires: .webKitExtensionLoading, setting: .webKitExtensions
                         )
                     }
 
                     Divider()
 
                     BrowserCapabilityColumn(
-                        title: "Chrome",
-                        description: "Chromium互換のCEFエンジン",
+                        title: "Chromium",
+                        description: chromium?.version ?? "このビルドには CEF が含まれていません",
                         systemImage: "globe"
                     ) {
                         BrowserCapabilityToggle(
@@ -113,16 +115,36 @@ struct ProfileBrowserSettingsView: View {
                             description: "Chrome DevToolsを利用",
                             isOn: browserSettingBinding(.chromeDeveloperTools)
                         )
-                        BrowserCapabilityToggle(
-                            title: "拡張機能",
-                            description: "Chrome拡張機能を利用",
-                            isOn: browserSettingBinding(.chromeExtensions),
-                            showsDivider: false
+                        extensionControl(
+                            for: chromium, requires: .chromiumExtensionLoading, setting: .chromeExtensions
                         )
                     }
+                    .disabled(chromium == nil)
                 }
                 .disabled(model.activeProfileID == nil)
             }
+        }
+    }
+
+    private var chromium: EngineDescriptor? { model.availableEngines.first { $0.id == .chromium } }
+
+    @ViewBuilder
+    private func extensionControl(
+        for engine: EngineDescriptor?, requires capability: EngineCapability,
+        setting: BrowserAppModel.ProfileBrowserSetting
+    ) -> some View {
+        if engine?.capabilities.contains(capability) == true {
+            BrowserCapabilityToggle(
+                title: "拡張機能",
+                description: "このブラウザで許可済みの拡張機能を利用",
+                isOn: browserSettingBinding(setting),
+                showsDivider: false
+            )
+        } else {
+            Label("このビルドでは拡張機能の読み込みに対応していません。", systemImage: "info.circle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -1213,7 +1235,7 @@ private struct URLRuleSettingsView: View {
                             .foregroundStyle(.tertiary)
                         SettingsTag(
                             rule.engineID == .chromium
-                                ? "Chrome"
+                                ? "Chromium"
                                 : rule.engineID == .webkit ? "WebKit" : "プロフィール設定"
                         )
                         Button(role: .destructive) {

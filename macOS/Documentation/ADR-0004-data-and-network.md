@@ -3,6 +3,8 @@
 状態: Accepted
 決定日: 2026-07-11
 
+> 2026 年 12 月 27 日にSQLite の所有者とスキーマの扱いを [ADR-0006](ADR-0006-rust-core-and-native-hosts.md) で更新しました。以下は当初の判断です。
+
 ## Context
 
 profile metadata、browser data、dashboard / extension / agent の任意構造化データ、audit、shared HTTP cache metadata を local に永続化する必要がある。profile isolation、migration、crash safety を保ちながら dependency と supply-chain を増やしすぎないことも要件である。

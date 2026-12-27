@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 823" width="880" height="823" role="img" aria-labelledby="title desc" xml:lang="ja">
+  <title id="title">選択したファイルに一度だけ保存する</title>
+  <desc id="desc">1. 保存制御からOS 接続への要求（files.pickDestination）。2. OS 接続から選択画面への要求（表示名と保存目的を渡す）。3. 選択画面からOS 接続への応答・通知（本人が選んだ対象・同意）。4. OS 接続の内部処理（対象を固定し参照を発行）。5. OS 接続から保存制御への応答・通知（DestinationRef）。6. 保存制御からOS 接続への要求（files.commit ＋ 操作 ID・参照）。7. OS 接続の内部処理（対象を照合し使用権を確保）。8. OS 接続から保存先への要求（許可済みの対象に書き込む）。9. 保存先からOS 接続への応答・通知（書き込み結果）。10. OS 接続の内部処理（参照を失効させて解放）。11. OS 接続から保存制御への応答・通知（操作 ID と確定結果）。</desc>
+  <defs>
+    <style>text{font-family:"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif}path{stroke-linecap:round;stroke-linejoin:round}</style>
+    <marker id="send" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto"><path d="M1 1 13 7 1 13Z" fill="#5947bd"/></marker>
+    <marker id="reply" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto"><path d="M1 1 11 7 1 13" fill="none" stroke="#117366" stroke-width="2.3"/></marker>
+  </defs>
+  <rect x="0" y="0" width="880" height="823" rx="14" fill="#f8f9fd" stroke="none"/>
+
+  <g id="legend">
+    <text id="t33" x="28" y="40" font-size="22" font-weight="600" fill="#202745" text-anchor="start">選択したファイルに一度だけ保存する</text>
+    <path d="M502 32H550" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
+    <text id="t31" x="583" y="38" font-size="16" font-weight="500" fill="#5947bd" text-anchor="middle">要求</text>
+    <path d="M672 32H622" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#reply)"/>
+    <text id="t32" x="730" y="38" font-size="16" font-weight="500" fill="#117366" text-anchor="middle">応答・通知</text>
+  </g>
+  <g id="actor-1">
+    <path d="M160 130V800" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="65" y="62" width="190" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
+    <text id="t1" x="160" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">保存制御</text>
+    <text id="t2" x="160" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">Rust コア</text>
+    <rect x="156" y="797" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+  </g>
+  <g id="actor-2">
+    <path d="M360 130V800" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="265" y="62" width="190" height="68" rx="11" fill="#5947bd" stroke="#5947bd" stroke-width="1.5"/>
+    <text id="t3" x="360" y="91" font-size="18.5" font-weight="600" fill="#ffffff" text-anchor="middle">OS 接続</text>
+    <text id="t4" x="360" y="114" font-size="15.5" font-weight="400" fill="#f1efff" text-anchor="middle">platform-broker</text>
+    <rect x="356" y="797" width="8" height="8" rx="4" fill="#5947bd" stroke="none"/>
+  </g>
+  <g id="actor-3">
+    <path d="M560 130V800" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="465" y="62" width="190" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
+    <text id="t5" x="560" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">選択画面</text>
+    <text id="t6" x="560" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">ネイティブ UI</text>
+    <rect x="556" y="797" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+  </g>
+  <g id="actor-4">
+    <path d="M760 130V800" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="665" y="62" width="190" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
+    <text id="t7" x="760" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">保存先</text>
+    <text id="t8" x="760" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">OS</text>
+    <rect x="756" y="797" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+  </g>
+  <g id="step-1">
+    <text id="t9" x="29" y="173" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">01</text>
+    <rect x="146.5" y="145" width="227" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t10" x="260" y="167" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">files.pickDestination</text>
+    <path d="M164 179H356" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="156.5" y="175.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+  </g>
+  <g id="step-2">
+    <text id="t11" x="29" y="233" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">02</text>
+    <rect x="346" y="205" width="228" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t12" x="460" y="227" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">表示名と保存目的を渡す</text>
+    <path d="M364 239H556" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="356.5" y="235.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+  </g>
+  <g id="step-3">
+    <text id="t13" x="29" y="293" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">03</text>
+    <rect x="346" y="265" width="228" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t14" x="460" y="287" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">本人が選んだ対象・同意</text>
+    <path d="M556 299H364" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="556.5" y="295.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+  </g>
+  <g id="step-4">
+    <text id="t15" x="29" y="353" font-size="15" font-weight="600" fill="#505d79" text-anchor="middle">04</text>
+    <rect x="246" y="327" width="228" height="37" rx="9" fill="#e9edf6" stroke="#d5dcec"/>
+    <text id="t16" x="360" y="352" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">対象を固定し参照を発行</text>
+  </g>
+  <g id="step-5">
+    <text id="t17" x="29" y="413" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">05</text>
+    <rect x="174.5" y="385" width="171" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t18" x="260" y="407" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">DestinationRef</text>
+    <path d="M356 419H164" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="356.5" y="415.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+  </g>
+  <g id="step-6">
+    <text id="t19" x="29" y="473" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">06</text>
+    <rect x="117" y="445" width="286" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t20" x="260" y="467" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">files.commit ＋ 操作 ID・参照</text>
+    <path d="M164 479H356" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="156.5" y="475.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+  </g>
+  <g id="step-7">
+    <text id="t21" x="29" y="533" font-size="15" font-weight="600" fill="#505d79" text-anchor="middle">07</text>
+    <rect x="237" y="507" width="246" height="37" rx="9" fill="#e9edf6" stroke="#d5dcec"/>
+    <text id="t22" x="360" y="532" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">対象を照合し使用権を確保</text>
+  </g>
+  <g id="step-8">
+    <text id="t23" x="29" y="593" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">08</text>
+    <rect x="437" y="565" width="246" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t24" x="560" y="587" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">許可済みの対象に書き込む</text>
+    <path d="M364 599H756" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="356.5" y="595.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+  </g>
+  <g id="step-9">
+    <text id="t25" x="29" y="653" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">09</text>
+    <rect x="492.5" y="625" width="135" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t26" x="560" y="647" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">書き込み結果</text>
+    <path d="M756 659H364" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="756.5" y="655.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+  </g>
+  <g id="step-10">
+    <text id="t27" x="29" y="713" font-size="15" font-weight="600" fill="#505d79" text-anchor="middle">10</text>
+    <rect x="255.5" y="687" width="209" height="37" rx="9" fill="#e9edf6" stroke="#d5dcec"/>
+    <text id="t28" x="360" y="712" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">参照を失効させて解放</text>
+  </g>
+  <g id="step-11">
+    <text id="t29" x="29" y="773" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">11</text>
+    <rect x="166.5" y="745" width="187" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t30" x="260" y="767" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">操作 ID と確定結果</text>
+    <path d="M356 779H164" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="356.5" y="775.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+  </g>
+</svg>

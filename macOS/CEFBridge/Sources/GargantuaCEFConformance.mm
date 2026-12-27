@@ -30,6 +30,7 @@ enum class Phase {
   kWaitingReset,
   kWaitingResetNavigation,
   kWaitingResetEvaluation,
+  kWaitingTransfer,
   kWaitingEmbeddedClose,
   kFinished,
 };
@@ -100,13 +101,31 @@ NSDictionary<NSString*, NSString*>* ParseArguments(int argc, char* argv[]) {
 
 @end
 
+@interface EmbeddedParentWindow : NSWindow
+@property(nonatomic) BOOL closeRequested;
+@property(nonatomic) BOOL visibleBeforeClose;
+@property(nonatomic) NSInteger numberBeforeClose;
+@property(nonatomic, weak) NSView* embeddedContainer;
+@end
+
+@implementation EmbeddedParentWindow
+- (void)performClose:(id)sender {
+  self.closeRequested = YES;
+  [super performClose:sender];
+}
+- (void)close {
+  self.closeRequested = YES;
+  [super close];
+}
+@end
+
 @interface GargantuaCEFConformanceController : NSObject {
  @private
   GargantuaCEFHost* _host;
   GargantuaCEFSession* _profileASession;
   GargantuaCEFSession* _profileBSession;
-  NSWindow* _profileAWindow;
-  NSWindow* _profileBWindow;
+  EmbeddedParentWindow* _profileAWindow;
+  EmbeddedParentWindow* _profileBWindow;
   NSString* _frameworkPath;
   NSString* _helperPath;
   NSString* _extensionRoot;
@@ -121,6 +140,7 @@ NSDictionary<NSString*, NSString*>* ParseArguments(int argc, char* argv[]) {
 
 - (instancetype)initWithArguments:(NSDictionary<NSString*, NSString*>*)arguments;
 - (BOOL)start;
+- (void)shutDown;
 - (void)receiveEventForSession:(NSString*)sessionID payload:(NSDictionary*)payload;
 @property(nonatomic, readonly) int exitCode;
 
@@ -158,7 +178,7 @@ static void ReceiveCEFEvent(const char* session_id,
     _phase = Phase::kStarting;
     _exitCode = 1;
     if (!_frameworkPath || !_helperPath || !_rootCachePath ||
-        (!_lifecycleOnly && (!_extensionRoot || !_testURL))) {
+        !_testURL || (!_lifecycleOnly && !_extensionRoot)) {
       return nil;
     }
   }
@@ -203,12 +223,12 @@ static void ReceiveCEFEvent(const char* session_id,
   } toSession:session];
 }
 
-- (NSWindow*)windowForSession:(GargantuaCEFSession*)session {
+- (EmbeddedParentWindow*)windowForSession:(GargantuaCEFSession*)session {
   NSView* view = (__bridge NSView*)gargantua_cef_native_view(session);
   if (!view) {
     return nil;
   }
-  NSWindow* window = [[NSWindow alloc]
+  EmbeddedParentWindow* window = [[EmbeddedParentWindow alloc]
       initWithContentRect:NSMakeRect(-10000, -10000, 800, 600)
                 styleMask:NSWindowStyleMaskBorderless
                   backing:NSBackingStoreBuffered
@@ -220,6 +240,7 @@ static void ReceiveCEFEvent(const char* session_id,
   // Keep the isolated window off-screen and non-activating, but ordered in so
   // CEF exercises the same native-view lifecycle as the shipping app.
   [window orderFront:nil];
+  window.embeddedContainer = view;
   return window;
 }
 
@@ -335,17 +356,48 @@ static void ReceiveCEFEvent(const char* session_id,
                          payload[@"message"] ?: @"unknown error"]];
     return;
   }
+  if (_lifecycleOnly && _phase == Phase::kWaitingTransfer &&
+      [sessionID isEqualToString:@"profile-b"]) {
+    NSString* path = [_rootCachePath stringByAppendingPathComponent:@"fixture.data"];
+    if ([type isEqualToString:@"downloadRequest"]) {
+      if (![payload[@"filename"] isEqual:@"fixture.txt"] ||
+          ![payload[@"requestId"] isKindOfClass:NSString.class]) {
+        [self fail:@"invalid download metadata"];
+        return;
+      }
+      [self send:@{ @"command" : @"downloadDecision",
+                    @"requestId" : payload[@"requestId"], @"stagingPath" : path }
+          toSession:_profileBSession];
+      return;
+    }
+    if ([type isEqualToString:@"downloadState"] &&
+        ![payload[@"state"] isEqual:@"downloading"]) {
+      NSData* file = [NSData dataWithContentsOfFile:path];
+      if (![payload[@"state"] isEqual:@"completed"] ||
+          ![file isEqualToData:[@"CEF download" dataUsingEncoding:NSUTF8StringEncoding]]) {
+        [self fail:@"download did not arrive in the designated staging area"];
+        return;
+      }
+      [self closeProfileB];
+      return;
+    }
+  }
+
   if ([type isEqualToString:@"closed"] &&
       _phase == Phase::kWaitingEmbeddedClose &&
-      [sessionID isEqualToString:_lifecycleOnly ? @"profile-a" : @"profile-b"]) {
-    NSWindow* parentWindow = _lifecycleOnly ? _profileAWindow : _profileBWindow;
-    NSView* container = parentWindow.contentView.subviews.firstObject;
-    if (!parentWindow.isVisible || !container || container.subviews.count != 0) {
-      [self fail:@"closing an embedded browser closed its application-owned parent window"];
+      [sessionID isEqualToString:@"profile-b"]) {
+    EmbeddedParentWindow* parent = _profileBWindow;
+    NSView* container = parent.embeddedContainer;
+    // A prohibited, off-screen application may be hidden by AppKit as soon as
+    // the run loop starts. Compare with the state immediately before close.
+    if (parent.closeRequested || parent.windowNumber != parent.numberBeforeClose ||
+        parent.isVisible != parent.visibleBeforeClose || container.window != parent ||
+        container.superview != parent.contentView || container.subviews.count != 0) {
+      [self fail:@"closing a browser invalidated its parent or left a child view"];
       return;
     }
     if (_lifecycleOnly) {
-      std::printf("{\"embeddedClosePreservedParentWindow\":true}\n");
+      std::printf("{\"embeddedClosePreservedParentWindow\":true,\"profileIsolation\":true,\"download\":true}\n");
       std::fflush(stdout);
       _exitCode = 0;
       [self finish];
@@ -357,13 +409,7 @@ static void ReceiveCEFEvent(const char* session_id,
 
   if ([type isEqualToString:@"ready"] &&
       _phase == Phase::kWaitingProfileAReady &&
-    [sessionID isEqualToString:@"profile-a"]) {
-    if (_lifecycleOnly) {
-      _phase = Phase::kWaitingEmbeddedClose;
-      gargantua_cef_close_session(_profileASession);
-      _profileASession = nullptr;
-      return;
-    }
+      [sessionID isEqualToString:@"profile-a"]) {
     _phase = Phase::kWaitingPreflightNavigation;
     [self navigate:@"preflight" session:_profileASession];
     return;
@@ -371,6 +417,15 @@ static void ReceiveCEFEvent(const char* session_id,
   if ([type isEqualToString:@"navigationFinished"] &&
       _phase == Phase::kWaitingPreflightNavigation &&
       [sessionID isEqualToString:@"profile-a"]) {
+    if (_lifecycleOnly) {
+      _phase = Phase::kWaitingEnabledEvaluation;
+      _extensionID = @"A|owner=A|A";
+      [self send:@{
+        @"command" : @"evaluate", @"requestId" : @"evaluate-enabled",
+        @"source" : @"document.title + '|' + document.cookie + '|' + localStorage.owner"
+      } toSession:_profileASession];
+      return;
+    }
     _phase = Phase::kWaitingEnable;
     [self enableProfileAWithRequest:@"enable-a"];
     return;
@@ -410,7 +465,8 @@ static void ReceiveCEFEvent(const char* session_id,
       [payload[@"requestId"] isEqual:@"evaluate-enabled"] &&
       _phase == Phase::kWaitingEnabledEvaluation) {
     if (![payload[@"success"] boolValue] || ![payload[@"value"] isEqual:_extensionID]) {
-      [self fail:@"loaded extension did not execute its content script"];
+      [self fail:_lifecycleOnly ? @"profile A did not retain its site data"
+                                : @"loaded extension did not execute its content script"];
       return;
     }
     _profileBSession = [self createSession:@"profile-b" cacheName:@"profile-b"];
@@ -437,12 +493,29 @@ static void ReceiveCEFEvent(const char* session_id,
       _phase == Phase::kWaitingIsolationNavigation &&
       [sessionID isEqualToString:@"profile-b"]) {
     _phase = Phase::kWaitingIsolationEvaluation;
-    [self evaluateMarker:@"evaluate-isolation" session:_profileBSession];
+    if (_lifecycleOnly) {
+      [self send:@{
+        @"command" : @"evaluate", @"requestId" : @"evaluate-isolation",
+        @"source" : @"document.title + '|' + document.cookie + '|' + localStorage.owner"
+      } toSession:_profileBSession];
+    } else {
+      [self evaluateMarker:@"evaluate-isolation" session:_profileBSession];
+    }
     return;
   }
   if ([type isEqualToString:@"response"] &&
       [payload[@"requestId"] isEqual:@"evaluate-isolation"] &&
       _phase == Phase::kWaitingIsolationEvaluation) {
+    if (_lifecycleOnly) {
+      if (![payload[@"success"] boolValue] ||
+          ![payload[@"value"] isEqual:@"B||undefined"]) {
+        [self fail:@"profile B gained access to profile A's cookies or local storage"];
+        return;
+      }
+      _phase = Phase::kWaitingTransfer;
+      [self navigate:@"transfer" session:_profileBSession];
+      return;
+    }
     if (![payload[@"success"] boolValue] || payload[@"value"] != NSNull.null) {
       [self fail:@"extension leaked into a different Gargantua profile"];
       return;
@@ -542,10 +615,22 @@ static void ReceiveCEFEvent(const char* session_id,
       [self fail:@"reset extension continued executing"];
       return;
     }
-    _phase = Phase::kWaitingEmbeddedClose;
-    gargantua_cef_close_session(_profileBSession);
-    _profileBSession = nullptr;
+    [self closeProfileB];
   }
+}
+
+- (void)closeProfileB {
+  if (!_profileBWindow || _profileBWindow.closeRequested ||
+      _profileBWindow.embeddedContainer.window != _profileBWindow ||
+      _profileBWindow.embeddedContainer.subviews.count == 0) {
+    [self fail:@"profile B did not have an attached native browser"];
+    return;
+  }
+  _profileBWindow.visibleBeforeClose = _profileBWindow.isVisible;
+  _profileBWindow.numberBeforeClose = _profileBWindow.windowNumber;
+  _phase = Phase::kWaitingEmbeddedClose;
+  gargantua_cef_close_session(_profileBSession);
+  _profileBSession = nullptr;
 }
 
 - (void)succeed {
@@ -586,20 +671,6 @@ static void ReceiveCEFEvent(const char* session_id,
   _done = YES;
   _phase = Phase::kFinished;
   dispatch_async(dispatch_get_main_queue(), ^{
-    if (self->_profileBSession) {
-      gargantua_cef_close_session(self->_profileBSession);
-      self->_profileBSession = nullptr;
-    }
-    if (self->_profileASession) {
-      gargantua_cef_close_session(self->_profileASession);
-      self->_profileASession = nullptr;
-    }
-    self->_profileAWindow = nil;
-    self->_profileBWindow = nil;
-    if (self->_host) {
-      gargantua_cef_shutdown_host(self->_host);
-      self->_host = nullptr;
-    }
     [NSApp stop:nil];
     NSEvent* wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
                                        location:NSZeroPoint
@@ -612,6 +683,24 @@ static void ReceiveCEFEvent(const char* session_id,
                                           data2:0];
     [NSApp postEvent:wake atStart:NO];
   });
+}
+
+// CEF's queued AppKit callbacks must not run after CefShutdown.
+- (void)shutDown {
+  if (_profileBSession) {
+    gargantua_cef_close_session(_profileBSession);
+    _profileBSession = nullptr;
+  }
+  if (_profileASession) {
+    gargantua_cef_close_session(_profileASession);
+    _profileASession = nullptr;
+  }
+  if (_host) {
+    gargantua_cef_shutdown_host(_host);
+    _host = nullptr;
+  }
+  _profileAWindow = nil;
+  _profileBWindow = nil;
 }
 
 @end
@@ -637,6 +726,7 @@ int main(int argc, char* argv[]) {
       [controller start];
     });
     [NSApp run];
+    [controller shutDown];
     return controller.exitCode;
   }
 }

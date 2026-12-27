@@ -92,39 +92,43 @@ final class BrowserCoreTests: XCTestCase {
         }
     }
 
-    func testAddressNavigationKeepsCurrentEngineWithinProfileAndUsesExplicitRoutingChoices() {
+    func testAddressNavigationKeepsCurrentEngineWithinProfileAndUsesExplicitRoutingChoices() async throws {
+        let state = EngineIndependentBrowserState()
         let currentProfileID = ProfileID()
         let otherProfileID = ProfileID()
 
+        let choice1 = try await state.resolveEngine(
+            ruledEngineID: nil,
+            currentProfileID: currentProfileID,
+            currentEngineID: .chromium,
+            targetProfileID: currentProfileID,
+            targetPreferredEngineID: .webkit
+        )
         XCTAssertEqual(
-            AddressNavigationEnginePolicy.resolve(
-                ruledEngineID: nil,
-                currentProfileID: currentProfileID,
-                currentEngineID: .chromium,
-                targetProfileID: currentProfileID,
-                targetPreferredEngineID: .webkit
-            ),
+            choice1,
             .chromium,
             "A dashboard search must remain on the engine selected for its current tab"
         )
-        XCTAssertEqual(
-            AddressNavigationEnginePolicy.resolve(
-                ruledEngineID: nil,
-                currentProfileID: currentProfileID,
-                currentEngineID: .chromium,
-                targetProfileID: otherProfileID,
-                targetPreferredEngineID: .webkit
-            ),
-            .webkit
+        let choice2 = try await state.resolveEngine(
+            ruledEngineID: nil,
+            currentProfileID: currentProfileID,
+            currentEngineID: .chromium,
+            targetProfileID: otherProfileID,
+            targetPreferredEngineID: .webkit
         )
         XCTAssertEqual(
-            AddressNavigationEnginePolicy.resolve(
-                ruledEngineID: .chromium,
-                currentProfileID: currentProfileID,
-                currentEngineID: .webkit,
-                targetProfileID: otherProfileID,
-                targetPreferredEngineID: .webkit
-            ),
+            choice2,
+            .webkit
+        )
+        let choice3 = try await state.resolveEngine(
+            ruledEngineID: .chromium,
+            currentProfileID: currentProfileID,
+            currentEngineID: .webkit,
+            targetProfileID: otherProfileID,
+            targetPreferredEngineID: .webkit
+        )
+        XCTAssertEqual(
+            choice3,
             .chromium
         )
     }
@@ -258,6 +262,47 @@ final class BrowserCoreTests: XCTestCase {
         XCTAssertEqual(afterCommit?.engineID, .chromium)
     }
 
+    func testCacheReferencesCannotOverwriteNavigationBetweenSelectionAndPreparation() async throws {
+        let state = EngineIndependentBrowserState()
+        let profile = BrowserProfile(name: "Test", preferredEngine: .webkit)
+        try await state.addProfile(profile)
+        let window = try await state.createWindow(profileID: profile.id)
+        let original = try await state.openTab(
+            in: window.id, url: try XCTUnwrap(URL(string: "https://example.test/start"))
+        )
+        let next = try XCTUnwrap(URL(string: "https://example.test/next"))
+        let resource = SharedResourceReference(cacheKey: "asset", url: next.appending(path: "app.js"))
+        try await state.updateNavigation(
+            tabID: original.id, url: next, title: "Latest", loadingState: .complete, sharedResources: []
+        )
+        for references in [[], [resource]] {
+            do {
+                _ = try await state.prepareEngineSwitch(
+                    tabID: original.id, to: .chromium, expectedRevision: original.revision,
+                    sharedResources: references
+                )
+                XCTFail("A stale tab revision must not authorize a switch")
+            } catch {
+                XCTAssertEqual(error as? BrowserCoreError, .revisionConflict(current: original.revision + 1))
+            }
+        }
+        let stored = await state.tab(id: original.id)
+        let live = try XCTUnwrap(stored)
+        XCTAssertEqual(live.url, next)
+        XCTAssertEqual(live.title, "Latest")
+        XCTAssertEqual(live.sharedResources, [])
+        XCTAssertEqual(live.revision, original.revision + 1)
+        let plan = try await state.prepareEngineSwitch(
+            tabID: live.id, to: .chromium, expectedRevision: live.revision, sharedResources: [resource]
+        )
+        XCTAssertEqual(plan.expectedRevision, live.revision + 1)
+        XCTAssertEqual(plan.sharedResources, [resource])
+        try await state.commitEngineSwitch(plan)
+        let switched = await state.tab(id: original.id)
+        XCTAssertEqual(switched?.engineID, .chromium)
+        XCTAssertEqual(switched?.url, next)
+    }
+
     func testDashboardEngineSwitchKeepsItsLogicalURLAndDoesNotCreateHistory() async throws {
         let state = EngineIndependentBrowserState()
         let profile = BrowserProfile(name: "Dashboard", preferredEngine: .webkit)
@@ -344,7 +389,8 @@ final class BrowserCoreTests: XCTestCase {
         }
     }
 
-    func testExplicitDenyOverridesAllow() throws {
+    func testExplicitDenyOverridesAllow() async throws {
+        let state = EngineIndependentBrowserState()
         let profileID = ProfileID()
         let actor = ActorIdentity.mcp(agentID: "test-agent")
         let allow = PermissionGrant(
@@ -364,12 +410,13 @@ final class BrowserCoreTests: XCTestCase {
             grantedBy: .user("owner")
         )
 
-        let result = PermissionEvaluator.evaluate(
+        try await state.addProfile(BrowserProfile(id: profileID, name: "Test"))
+        try await state.upsertPermissions([allow, deny])
+        let result = try await state.authorize(
             subject: actor,
             profileID: profileID,
             scope: .pageControl,
-            resource: .tab(TabID()),
-            grants: [allow, deny]
+            resource: .tab(TabID())
         )
         XCTAssertEqual(result, .denied(.explicitlyDenied(deny.id)))
     }
@@ -435,24 +482,17 @@ final class BrowserCoreTests: XCTestCase {
             wasExplicitlyApproved: true,
             createdAt: Date(timeIntervalSince1970: 1)
         )
-        let noRule = AddressNavigationResolver.resolve(
-            url: unmatched,
-            currentProfileID: current.id,
-            profiles: [current, work],
-            rules: [unique],
-            ruleHandling: .explicitlyEnabled
-        )
+        let state = EngineIndependentBrowserState()
+        try await state.addProfile(current)
+        try await state.addProfile(work)
+        try await state.setExternalOpenPolicy(.init(
+            defaultProfile: .explicitlySelected(work.id), urlRuleHandling: .explicitlyEnabled
+        ))
+        try await state.upsertURLRule(unique)
+        let noRule = await state.resolveAddressNavigation(url: unmatched, currentProfileID: current.id)
         XCTAssertEqual(noRule, .resolved(profileID: current.id, engineID: nil, matchedRuleID: nil))
-        XCTAssertEqual(
-            AddressNavigationResolver.resolve(
-                url: matched,
-                currentProfileID: current.id,
-                profiles: [current, work],
-                rules: [unique],
-                ruleHandling: .explicitlyEnabled
-            ),
-            .resolved(profileID: current.id, engineID: .chromium, matchedRuleID: unique.id)
-        )
+        let applied = await state.resolveAddressNavigation(url: matched, currentProfileID: current.id)
+        XCTAssertEqual(applied, .resolved(profileID: current.id, engineID: .chromium, matchedRuleID: unique.id))
 
         let conflicting = URLRoutingRule(
             pattern: .host("docs.example", includeSubdomains: false),
@@ -462,13 +502,8 @@ final class BrowserCoreTests: XCTestCase {
             wasExplicitlyApproved: true,
             createdAt: Date(timeIntervalSince1970: 2)
         )
-        let conflict = AddressNavigationResolver.resolve(
-            url: matched,
-            currentProfileID: current.id,
-            profiles: [current, work],
-            rules: [unique, conflicting],
-            ruleHandling: .explicitlyEnabled
-        )
+        try await state.upsertURLRule(conflicting)
+        let conflict = await state.resolveAddressNavigation(url: matched, currentProfileID: current.id)
         guard case let .conflictingRules(profileIDs, suggestedEngine) = conflict else {
             XCTFail("Expected conflicting top-priority URL rules")
             return

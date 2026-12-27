@@ -1,22 +1,57 @@
 # Gargantua for macOS
 
-Gargantua は、WebKit と Chromium をプロフィール／タブ単位で選べる、ローカルファーストのマルチエンジンブラウザです。このディレクトリは macOS 向けの初期実装で、共有可能な Browser Core、データ、エンジン契約、外部操作 API と macOS 固有 UI を Swift Package の別ターゲットに分離しています。
+macOS 版は SwiftUI / AppKit の UI で、WebKit と Chromium をプロフィールやタブごとに選べます。ブラウザの状態と SQLite の更新は [共通 Rust コア](../core/README.md) が所有し、Swift から署名済みの専用子プロセスに要求します。Swift パッケージの `GargantuaCore` と `GargantuaData` は型付きクライアントです。WKWebView は OS、Chromium は同梱 CEF で更新します。
 
 ## 必要環境
 
 - macOS 14 以降
+- Rust stable（1.90 以上）、Cargo と rustup
 - Xcode 16 以降（Swift 6 toolchain）
 - WebKit は OS 標準フレームワークを使用
 - Chromium は exact version / SHA-256 を固定した CEF framework と Helper app を使用
 - CEF archive の初回取得にはネットワーク接続が必要。通常の Swift build/test は CEF を取得しない
 
+標準エンジンを利用できない構成では、新規タブで今回だけ使うエンジンを選べます。保存していたタブや標準設定を変更しません。切り替えの読み込み中は「切替を中止」で元の画面を維持できます。30 秒以内に候補の読み込みが完了しない場合も元の画面に留まります。
+
 ## ビルドとテスト
 
 ```sh
 cd macOS
-swift build
-swift test
+make build
+make test
 swift run GargantuaBrowser
+```
+
+SwiftPM を直接使う場合は先に `make rust` を実行します。`make cef-lifecycle` は隔離した CEF ホストで描画と保存、`make native-probe` は WebKit と CEF の往復、転送やタイムアウトによる切り替え中止、手動取消、元タブからの移動、タイトル変更、POST 後の再送防止、別エンジンの一時選択、プライベート終了、CEF Renderer と Rust 子プロセスの復帰を確認します。両方とも `make quality` に含まれます。
+
+### CPU 別のアプリと同梱サービスの確認
+
+CEF は CPU 別に配布されるため、1 つのアプリ内で Swift、Rust、CEF とその子プロセスの CPU を揃えます。既定ではビルドした Mac の CPU を使います。Apple Silicon で Intel 向けも作る場合の例です。
+
+```sh
+rustup target add x86_64-apple-darwin
+GARGANTUA_ARCH=x86_64 make app OUTPUT="$PWD/.build/intel"
+./scripts/verify-xcode-app.sh .build/intel/Gargantua.app preview
+python3 -B scripts/test-packaged-services.py .build/intel/Gargantua.app
+GARGANTUA_ARCH=x86_64 make cef-lifecycle native-probe
+```
+
+実行試験には対象 CPU を実行できる環境が必要です。`test-packaged-services.py` は専用の一時領域で CLI と読み取り専用 MCP の結果を照合し、再起動後もプロフィールの ID が変わらないことを検査します。ヘルパーのない不完全なアプリからは開発用バイナリに切り替えず、起動を中断します。
+
+### 両 CPU 共通の検証用 ZIP
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+make universal-preview
+```
+
+`.build/universal/Gargantua-macOS-universal-preview.zip` に 1 つのアプリが入ります。[組み立てスクリプト](scripts/package-universal.py) が各 CPU の Release ビルドを検査し、本体・Rust サービス・CEF・子プロセス・CLI・MCP を Universal Binary にまとめます。V8 の起動データと WebUI のキャッシュは CPU 別に両方を同梱し、その他の資源の内容やリンク先が異なる場合は処理を中止します。ZIP を展開して各バイナリの CPU、署名、同梱サービスの起動を確認してから出力を置き換えます。配布署名と公証は含みません。
+
+展開したアプリを使って実エンジンの試験をするには、次のコマンドでアプリのパスを指定します。元のアプリを変更せず、テスト用の一時領域で同梱されたエンジンと Rust サービスを起動します。Intel 版の実行には Intel Mac または Rosetta が必要です。
+
+```sh
+python3 -B scripts/test-apple-engines.py --app /path/to/Gargantua.app
+GARGANTUA_ARCH=x86_64 python3 -B scripts/test-apple-engines.py --app /path/to/Gargantua.app
 ```
 
 ### Xcode Application target
@@ -64,7 +99,7 @@ Xcode targetと`make app`の既定previewは、任意の開発者環境でad-hoc
 
 XcodeGenは`.xcodegen-version`でexact pinし、公式release archiveのSHA-256を検証して`.build/tools/xcodegen`へ自動取得します。更新時はversion、checksum、`project.yml`のminimum version、生成済み`Gargantua.xcodeproj`を同じ変更に含めます。
 
-初回起動時に Application Support 配下へ SQLite DB とプロフィール別ストレージを作成します。外部 URL は、明示的な既定プロフィールまたは URL ルールがない限りプロフィール選択シートを経由します。
+初回起動時に `~/Library/Application Support/Gargantua-v2` に SQLite DB とプロフィール別ストレージを作成します。旧 DB は移行しません。プライベートウィンドウは ⌘⇧N で開けます。外部 URL は、明示的な既定プロフィールまたは URL ルールがない限りプロフィール選択シートを経由します。
 
 設定画面ではプロフィール／URL rule、dashboard assetと権限、bookmark・history・download、site media権限、workspace/OpenVSCode、三形式extension、Automation endpointを共通管理できます。dashboardはWebKit固有の内部ページではなく、`index.html`を含むHTML/CSS/JavaScript directoryをprofile専用revisionへ取り込み、選択したWebKit/Chromiumで描画します。renderer storageは通常閲覧profileから分離し、Coreと履歴には`gargantua-dashboard:`の論理URLだけを保持します。検索時は同じengineの通常profile sessionへ移り、local dataやworkspaceへは両engine共通の許可済みbridge APIだけでアクセスします。
 
@@ -73,6 +108,7 @@ XcodeGenは`.xcodegen-version`でexact pinし、公式release archiveのSHA-256�
 CLI / MCP / ローカルサーバーはそれぞれ独立した実行ファイルです。
 
 ```sh
+make rust
 swift run gargantua-agent-server
 swift run gargantua profile list
 swift run gargantua-mcp
@@ -80,7 +116,7 @@ swift run gargantua-mcp
 
 アプリ本体もrandom loopback portでlocalhost serverを起動します。standalone serverはアプリを起動しないagent-only運用向けで、アプリとは別のdata rootを所有します。CLI/MCPは通常、owner-only discovery fileからアプリのendpoint、instance ID、同じディレクトリのtoken fileを自動解決します。standaloneへは起動時に出力される`endpoint`、`instanceID`、`tokenFile`を明示して接続し、別data rootへの誤接続を防ぎます。開発用token fileはowner-only (`0600`) です。MCPには別のread-only tokenを使い、mutating toolは既定で公開しません。署名配布版ではKeychain-backed token brokerへ置換する境界を維持しています。
 
-XcodeのApp targetと`make app`は、UI本体、dashboard資源、固定・検証済みCEF Framework、Objective-C++ bridge、5種類のHelper appを含む同じnative Chromium buildを生成します。外部Chromeやheadless screenshot surfaceは使用しません。CEFのKeychain service名は埋め込み時にGargantua専用名へ同長置換し、更新でmarkerが変わればbuildを停止します。nested codeを個別署名した後にouter appを署名し、Hardened Runtimeを維持します。Library Validationの例外はTeam IDのないローカルpreviewに限定し、Apple Development／Developer ID buildでは同一identityによる検証を維持します。Developer ID / notarization、universal packaging、App Sandbox適用範囲は配布release pipelineの残るgateです。
+XcodeのApp targetと`make app`は、UI 本体、Rust サービス、dashboard 資源、固定・検証済み CEF Framework、Objective-C++ bridge、5種類のHelper appを含む同じnative Chromium buildを生成します。外部Chromeやheadless screenshot surfaceは使用しません。CEFのKeychain service名は埋め込み時にGargantua専用名へ同長置換し、更新でmarkerが変わればbuildを停止します。nested codeを個別署名した後にouter appを署名し、Hardened Runtimeを維持します。Library Validationの例外はTeam IDのないローカルpreviewに限定し、Apple Development／Developer ID buildでは同一identityによる検証を維持します。Universal 版の Developer ID 署名と公証、App Sandbox の適用範囲は配布release pipelineの残るgateです。
 
 詳細な境界、脅威モデル、CEF/OpenVSCode Server の統合方針は [Documentation](Documentation/) を参照してください。
 

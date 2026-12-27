@@ -1,13 +1,56 @@
 # Gargantua Browser
 
-Gargantua は、プロフィール／タブごとに描画エンジンを選べるローカルファーストのマルチエンジンブラウザです。初期実装は [`macOS/`](macOS/) にあり、WebKitは`WKWebView`、Chromeはnative child `NSView`を埋め込むCEFとして動作します。外部Chrome、headless screenshot surface、CDP sidecarは使用しません。
+Gargantua は、端末ごとに専用の UI とブラウザエンジンを持つローカルファーストのブラウザです。[Rust コア](core/README.md) がプロフィール、URL 振り分け、タブ、履歴、ブックマーク、ダウンロードの状態、権限の判定を管理します。描画・入力・ファイル選択・秘密情報はプラットフォーム側で扱います。
 
-ローカルbuild、Apple Development署名、Xcode scheme、変更後の検証手順は[`CONTRIBUTING.md`](CONTRIBUTING.md)にまとめています。
+| 端末 | UI とエンジン | コアとの接続 | 開発手順 |
+|---|---|---|---|
+| macOS 14 以降（Apple Silicon / Intel） | SwiftUI / AppKit、WKWebView と Chromium（CEF） | 署名を検証した Rust 子プロセスと専用パイプ | [macOS](macOS/README.md) |
+| Windows x64 / ARM64 | CEF Views、Chromium | Rust 親プロセスとプロフィール別ホスト | [Windows](desktop/README.md#windows) |
+| Linux x86_64 / ARM64 | CEF Views、Chromium | Rust 親プロセスとプロフィール別ホスト | [Linux](desktop/README.md#linux) |
+| iPhone / iPad、OS 17 以降 | SwiftUI、WKWebView | C ABI で静的リンク | [iOS / iPadOS](iOS/README.md) |
+| Android API 26 以降 | Kotlin、GeckoView | JNI と C ABI | [Android](android/README.md) |
+
+macOS ではタブ単位で両エンジンを切り替えられます。Apple 端末の WebKit は OS の更新に、同梱する CEF と GeckoView は各アプリの更新に追従します。エンジン間でログイン情報を転送しません。通常の閲覧は端末内で完結し、別端末との同期やアカウントは必要ありません。
+
+### データについて
+
+開発中の旧 DB の互換変換は行いません。macOS は新しい `~/Library/Application Support/Gargantua-v2` を使用します。旧版のデータはそのまま残ります。新しい DB はスキーマの版と内容を照合し、未知の形式であれば起動を停止します。検証用に `GARGANTUA_HOME` を使う場合は専用の空ディレクトリを用意してください。
+
+プライベートの閲覧記録はメモリ上で扱い、通常の復元対象から除外します。端末外への引き継ぎは任意機能の設計のみです。カスタムダッシュボード、ワークスペース、拡張機能の管理、CLI / MCP と自動操作サーバーは macOS 版の機能です。端末ごとの動作範囲と未検証項目は [適合試験](docs/06-verification/README.md) にまとめています。
+
+## 共通の開発環境
+
+Rust stable（1.90 以上）と Cargo、ホストの C コンパイラが必要です。端末別の SDK や署名は上の各手順を参照してください。Rust の検証をリポジトリ直下で実行できます。
+
+```sh
+cargo fmt --all --check
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+```
+
+変更後の検証、Apple Development 署名、Xcode のスキームについては [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。
+
+## マルチデバイス設計の閲覧
+
+[アーキテクチャの概要](docs/README.md)と[ブリッジの仕様](docs/02-bridges/README.md)をローカルで閲覧できます。Node.js 20.19 以降と npm を用意し、リポジトリ直下で実行します。
+
+```sh
+npm ci
+npm run doc
+```
+
+`npm ci` は初回と依存関係の変更時に実行します。起動時に `127.0.0.1` の空きポートが割り当てられます。ターミナルに表示される URL を開いてください。終了は Ctrl+C、資料とリンクのテストは `npm run test:doc` です。
+
+左の目次は `docs/` 以下の各ディレクトリの `README.md` からページの読み込み時に生成します。例えば `docs/02-bridges/01-ffi/README.md` の URL は `/02-bridges/01-ffi/` です。先頭の `# 見出し` をリンク名に使い、同じ階層は NFC 正規化したディレクトリ名の UTF-8 バイト順で並べ、親から深さ優先で表示します。順序の指定には `01-`、`02-` のように桁を揃えた接頭辞を使います。
+
+中間ディレクトリに `README.md` がなければ、子ページは最も近い上位ページの配下に表示します。ドットで始まる項目とシンボリックリンクは無視します。ページ間は相対パスで `README.md` にリンクし、図は `docs/` 以下の SVG を参照します。ナビゲーション用の一覧ファイルは不要です。
+
+## macOS 版の起動
 
 ```sh
 cd macOS
-swift build
-swift test
+make build
+make test
 swift run GargantuaBrowser
 ```
 
@@ -22,7 +65,7 @@ open DerivedData/Build/Products/Debug/Gargantua.app
 
 `project.yml`がXcode projectの正本です。source/resource/package依存やbuild settingを変更した後は`make xcodegen`で`Gargantua.xcodeproj`を更新し、作業終了前に`make xcodegen-check`（コード変更時は`make quality`）を通してください。固定したXcodeGenが未導入の場合、公式releaseをSHA-256検証して`.build/tools`へ自動取得します。
 
-証明書を必要としないad-hoc署名のnative CEF preview `.app` は次で組み立てられます（Developer ID配布・notarization・universal packagingはrelease gateです）。
+証明書が不要な ad-hoc 署名の検証用アプリを作成できます。Apple Silicon と Intel の両方で使える ZIP は [`make universal-preview`](macOS/README.md#両-cpu-共通の検証用-zip) で作成します。Developer ID 署名と公証は配布時に別途必要です。
 
 ```sh
 cd macOS
@@ -32,24 +75,19 @@ open .build/app/Gargantua.app
 
 安定したKeychainアクセス主体を持つローカル開発版は、repository rootの`.env`と`.env.d/MAC_APP_DEVELOPMENT_CERTIFICATE.p12`を設定したうえで`make development-app`を使用します。Xcode向けには共有scheme `Gargantua Signed Development`を用意しています。詳細は[`macOS/README.md`](macOS/README.md)を参照してください。
 
-XcodeのApp targetはUI本体、dashboard資源、固定・検証済みCEF framework、Objective-C++ bridge、CEF Helper appsをビルドします。CLI／MCP／standalone agentも同梱した完全なpreview bundleが必要な場合は、`make app`の成果物を使用してください。
+XcodeのApp targetはUI本体、Rust サービス、dashboard資源、固定・検証済みCEF framework、Objective-C++ bridge、CEF Helper appsをビルドします。CLI／MCP／standalone agentも同梱した完全なpreview bundleが必要な場合は、`make app`の成果物を使用してください。
 
-## リポジトリ境界
+## 変更箇所の探し方
 
-```text
-macOS/
-  Sources/GargantuaCore             OS/engine非依存Browser Core
-  Sources/GargantuaData             SQLite repository/migration
-  Sources/GargantuaEngine           Rendering Engine Adapter / plugin ABI
-  Sources/GargantuaNetworkService   profile partition付き共有HTTP cache
-  Sources/GargantuaDashboard        profile別dashboard asset origin / URL mapping
-  Sources/GargantuaAutomation       HTTP/WebSocket/JSON-RPC認証・認可
-  Sources/GargantuaWorkspace        scoped file/search/diff/terminal/editor
-  Sources/GargantuaExtensions       共通extension metadata/permission bridge
-  Sources/GargantuaRuntime          各層のcompositionとautomation command
-  Sources/GargantuaApp              macOS固有SwiftUI/AppKit UI
-  CEFBridge/                        配布版Chromium bridgeのC ABI
-  Documentation/                    ADR、脅威モデル、roadmap
-```
+| 変更する内容 | 主な場所 |
+|---|---|
+| 操作の型・エラーと入力検証 | [contracts](core/contracts/src/)・[domain](core/domain/src/) |
+| セッション・権限・一貫性 | [runtime](core/runtime/src/)・[store](core/store/src/) |
+| 言語境界とサービスのフレーム | [bridge](core/bridge/)・[Apple 共通トランスポート](macOS/Sources/GargantuaBridge/) |
+| Windows / Linux のプロセス、操作範囲、表示 | [supervisor](desktop/supervisor/src/)・[host](desktop/host/) |
+| モバイルの UI と OS 連携 | [SwiftUI](iOS/Sources/)・[Kotlin](android/app/src/main/java/org/gargantua/browser/) |
+| macOS の UI、プラットフォームサービス、外部操作 | [Swift パッケージ](macOS/Sources/)・[CEF ブリッジ](macOS/CEFBridge/) |
+| 更新候補の比較 | [CEF と GeckoView の版と SHA-256](tools/engines/README.md) |
+| 更新試験 | [複数端末の CI](.github/workflows/multi-device.yml)・[macOS の CI](.github/workflows/macos.yml) |
 
-将来の `Windows/`、`Linux/`、`Mobile/` はOS shellとengine surfaceだけを持ち、Coreのcommand/value schemaとversioned IPC契約を共有する方針です。採用理由、CEF/OpenVSCode Server/Servo評価、HTTPS共有cacheの制約は [`macOS/Documentation/Architecture.md`](macOS/Documentation/Architecture.md) を参照してください。動作済み機能と、CEF/NSXPCなど配布artifact側の境界は [`macOS/Documentation/ImplementationStatus.md`](macOS/Documentation/ImplementationStatus.md) に明記しています。
+各エンジンの選定理由は [設計資料](docs/03-engines/README.md)、macOS の詳細は [アーキテクチャ](macOS/Documentation/Architecture.md) と [実装状況](macOS/Documentation/ImplementationStatus.md) で確認できます。

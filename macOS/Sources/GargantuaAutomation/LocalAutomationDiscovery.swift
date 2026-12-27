@@ -59,7 +59,7 @@ public enum LocalAutomationDiscovery {
             appropriateFor: nil,
             create: true
         )
-        return base.appendingPathComponent("Gargantua/automation.json")
+        return base.appendingPathComponent("Gargantua-v2/automation.json")
     }
 
     public static func load(from url: URL? = nil) throws -> LocalAutomationDiscoveryRecord {
@@ -94,7 +94,7 @@ public enum LocalAutomationDiscovery {
     public static func candidateURLs() throws -> [URL] {
         let normal = try defaultURL().standardizedFileURL
         let sandbox = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Containers/org.gargantua.browser/Data/Library/Application Support/Gargantua/automation.json")
+            .appendingPathComponent("Library/Containers/org.gargantua.browser/Data/Library/Application Support/Gargantua-v2/automation.json")
             .standardizedFileURL
         return normal == sandbox ? [normal] : [normal, sandbox]
     }

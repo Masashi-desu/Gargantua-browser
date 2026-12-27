@@ -421,7 +421,7 @@ private struct ExtensionManagementRow: View {
     }
 
     private func engineLabel(_ id: RenderingEngineID) -> String {
-        id == .webkit ? "WebKit" : id == .chromium ? "Chrome" : id.rawValue
+        id == .webkit ? "WebKit" : id == .chromium ? "Chromium" : id.rawValue
     }
 
     private func formatLabel(_ format: ExtensionFormat) -> String {

@@ -4,3 +4,13 @@
 *.xcscheme text eol=lf
 *.yml text eol=lf
 *.patch -whitespace
+# The embedded schema and engine manifests must be byte-identical on every host.
+*.sql text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+android/gradlew text eol=lf
+android/gradlew.bat text eol=crlf
+*.jar binary
+*.icns binary
+*.ico binary

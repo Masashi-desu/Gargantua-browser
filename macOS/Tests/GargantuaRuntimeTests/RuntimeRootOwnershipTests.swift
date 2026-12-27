@@ -33,6 +33,20 @@ struct RuntimeRootOwnershipTests {
         #expect(await reopened.snapshot().profiles.isEmpty)
     }
 
+    @Test("the first launch under the system temporary folder owns both /private/var and /var aliases")
+    func temporaryDirectoryAlias() async throws {
+        let path = FileManager.default.temporaryDirectory.path
+        guard path.hasPrefix("/var/") else { return }
+        let root = URL(fileURLWithPath: "/private" + path, isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try await GargantuaRuntime.open(at: root)
+        await #expect(throws: RuntimeRootOwnershipError.self) {
+            try await GargantuaRuntime.open(at: root.standardizedFileURL)
+        }
+        #expect(await runtime.snapshot().profiles.isEmpty)
+    }
+
     @Test("a symlinked data root is rejected before repository recovery")
     func symlinkedRootRejected() async throws {
         let container = FileManager.default.temporaryDirectory

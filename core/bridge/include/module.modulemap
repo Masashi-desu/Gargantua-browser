@@ -1,0 +1,4 @@
+module GargantuaCoreFFI {
+    header "gargantua_core.h"
+    export *
+}

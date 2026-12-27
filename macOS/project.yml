@@ -39,6 +39,8 @@ targets:
     platform: macOS
     deploymentTarget: "14.0"
     sources:
+      - path: Sources/GargantuaApp/Resources/Gargantua.icns
+        buildPhase: resources
       - path: Sources/GargantuaApp
         excludes:
           - Resources
@@ -48,6 +50,8 @@ targets:
     dependencies:
       - package: GargantuaPackage
         product: GargantuaCore
+      - package: GargantuaPackage
+        product: GargantuaWebKit
       - package: GargantuaPackage
         product: GargantuaData
       - package: GargantuaPackage
@@ -66,6 +70,9 @@ targets:
         product: GargantuaWorkspace
     settings:
       base:
+        # CEF ships separate Intel and Apple Silicon distributions. Keep the
+        # main executable, framework, helpers and Rust service on one CPU.
+        ARCHS: "$(NATIVE_ARCH_ACTUAL)"
         PRODUCT_NAME: Gargantua
         PRODUCT_BUNDLE_IDENTIFIER: org.gargantua.browser
         INFOPLIST_FILE: Packaging/Gargantua-Info.plist
@@ -96,13 +103,20 @@ targets:
     configFiles:
       SignedDebug: Config/Signing.xcconfig
     postBuildScripts:
+      - name: Embed isolated Rust core
+        basedOnDependencyAnalysis: false
+        script: |
+          CODE_SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}" \
+            "${SRCROOT}/scripts/build-rust.sh" \
+            "${TARGET_BUILD_DIR}/${WRAPPER_NAME}" \
+            "${CONFIGURATION}" "${ARCHS}"
       - name: Embed pinned CEF runtime
         basedOnDependencyAnalysis: false
         script: |
           CODE_SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}" \
             "${SRCROOT}/scripts/embed-cef.sh" \
             "${TARGET_BUILD_DIR}/${WRAPPER_NAME}" \
-            "${NATIVE_ARCH_ACTUAL}" \
+            "${ARCHS}" \
             Release
 
 schemes:

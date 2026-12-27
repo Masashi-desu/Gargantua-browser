@@ -29,22 +29,19 @@ extension GargantuaRuntime {
         try Self.validateMediaScopes(scopes)
         let canonical = try Self.canonicalWebOrigin(origin)
         let subject = ActorIdentity.user("local-owner")
-        let grants = try await repository.permissionGrants(subject: subject, profileID: profileID)
-        return Dictionary(uniqueKeysWithValues: scopes.map { scope in
-            let result = PermissionEvaluator.evaluate(
-                subject: subject,
-                profileID: profileID,
-                scope: scope,
-                resource: .host(canonical),
-                grants: grants
+        var decisions: [PermissionScope: SitePermissionDisposition] = [:]
+        for scope in scopes {
+            let result = try await core.authorize(
+                subject: subject, profileID: profileID, scope: scope, resource: .host(canonical)
             )
             let disposition: SitePermissionDisposition = switch result {
             case .allowed: .allow
             case .denied(.explicitlyDenied): .deny
             case .denied(.noMatchingGrant): .prompt
             }
-            return (scope, disposition)
-        })
+            decisions[scope] = disposition
+        }
+        return decisions
     }
 
     public func setSitePermission(
@@ -89,7 +86,6 @@ extension GargantuaRuntime {
                 createdAt: current?.createdAt ?? Date()
             )
         }
-        try await repository.savePermissionGrants(grants)
         try await core.upsertPermissions(grants)
         emit(.stateChanged(await core.snapshot()))
     }

@@ -1,13 +1,21 @@
-.PHONY: build test app development-app development-signing-config cef cef-fetch cef-manifest-verify cef-source-verify cef-custom cef-custom-conformance cef-custom-release cef-custom-promote xcodegen xcodegen-check xcode-generate xcode-check xcode-build xcode-development-build xcode-open quality clean
+.PHONY: universal-preview native-probe cef-lifecycle rust build test app development-app development-signing-config cef cef-fetch cef-manifest-verify cef-source-verify cef-custom cef-custom-conformance cef-custom-release cef-custom-promote xcodegen xcodegen-check xcode-generate xcode-check xcode-build xcode-development-build xcode-open quality clean
 
-build: xcode-check
+rust:
+	./scripts/build-rust.sh
+
+build: xcode-check rust
 	swift build
 
-test: xcode-check
+test: xcode-check rust
 	swift test
 
 app: xcode-check
 	./scripts/build-app.sh
+
+UNIVERSAL_ZIP ?= .build/universal/Gargantua-macOS-universal-preview.zip
+
+universal-preview: xcode-check
+	python3 -B scripts/package-universal.py "$(UNIVERSAL_ZIP)"
 
 development-signing-config:
 	./scripts/configure-development-signing.sh
@@ -23,6 +31,12 @@ cef-manifest-verify:
 
 cef:
 	./scripts/build-cef-bridge.sh
+
+native-probe:
+	GARGANTUA_CEF_CONFORMANCE_SIGNING_IDENTITY=- python3 -B scripts/test-apple-engines.py
+
+cef-lifecycle:
+	GARGANTUA_CEF_CONFORMANCE_SIGNING_IDENTITY=- python3 -B scripts/cef_lifecycle.py
 
 cef-source-verify:
 	./scripts/verify-custom-cef-source.py
@@ -77,12 +91,16 @@ xcode-development-build: xcode-check development-signing-config
 xcode-open: xcode-check
 	open Gargantua.xcodeproj
 
-quality: xcode-check
+quality: xcode-check rust
+	PATH="$$HOME/.cargo/bin:$$PATH" cargo test --locked --workspace
+	PATH="$$HOME/.cargo/bin:$$PATH" cargo clippy --locked --workspace --all-targets -- -D warnings
 	./scripts/verify-custom-cef-source.py
 	./scripts/verify-cef-artifact-manifest.py
 	./scripts/test-custom-cef-tooling.py
+	$(MAKE) cef-lifecycle
 	swift build -Xswiftc -warnings-as-errors
 	swift test -Xswiftc -warnings-as-errors
+	$(MAKE) native-probe
 	xcodebuild -project Gargantua.xcodeproj -scheme Gargantua -destination 'platform=macOS' -derivedDataPath DerivedData build
 	./scripts/verify-xcode-app.sh DerivedData/Build/Products/Debug/Gargantua.app
 

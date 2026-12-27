@@ -66,7 +66,7 @@ public struct SQLiteDatabaseConfiguration: Hashable, Codable, Sendable {
 }
 
 /// A logical structured-data schema stored for one profile.
-public struct StructuredDataSchemaSummary: Hashable, Sendable, Identifiable {
+public struct StructuredDataSchemaSummary: Hashable, Codable, Sendable, Identifiable {
     public var namespace: String
     public var ownerKind: String
     public var schemaVersion: UInt
@@ -83,7 +83,7 @@ public struct StructuredDataSchemaSummary: Hashable, Sendable, Identifiable {
 }
 
 /// One column in a profile-visible SQLite table definition.
-public struct SQLiteTableColumnSummary: Hashable, Sendable, Identifiable {
+public struct SQLiteTableColumnSummary: Hashable, Codable, Sendable, Identifiable {
     public var position: Int
     public var name: String
     public var declaredType: String
@@ -111,8 +111,8 @@ public struct SQLiteTableColumnSummary: Hashable, Sendable, Identifiable {
 }
 
 /// A declared foreign key between two tables visible to the profile inspector.
-public struct SQLiteForeignKeySummary: Hashable, Sendable {
-    public struct ColumnPair: Hashable, Sendable {
+public struct SQLiteForeignKeySummary: Hashable, Codable, Sendable {
+    public struct ColumnPair: Hashable, Codable, Sendable {
         public let source: String
         public let target: String
 
@@ -135,7 +135,7 @@ public struct SQLiteForeignKeySummary: Hashable, Sendable {
 }
 
 /// Read-only metadata for a SQLite table whose rows belong to the selected profile.
-public struct SQLiteTableSummary: Hashable, Sendable, Identifiable {
+public struct SQLiteTableSummary: Hashable, Codable, Sendable, Identifiable {
     public var schemaName: String
     public var name: String
     public var profileRowCount: Int
@@ -160,7 +160,7 @@ public struct SQLiteTableSummary: Hashable, Sendable, Identifiable {
 }
 
 /// Profile-isolated metadata used by the read-only database inspector in Settings.
-public struct ProfileDatabaseOverview: Hashable, Sendable {
+public struct ProfileDatabaseOverview: Hashable, Codable, Sendable {
     public var structuredDataSchemas: [StructuredDataSchemaSummary]
     public var tables: [SQLiteTableSummary]
     public var foreignKeys: [SQLiteForeignKeySummary]
@@ -202,12 +202,6 @@ public protocol BrowserRepository: Sendable {
 
     /// Atomically persists the visible tab state and its optional idempotent history entry.
     func saveNavigation(_ tab: BrowserTab, historyEntry: HistoryEntry?) async throws
-    /// Compensates a Core-side apply failure after a durable navigation write.
-    func restoreNavigation(
-        _ tab: BrowserTab,
-        previousHistoryEntry: HistoryEntry?,
-        removingHistoryEntry id: HistoryEntryID?
-    ) async throws
 
     func saveHistoryEntry(_ value: HistoryEntry) async throws
     func history(profileID: ProfileID, limit: Int) async throws -> [HistoryEntry]

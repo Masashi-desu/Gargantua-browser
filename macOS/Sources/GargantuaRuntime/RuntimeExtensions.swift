@@ -83,7 +83,6 @@ extension GargantuaRuntime {
     public func uninstallExtension(_ id: ExtensionID) async throws {
         let packageRoot = await extensions.installation(id)?.root
         try await extensions.uninstall(id)
-        await core.removeExtension(id: id)
         if let packageRoot, isManagedExtensionPackage(packageRoot) {
             try? FileManager.default.removeItem(at: packageRoot)
         }
@@ -416,16 +415,14 @@ extension GargantuaRuntime {
     }
 
     private func synchronizeExtension(_ installation: ExtensionInstallation) async throws {
-        guard let metadata = await extensions.metadata(installation.manifest.id) else {
+        guard await extensions.metadata(installation.manifest.id) != nil else {
             throw ExtensionError.notInstalled
         }
-        try await core.upsertExtension(metadata)
         emit(.stateChanged(await core.snapshot()))
     }
 
     private func requireExtensionProfile(_ profileID: ProfileID) async throws {
-        try ensureProfileIsActive(profileID)
-        guard await core.profile(id: profileID) != nil else { throw BrowserCoreError.missingProfile(profileID) }
+        try await requirePersistentProfile(profileID)
     }
 
     private func requireExtensionTab(_ tabID: TabID, profileID: ProfileID) async throws -> BrowserTab {

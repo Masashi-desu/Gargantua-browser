@@ -5,7 +5,7 @@ import PackageDescription
 let package = Package(
     name: "Gargantua",
     defaultLocalization: "ja",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         // Product names must not differ only by case on the default macOS filesystem; the CLI
         // intentionally owns `gargantua`, while packaging renames this binary to `Gargantua`.
@@ -13,6 +13,8 @@ let package = Package(
         .executable(name: "gargantua-agent-server", targets: ["GargantuaAgentServer"]),
         .executable(name: "gargantua", targets: ["GargantuaCLI"]),
         .executable(name: "gargantua-mcp", targets: ["GargantuaMCP"]),
+        .library(name: "GargantuaWebKit", targets: ["GargantuaWebKit"]),
+        .library(name: "GargantuaBridge", targets: ["GargantuaBridge"]),
         .library(name: "GargantuaCore", targets: ["GargantuaCore"]),
         .library(name: "GargantuaData", targets: ["GargantuaData"]),
         .library(name: "GargantuaEngine", targets: ["GargantuaEngine"]),
@@ -27,14 +29,19 @@ let package = Package(
         // macOS ships and services libsqlite3. Avoid Homebrew pkg-config here: a dylib built for a
         // newer OS would silently raise Gargantua's deployment target.
         .systemLibrary(name: "CSQLite"),
-        .target(name: "GargantuaCore"),
+        .systemLibrary(name: "GargantuaCoreFFI"),
+        .target(name: "GargantuaWebKit"),
+        .target(name: "GargantuaBridge", dependencies: [
+            .target(name: "GargantuaCoreFFI", condition: .when(platforms: [.iOS]))
+        ]),
+        .target(name: "GargantuaCore", dependencies: ["GargantuaBridge"]),
         .target(
             name: "GargantuaData",
-            dependencies: ["GargantuaCore", "CSQLite"]
+            dependencies: ["GargantuaCore", "GargantuaBridge"]
         ),
         .target(
             name: "GargantuaEngine",
-            dependencies: ["GargantuaCore"]
+            dependencies: ["GargantuaCore", "GargantuaWebKit"]
         ),
         .target(
             name: "GargantuaNetworkService",
@@ -64,7 +71,7 @@ let package = Package(
         .executableTarget(
             name: "GargantuaApp",
             dependencies: [
-                "GargantuaCore", "GargantuaData", "GargantuaEngine", "GargantuaRuntime",
+                "GargantuaCore", "GargantuaData", "GargantuaEngine", "GargantuaRuntime", "GargantuaWebKit",
                 "GargantuaNetworkService", "GargantuaAutomation",
                 "GargantuaDashboard", "GargantuaExtensions", "GargantuaWorkspace",
             ],
@@ -91,7 +98,7 @@ let package = Package(
         ),
         .testTarget(
             name: "GargantuaDataTests",
-            dependencies: ["GargantuaData", "GargantuaCore"]
+            dependencies: ["GargantuaData", "GargantuaCore", "CSQLite"]
         ),
         .testTarget(
             name: "GargantuaEngineTests",

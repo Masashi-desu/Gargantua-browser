@@ -1,7 +1,9 @@
 # Gargantua アーキテクチャ
 
 状態: Accepted（未実装部分は [Roadmap.md](Roadmap.md) に記載）
-最終更新: 2026-07-11
+最終更新 2026-12-27
+
+共通コアと各 OS の配置は [ADR-0006](ADR-0006-rust-core-and-native-hosts.md) に従います。以下は macOS 固有の画面とプラットフォームサービスを中心に説明します。
 
 ## 1. 目的と原則
 
@@ -21,12 +23,14 @@ Gargantua は、WebKit と Chromium をプロフィール／タブ単位で選�
 
 ```text
 macOS UI (SwiftUI App lifecycle + AppKit bridges)
-  ├─ Browser Core (pure Swift actors, engine/OS independent policy)
+  ├─ GargantuaCore / GargantuaData → GargantuaBridge
+  │    └─ gargantua-core (専用パイプ)
+  │         ├─ runtime → domain / contracts
+  │         └─ store → libsqlite3
   ├─ Rendering Engine SPI
   │    ├─ WebKitAdapter -> WKWebView / WKWebsiteDataStore
   │    ├─ ChromiumAdapter -> C ABI -> Objective-C++ -> CEF host
   │    └─ EnginePluginAdapter -> versioned out-of-process plugin protocol
-  ├─ Data Service -> system libsqlite3
   ├─ Network Service -> loopback forward proxy + shared HTTP cache
   ├─ Dashboard Service -> profile別loopback asset origin + volatile URL mapping
   ├─ Workspace Service -> OpenVSCode Server + scoped bridge
@@ -39,9 +43,10 @@ macOS UI (SwiftUI App lifecycle + AppKit bridges)
 
 | ターゲット | 所有するもの | 所有しないもの |
 |---|---|---|
-| `GargantuaCore` | profile、window、tab、history、bookmark、download、route、permission policy | `NSView`、Cookie DB、CEF handle、SQLite handle |
+| `GargantuaBridge` | 専用パイプ、署名検証、要求 ID と失効、iOS の C ABI | UI、サイトデータ |
+| `GargantuaCore` | Swift の値型、状態取得、コマンド、セッション接続 | `NSView`、Cookie DB、CEF handle、SQLite handle |
 | `GargantuaEngine` | adapter protocol、engine session、capability、engine event | profile routing、永続化、権限判断 |
-| `GargantuaData` | migration、repository、任意データ namespace | UI、engine object、raw external SQL |
+| `GargantuaData` | Rust リポジトリへの型付きアクセス、任意データの参照 | UI、engine object、raw external SQL |
 | `GargantuaNetworkService` | RFC 9111 cache policy、partition、proxy、resource lease | Cookie、認証 token、navigation policy |
 | `GargantuaAutomation` | JSON-RPC envelope、principal、scope、audit context | command の業務ロジック |
 | `GargantuaWorkspace` | workspace grant、file/search/diff/terminal bridge | 任意の home directory access |
@@ -62,20 +67,9 @@ SwiftUI の view identity を tab identity と混同しない。tab actor が en
 
 ## 4. Browser Core
 
-Browser Core は Swift 6 の actor で mutable state を直列化する。モデルは `Codable & Sendable` に限定し、将来の Kotlin / Rust / TypeScript client から扱える JSON schema を併記できる形にする。
+コアは [Rust のワークスペース](../../core/README.md) にあります。`gargantua-runtime` が順序を管理し、`gargantua-domain` が入力と遷移条件を検査します。永続化は `gargantua-store` が担当します。Swift の `EngineIndependentBrowserState` と `SQLiteBrowserRepository` は `RustCoreConnection` を共有し、同一操作の結果を別々に書き込みません。
 
-主要 actor は次のとおり。
-
-- `BrowserCoordinator`: command の入口、window / tab lifecycle
-- `ProfileManager`: profile、明示的 default、URL rule、engine preference
-- `NavigationCoordinator`: policy、popup、download、history commit
-- `EngineRegistry`: descriptor / capability / plugin protocol negotiation
-- `PermissionBroker`: principal、grant、resource boundary、consent
-- `DataBroker`: repository と namespace API の唯一の入口
-- `WorkspaceBroker`: bookmark、path containment、terminal grant
-- `AutomationBroker`: transport-independent command dispatch と audit
-
-UI からの直接 repository 呼び出しも避け、ユーザー UI を `principal.kind=user` として同じ policy path に通す。ただしユーザー click であることは `userGesture` として伝え、agent と同じ扱いに偽装しない。
+`GargantuaRuntime` が OS の保存先、エンジンと外部操作を調停します。`BrowserAppModel` は画面と入力を持ち、`BrowserSessionBridge` がタブ・セッション・表示面・文書の対応を追跡します。各操作の実行主体と権限の検査には、UI の状態とは独立したコアの規則を適用します。ブリッジの契約と具体例は [内部プロトコル](../../docs/02-bridges/README.md) にあります。
 
 ## 5. Rendering Engine Adapter
 
@@ -151,23 +145,18 @@ profile は任意数作成でき、次を論理的に所有する。
 
 ### 6.1 Cookie と login state
 
-各 engine の native store が authoritative である。engine 切替時に Cookie の同期を選べる `CookieBridge` を profile 内だけに設けるが、初期版は既定で off とする。WebKit は cookie の列挙・設定 API を持つ一方（[WKHTTPCookieStore](https://developer.apple.com/documentation/webkit/wkhttpcookiestore)）、partitioned cookie や engine 固有 policy は完全に round-trip できないためである。
-
-同期を有効にした profile でも、対象 URL に一致する RFC cookie 属性だけを memory 上で移送し、SQLite / audit log に値を残さない。IndexedDB、service worker、Cache Storage、TLS client certificate、password manager は同期しない。切替後に login が維持される保証ではなく best effort と UI に表示する。
+各エンジンがプロフィールごとに Cookie とサイトデータを管理します。WebKit と CEF の間では Cookie、IndexedDB、サービスワーカー、認証情報を転送しません。切り替え先では再度ログインが必要な場合があります。プライベートのストアは通常のストアから分離します。
 
 ## 7. エンジン切替
 
 切替は compatibility 回避と開発テスト向けであり、通常 navigation の推奨操作にはしない。
 
 ```text
-source tab
-  -> navigation を freeze
-  -> URL / profile / GET-safe navigation metadata / resource leases を snapshot
-  -> target capability と profile backing store を検証
-  -> target engine tab を新規作成
-  -> 同じ URL を load（利用可能な L2 cache representation を pin）
-  -> load 完了後に scroll position を best effort 復元
-  -> 成功後 source surface を破棄、失敗時 source を resume
+switch.prepare → タブの版・URL・再取得可否・ダウンロードを検査
+  → 元のセッションを維持し、候補を同じ URL に遷移
+  → 表示の準備と最終 URL を確認
+  → switch.commitLive でエンジンと文書を同時に確定
+  → 成功なら新しい表示に交換。失敗なら候補を解放
 ```
 
 次は移送しない。
@@ -208,38 +197,19 @@ L2 は [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html) に従い、metho
 
 ## 9. データ層
 
-詳細は [ADR-0004-data-and-network.md](ADR-0004-data-and-network.md)。初期版は system `libsqlite3` を薄い Swift actor repository で包み、外部 ORM を必須にしない。
-
-初期 repository は、transaction をまたぐ profile / window / tab 更新を単純にするため primary DB を一つにする。profile 境界は全対象 table の `profile_id`、foreign key、repository query、Permission Broker の四層で強制する。engine native store と Network cache body は別 directory / store に置く。
+[スキーマ](../../core/store/src/schema.sql) の版は 4 です。SQLite を開くときに形式とチェックサムを照合し、既存の異なるスキーマを拒否します。macOS はシステムの SQLite を Rust の `rusqlite` から使用します。
 
 ```text
-Application Support/Gargantua/
-  browser.sqlite                         # profiles, tabs, history, grants, arbitrary data, audit
-  Profiles/<profile-id>/WebKit/...        # WebKit identifier mapping only; native filesはWebKit管理
-  Profiles/<profile-id>/CEF/...           # CEF request-context root
-  Network/cache.sqlite                    # cache metadata
-  Network/bodies/<sha256>                 # content-addressed bodies
+Application Support/Gargantua-v2/
+  Gargantua.sqlite3
+  Profiles/<profile-id>/
+    WebKit/      Chromium/    Dashboards/
+    Extensions/  Downloads/   Workspaces/
+  Workspaces/grants.json
+  automation.json
 ```
 
-単一 file は暗号学的隔離ではないため、Data Service と authorization が強制境界である。profile 別 file sharding は export/delete 性能、database size、threat model が必要性を示した時点で migration を追加する。secret token、private key、raw cookie 値は Keychain に置く。Apple は Keychain を小さな secret の暗号化 storage として提供している（[Keychain Services](https://developer.apple.com/documentation/security/keychain-services)）。
-
-primary DB の論理 table は以下を基準とする。
-
-| table | 主な列 |
-|---|---|
-| `schema_migrations` | `version`, `name`, `checksum`, `applied_at` |
-| `profiles`, `windows`, `tabs` | identity、`profile_id`、query columns、encoded payload |
-| `history` | `id`, `profile_id`, `url`, `title`, `visited_at`, payload |
-| `bookmarks` | `id`, `parent_id`, `title`, `url`, `sort_order`, timestamps |
-| `downloads` | `id`, `tab_id`, `source_url`, destination broker token, state, byte counts |
-| `permission_grants` | principal, scope, resource selector JSON, decision, expiry |
-| `dashboards` | id, entry point, asset revision, schema version |
-| `extensions` | id, format, version, manifest digest, enabled state |
-| `workspaces` | id, bookmark reference, display name, granted operations |
-| `arbitrary_data` | profile、namespace、owner kind/id、key、schema version、payload |
-| `audit_log` | append-only sequence、actor/action/resource/profile/outcome、redacted payload |
-
-任意データは `profile + owner principal + namespace + key` を必須境界にする。raw SQL endpoint は通常 API に出さず、namespace 内の get/list/put/delete と parameterized query DSL を提供する。明示的 developer grant の read-only SQL も別 connection / authorizer / timeout / row limit を通し、Core table と `ATTACH`、PRAGMA、filesystem function を拒否する。
+WebKit の実際の Web データは OS がプロフィール識別子単位で管理します。コアは通常の DB にプライベートの閲覧記録を加えず、同じスキーマのメモリ領域で扱います。通常の遷移ではタブと履歴を同じトランザクションで更新します。詳細は [内部 DB](../../docs/04-data/01-database/README.md) を参照してください。
 
 ## 10. Dashboard
 
@@ -325,7 +295,7 @@ Gargantua.app (UI, no raw DB/file authority)
   └─ WebKit web/content/network processes (WebKit managed)
 ```
 
-初期 repository では actor と独立 executable + JSON-RPC contract を先に成立させる。macOS の強い privilege boundary は NSXPC に移す。XPC は launchd による lifecycle、crash recovery、個別 sandbox、privilege separation を目的としている（[XPC](https://developer.apple.com/documentation/xpc)、[Creating XPC Services](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingXPCServices.html)）。詳細は [ADR-0003-process-and-ipc.md](ADR-0003-process-and-ipc.md)。
+上の構成図はサービスをさらに分離する場合の候補です。現在の macOS は Core/Data を専用の Rust 子プロセスに分離し、CEF のブラウザ側オブジェクトはアプリの UI プロセスで管理します。Windows と Linux はプロフィールごとに CEF ホストを分離します。ネイティブのビューとエンジンのプロセスは別々の寿命を持ちます。
 
 ## 16. 可観測性と失敗設計
 

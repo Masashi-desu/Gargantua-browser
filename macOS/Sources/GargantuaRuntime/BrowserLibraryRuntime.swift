@@ -53,13 +53,7 @@ extension GargantuaRuntime {
             url: url,
             sortOrder: (siblingOrders.max() ?? -1) + 1
         )
-        try await repository.saveBookmark(bookmark)
-        do {
-            try await core.upsertBookmark(bookmark)
-        } catch {
-            try? await repository.deleteBookmark(id: bookmark.id)
-            throw error
-        }
+        try await core.upsertBookmark(bookmark)
         emit(.stateChanged(await core.snapshot()))
         return bookmark
     }
@@ -107,13 +101,7 @@ extension GargantuaRuntime {
             return descendant
         }
         if updatedValues.isEmpty { updatedValues = [bookmark] }
-        try await repository.saveBookmarks(updatedValues)
-        do {
-            try await core.upsertBookmarks(updatedValues)
-        } catch {
-            try? await repository.saveBookmarks(previousValues)
-            throw error
-        }
+        try await core.upsertBookmarks(updatedValues)
         emit(.stateChanged(await core.snapshot()))
     }
 
@@ -127,20 +115,13 @@ extension GargantuaRuntime {
         guard let sourceIndex = siblings.firstIndex(where: { $0.id == id }) else { return }
         let destinationIndex = sourceIndex + offset
         guard siblings.indices.contains(destinationIndex) else { return }
-        let previousValues = siblings
         siblings.swapAt(sourceIndex, destinationIndex)
         let now = Date()
         for index in siblings.indices {
             siblings[index].sortOrder = index
             siblings[index].updatedAt = now
         }
-        try await repository.saveBookmarks(siblings)
-        do {
-            try await core.upsertBookmarks(siblings)
-        } catch {
-            try? await repository.saveBookmarks(previousValues)
-            throw error
-        }
+        try await core.upsertBookmarks(siblings)
         emit(.stateChanged(await core.snapshot()))
     }
 
@@ -148,20 +129,14 @@ extension GargantuaRuntime {
         guard let bookmark = try await repository.bookmark(id: id) else {
             throw BrowserCoreError.missingEntity(kind: "bookmark", id: id.description)
         }
-        try await repository.deleteBookmark(id: id)
-        do {
-            try await core.removeBookmark(id: id)
-        } catch {
-            try? await repository.saveBookmark(bookmark)
-            throw error
-        }
+        try ensureProfileIsActive(bookmark.profileID)
+        try await core.removeBookmark(id: id)
         emit(.stateChanged(await core.snapshot()))
     }
 
     public func clearHistory(profileID: ProfileID) async throws {
         try ensureProfileIsActive(profileID)
         guard await core.profile(id: profileID) != nil else { throw BrowserCoreError.missingProfile(profileID) }
-        try await repository.deleteHistory(profileID: profileID)
         try await core.clearHistory(profileID: profileID)
         emit(.stateChanged(await core.snapshot()))
     }
@@ -198,7 +173,6 @@ extension GargantuaRuntime {
 
     public func saveDownload(_ download: BrowserDownload) async throws {
         try ensureProfileIsActive(download.profileID)
-        try await repository.saveDownload(download)
         try await core.upsertDownload(download)
         emit(.stateChanged(await core.snapshot()))
     }

@@ -113,7 +113,7 @@ enum GargantuaAgentServerMain {
             in: .userDomainMask,
             appropriateFor: nil,
             create: true
-        ).appendingPathComponent("Gargantua", isDirectory: true)
+        ).appendingPathComponent("Gargantua-v2", isDirectory: true)
     }
 
     private static func defaultRoot() throws -> URL {
@@ -122,7 +122,7 @@ enum GargantuaAgentServerMain {
             in: .userDomainMask,
             appropriateFor: nil,
             create: true
-        ).appendingPathComponent("Gargantua-StandaloneAgentServer", isDirectory: true)
+        ).appendingPathComponent("Gargantua-StandaloneAgentServer-v2", isDirectory: true)
     }
 
     private static func canonical(_ url: URL) -> URL {

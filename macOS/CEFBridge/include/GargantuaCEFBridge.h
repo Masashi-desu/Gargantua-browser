@@ -14,7 +14,7 @@ extern "C" {
 #endif
 
 // Stable C boundary between Swift and the separately versioned Objective-C++/CEF helper.
-#define GARGANTUA_CEF_ABI_VERSION 3
+#define GARGANTUA_CEF_ABI_VERSION 4
 
 typedef struct GargantuaCEFHost GargantuaCEFHost;
 typedef struct GargantuaCEFSession GargantuaCEFSession;

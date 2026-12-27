@@ -2,6 +2,10 @@
 
 この文書は最終アーキテクチャを一度に完成したものとして扱わないための実装順序である。各段階は前段の security invariant を弱めず、完了条件を test で示す。
 
+## 現在の構成
+
+[ADR-0006](ADR-0006-rust-core-and-native-hosts.md) で Rust コアを採用し、macOS、iPhone、iPad、Android、Windows、Linux の接続を追加しました。現在の試験範囲は [適合試験](../../docs/06-verification/README.md) にあります。以下は当初の段階計画です。Swift の DB ラッパー、XPC を前提とするコア接続、プロセス間の描画面共有は現在のコアの前提から外しました。
+
 ## Phase 0: Contract / build skeleton
 
 目的: target boundary と共通 model を compile 可能にする。

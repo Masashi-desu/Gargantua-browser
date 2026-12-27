@@ -3,6 +3,9 @@
 状態: Accepted baseline
 最終更新: 2026-07-11
 
+
+> 共通コアの境界を [ADR-0006](ADR-0006-rust-core-and-native-hosts.md) で更新しました。macOS の子プロセスは起動前に署名と識別子、起動後に実行中の署名要件を確認します。専用のパイプだけで接続し、外部の自動操作とコア内部のメソッドを分離します。モバイルの FFI はアプリの権限と障害範囲を共有します。
+
 ## 1. Security goals
 
 Gargantua は browser page、dashboard、extension、local development tool、CLI、MCP agent を一つの app に集約するため、通常 browser より privilege crossing が多い。目標は「便利な local API を trust する」ことではなく、すべての caller を識別し、最小 scope と resource boundary を毎回評価し、結果を監査できることである。

@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import GargantuaCore
 
-private let gargantuaCEFBridgeABIVersion: UInt32 = 3
+private let gargantuaCEFBridgeABIVersion: UInt32 = 4
 
 enum CEFArtifactManifest {
     private static let requiredRuntimeChecks: Set<String> = [
@@ -213,38 +213,35 @@ private final class CEFBridgeHost {
         self.rootCacheURL = rootCacheURL.standardizedFileURL
         sink.host = self
         try FileManager.default.createDirectory(at: self.rootCacheURL, withIntermediateDirectories: true)
-        let logURL = self.rootCacheURL.appendingPathComponent("cef.log")
         let sinkPointer = Unmanaged.passUnretained(sink).toOpaque()
         var created: UnsafeMutableRawPointer?
         let status = library.frameworkURL.path.withCString { frameworkPath in
             library.subprocessURL.path.withCString { subprocessPath in
                 self.rootCacheURL.path.withCString { rootCachePath in
                     "ja".withCString { locale in
-                        logURL.path.withCString { logFile in
-                            var configuration = CEFHostConfiguration(
-                                size: UInt32(MemoryLayout<CEFHostConfiguration>.stride),
-                                abiVersion: gargantuaCEFBridgeABIVersion,
-                                frameworkPath: frameworkPath,
-                                subprocessPath: subprocessPath,
-                                rootCachePath: rootCachePath,
-                                locale: locale,
-                                logFile: logFile
+                        var configuration = CEFHostConfiguration(
+                            size: UInt32(MemoryLayout<CEFHostConfiguration>.stride),
+                            abiVersion: gargantuaCEFBridgeABIVersion,
+                            frameworkPath: frameworkPath,
+                            subprocessPath: subprocessPath,
+                            rootCachePath: rootCachePath,
+                            locale: locale,
+                            logFile: nil
+                        )
+                        return withUnsafePointer(to: &configuration) { configurationPointer in
+                            library.createHost(
+                                UnsafeRawPointer(configurationPointer),
+                                Self.eventCallback,
+                                sinkPointer,
+                                &created
                             )
-                            return withUnsafePointer(to: &configuration) { configurationPointer in
-                                library.createHost(
-                                    UnsafeRawPointer(configurationPointer),
-                                    Self.eventCallback,
-                                    sinkPointer,
-                                    &created
-                                )
-                            }
                         }
                     }
                 }
             }
         }
         guard status == 0, let created else {
-            throw RenderingEngineError.launchFailed("Chromeの初期化に失敗しました (status \(status))")
+            throw RenderingEngineError.launchFailed("Chromium の初期化に失敗しました (status \(status))")
         }
         pointer = created
     }
@@ -302,7 +299,7 @@ private final class CEFBridgeHost {
         guard status == 0, let created,
               let viewPointer = library.nativeView(created) else {
             if let created { library.closeSession(created) }
-            throw RenderingEngineError.launchFailed("Chromeのタブ作成に失敗しました (status \(status))")
+            throw RenderingEngineError.launchFailed("Chromium のタブ作成に失敗しました (status \(status))")
         }
         let view = Unmanaged<NSView>.fromOpaque(viewPointer).takeUnretainedValue()
         let session = ChromiumEngineSession(
@@ -329,7 +326,7 @@ private final class CEFBridgeHost {
             )
         }
         guard status == 0 else {
-            throw RenderingEngineError.launchFailed("Chromeの操作に失敗しました (status \(status))")
+            throw RenderingEngineError.launchFailed("Chromium の操作に失敗しました (status \(status))")
         }
     }
 
@@ -366,7 +363,7 @@ public final class ChromiumEngineAdapter: RenderingEngineAdapter, RenderingEngin
     public let descriptor: EngineDescriptor
     public var isAvailable: Bool { library != nil && !isShuttingDown }
     public var unavailabilityReason: String? {
-        isAvailable ? nil : "このGargantuaではChromeを利用できません。"
+        isAvailable ? nil : "このGargantuaではChromium を利用できません。"
     }
 
     public init() {
@@ -375,7 +372,7 @@ public final class ChromiumEngineAdapter: RenderingEngineAdapter, RenderingEngin
         var capabilities: Set<EngineCapability> = [
             .developerTools, .pageAutomation, .screenshots, .processInspection,
             .nativeSurface, .javaScriptEvaluation, .proxyConfiguration,
-            .persistentProfileStorage, .ephemeralProfileStorage,
+            .persistentProfileStorage, .ephemeralProfileStorage, .mediaCapturePermissions, .downloads,
             .dashboardRendering, .dashboardAPI,
         ]
         if library?.supportsChromiumExtensionLoading == true {
@@ -383,8 +380,8 @@ public final class ChromiumEngineAdapter: RenderingEngineAdapter, RenderingEngin
         }
         descriptor = EngineDescriptor(
             id: .chromium,
-            displayName: "Chrome",
-            version: library.map { "Chrome \($0.chromiumVersion)" } ?? "Chrome unavailable",
+            displayName: "Chromium",
+            version: library.map { "Chromium \($0.chromiumVersion)" } ?? "Chromium unavailable",
             capabilities: capabilities,
             pluginIdentifier: "org.gargantua.engine.chromium.cef"
         )
@@ -392,13 +389,13 @@ public final class ChromiumEngineAdapter: RenderingEngineAdapter, RenderingEngin
 
     public func makeSession(configuration: EngineSessionConfiguration) async throws -> any RenderingEngineSession {
         guard !isShuttingDown, let library else {
-            throw RenderingEngineError.unavailable(unavailabilityReason ?? "Chromeを利用できません。")
+            throw RenderingEngineError.unavailable(unavailabilityReason ?? "Chromium を利用できません。")
         }
         let expectedRoot = configuration.storageRoot.deletingLastPathComponent().standardizedFileURL
         let host: CEFBridgeHost
         if let existing = self.host {
             guard existing.rootCacheURL == expectedRoot else {
-                throw RenderingEngineError.launchFailed("Chromeのプロフィール保存領域が一致しません")
+                throw RenderingEngineError.launchFailed("Chromium のプロフィール保存領域が一致しません")
             }
             host = existing
         } else {
@@ -426,6 +423,15 @@ private struct CEFBridgeEvent: Decodable {
     var message: String?
     var progress: Double?
     var isRedirect: Bool?
+    var safeGET: Bool?
+    var origin: String?
+    var camera: Bool?
+    var microphone: Bool?
+    var filename: String?
+    var mimeType: String?
+    var total: Int64?
+    var received: Int64?
+    var state: String?
     var callId: String?
     var method: String?
     var arguments: JSONValue?
@@ -434,7 +440,8 @@ private struct CEFBridgeEvent: Decodable {
 
 @MainActor
 public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfaceProviding,
-    DashboardAPIEngineSession, EngineDeveloperToolsPresenting, ChromiumExtensionLoadingSession {
+    DashboardAPIEngineSession, EngineDeveloperToolsPresenting, ChromiumExtensionLoadingSession,
+    EngineMediaPermissionContextProviding {
     public let sessionID = UUID()
     public let engineID: RenderingEngineID = .chromium
     public let configuration: EngineSessionConfiguration
@@ -442,6 +449,18 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
     public let nativeView: NSView?
     public weak var dashboardAPIHandler: (any DashboardAPIHandling)?
     public var isDashboardAPIEnabled = false
+    public weak var permissionHandler: (any EnginePermissionHandling)?
+    public weak var downloadHandler: (any EngineDownloadHandling)?
+    public private(set) var navigationGeneration: UInt64 = 0
+
+    private struct Download {
+        let request: EngineDownloadRequest
+        let lease: EngineDownloadLease
+    }
+
+    private var downloads: [String: Download] = [:]
+    private var pendingFiles: Set<String> = []
+    private var committedURL: URL?
 
     private let identifier: String
     private let pointer: UnsafeMutableRawPointer
@@ -490,7 +509,8 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
             pendingNavigation = EngineNavigation(
                 url: current.url,
                 transition: .reload,
-                historyPolicy: current.historyPolicy
+                historyPolicy: current.historyPolicy,
+                replaySafety: current.replaySafety
             )
         }
         try host.send(["command": "reload"], to: pointer)
@@ -523,7 +543,7 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
                     try? await Task.sleep(for: .seconds(15))
                     self?.failEvaluation(
                         requestID,
-                        with: RenderingEngineError.launchFailed("ChromeでJavaScriptの実行がタイムアウトしました")
+                        with: RenderingEngineError.launchFailed("Chromium でJavaScriptの実行がタイムアウトしました")
                     )
                 }
             } catch {
@@ -632,7 +652,13 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
             continuation.resume(throwing: RenderingEngineError.sessionClosed)
         }
         pendingExtensionResets.removeAll()
+        invalidatePermissions(closing: true)
         host.closeSession(identifier: identifier, pointer: pointer)
+        let jobs = downloads.values
+        downloads.removeAll()
+        for job in jobs {
+            await downloadHandler?.downloadDidCancel(job.request, leaseToken: job.lease.leaseToken, resumeData: nil)
+        }
         eventHandler?(.stateChanged(.closed))
     }
 
@@ -648,11 +674,14 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
                 if source != url { navigation.redirectChain.append(source) }
                 navigation.url = url
                 navigation.transition = .redirect
+                if event.safeGET != true { navigation.replaySafety = .prohibited }
                 activeNavigation = navigation
                 eventHandler?(.navigationRedirected(logicalNavigation(navigation), from: logicalURL(for: source)))
             } else {
+                invalidatePermissions()
                 var navigation = pendingNavigation ?? EngineNavigation(url: url)
                 navigation.url = url
+                if event.safeGET != true { navigation.replaySafety = .prohibited }
                 pendingNavigation = nil
                 activeNavigation = navigation
                 eventHandler?(.navigationStarted(logicalNavigation(navigation)))
@@ -661,6 +690,7 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
             guard var navigation = activeNavigation ?? pendingNavigation else { return }
             if let url = event.url.flatMap(URL.init(string:)) { navigation.url = url }
             activeNavigation = navigation
+            committedURL = navigation.url
             eventHandler?(.navigationCommitted(logicalNavigation(navigation)))
         case "navigationFinished":
             guard var navigation = activeNavigation ?? pendingNavigation else { return }
@@ -672,7 +702,7 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
             var navigation = activeNavigation ?? pendingNavigation
             if let url = event.url.flatMap(URL.init(string:)) { navigation?.url = url }
             pendingNavigation = nil
-            eventHandler?(.navigationFailed(navigation.map(logicalNavigation), message: event.message ?? "Chromeでページを開けませんでした"))
+            eventHandler?(.navigationFailed(navigation.map(logicalNavigation), message: event.message ?? "Chromium でページを開けませんでした"))
         case "titleChanged":
             if let title = event.title {
                 eventHandler?(.titleChanged(title, navigationID: activeNavigation?.id))
@@ -681,15 +711,22 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
             if let progress = event.progress { eventHandler?(.progressChanged(progress)) }
         case "popupRequested":
             if let url = event.url.flatMap(URL.init(string:)) { eventHandler?(.popupRequested(url)) }
+        case "mediaRequest":
+            handleMedia(event)
+        case "downloadRequest":
+            beginDownload(event)
+        case "downloadState":
+            updateDownload(event)
         case "processTerminated":
-            eventHandler?(.processTerminated(reason: event.message ?? "Chromeのタブが終了しました"))
+            invalidatePermissions()
+            eventHandler?(.processTerminated(reason: event.message ?? "Chromium のタブが終了しました"))
         case "response":
             guard let requestID = event.requestId,
                   let continuation = pendingEvaluations.removeValue(forKey: requestID) else { return }
             if event.success == true {
                 continuation.resume(returning: event.value ?? .null)
             } else {
-                continuation.resume(throwing: RenderingEngineError.launchFailed(event.error ?? "ChromeでJavaScriptを実行できませんでした"))
+                continuation.resume(throwing: RenderingEngineError.launchFailed(event.error ?? "Chromium でJavaScriptを実行できませんでした"))
             }
         case "extensionStateResponse":
             guard let requestID = event.requestId,
@@ -784,6 +821,123 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
         case let .string(value): value
         case let .array(value): value.map(foundationValue)
         case let .object(value): value.mapValues(foundationValue)
+        }
+    }
+}
+
+extension ChromiumEngineSession {
+    public func isMediaCapturePermissionContextCurrent(_ request: EngineMediaPermissionRequest) -> Bool {
+        !isClosed && configuration.dashboard == nil &&
+            request.sessionID == sessionID && request.engineID == engineID &&
+            request.profileID == configuration.profileID && request.tabID == configuration.tabID &&
+            request.navigationGeneration == navigationGeneration && request.isTopLevelSameOriginRequest &&
+            committedURL.flatMap(EngineWebOrigin.init(url:)) == request.topLevelOrigin
+    }
+
+    private func invalidatePermissions(closing: Bool = false) {
+        navigationGeneration &+= 1
+        committedURL = nil
+        pendingFiles.removeAll()
+        permissionHandler?.mediaCapturePermissionContextDidChange(
+            sessionID: sessionID, tabID: configuration.tabID,
+            navigationGeneration: closing ? nil : navigationGeneration
+        )
+    }
+
+    private func handleMedia(_ event: CEFBridgeEvent) {
+        guard let id = event.requestId else { return }
+        func respond(_ approved: Bool) {
+            guard !isClosed else { return }
+            try? host.send(["command": "mediaDecision", "requestId": id, "approved": approved], to: pointer)
+        }
+        var kinds = Set<EngineMediaCaptureKind>()
+        if event.camera == true { kinds.insert(.camera) }
+        if event.microphone == true { kinds.insert(.microphone) }
+        guard !kinds.isEmpty, let permissionHandler,
+              let sender = event.origin.flatMap(URL.init(string:)).flatMap(EngineWebOrigin.init(url:)),
+              let frame = event.url.flatMap(URL.init(string:)).flatMap(EngineWebOrigin.init(url:)),
+              sender.scheme == "https", sender == frame,
+              committedURL.flatMap(EngineWebOrigin.init(url:)) == frame else {
+            respond(false)
+            return
+        }
+        let request = EngineMediaPermissionRequest(
+            sessionID: sessionID, tabID: configuration.tabID, profileID: configuration.profileID,
+            engineID: engineID, topLevelOrigin: frame, requestingOrigin: sender,
+            isMainFrame: true, navigationGeneration: navigationGeneration, kinds: kinds
+        )
+        Task { @MainActor in
+            let answer = await permissionHandler.decideMediaCapturePermission(for: request)
+            respond(answer == .grant && isMediaCapturePermissionContextCurrent(request))
+        }
+    }
+
+    private func beginDownload(_ event: CEFBridgeEvent) {
+        guard let id = event.requestId else { return }
+        func reject() {
+            guard !isClosed else { return }
+            try? host.send(["command": "downloadDecision", "requestId": id], to: pointer)
+        }
+        guard !configuration.isEphemeral, configuration.dashboard == nil, let downloadHandler,
+              let url = event.url.flatMap(URL.init(string:)), EngineWebOrigin(url: url) != nil,
+              pendingFiles.insert(id).inserted else {
+            reject()
+            return
+        }
+        let name = String((event.filename ?? "").unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && !"/\\:\u{202e}\u{202d}".unicodeScalars.contains($0)
+        }.prefix(60)).trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        let request = EngineDownloadRequest(
+            sessionID: sessionID, engineID: engineID, tabID: configuration.tabID,
+            profileID: configuration.profileID, sourceURL: url, suggestedFilename: name.isEmpty ? "download" : name,
+            expectedByteCount: event.total.flatMap { $0 > 0 ? $0 : nil }, mimeType: event.mimeType
+        )
+        Task { @MainActor in
+            guard !isClosed, pendingFiles.contains(id) else { reject(); return }
+            guard let lease = await downloadHandler.lease(for: request) else {
+                pendingFiles.remove(id)
+                reject()
+                return
+            }
+            guard !isClosed, pendingFiles.remove(id) != nil, lease.downloadID == request.id,
+                  lease.expiresAt > Date(), lease.stagingURL.isFileURL else {
+                reject()
+                await downloadHandler.downloadDidCancel(request, leaseToken: lease.leaseToken, resumeData: nil)
+                return
+            }
+            downloads[id] = Download(request: request, lease: lease)
+            do {
+                try host.send(["command": "downloadDecision", "requestId": id,
+                               "stagingPath": lease.stagingURL.path], to: pointer)
+            } catch {
+                downloads.removeValue(forKey: id)
+                await downloadHandler.downloadDidCancel(request, leaseToken: lease.leaseToken, resumeData: nil)
+            }
+        }
+    }
+
+    private func updateDownload(_ event: CEFBridgeEvent) {
+        guard let id = event.requestId, let downloadHandler, let state = event.state else { return }
+        if state != "downloading" { pendingFiles.remove(id) }
+        guard let job = downloads[id] else { return }
+        if state != "downloading" { downloads.removeValue(forKey: id) }
+        let token = job.lease.leaseToken
+        Task { @MainActor in
+            switch state {
+            case "downloading":
+                await downloadHandler.download(
+                    job.request, leaseToken: token, didProgressTo: max(0, event.received ?? 0),
+                    totalBytes: event.total.flatMap { $0 > 0 ? $0 : nil }
+                )
+            case "completed":
+                await downloadHandler.downloadDidFinish(job.request, leaseToken: token)
+            case "cancelled":
+                await downloadHandler.downloadDidCancel(job.request, leaseToken: token, resumeData: nil)
+            default:
+                await downloadHandler.download(
+                    job.request, leaseToken: token, didFail: "Chromium のダウンロードが中断されました。", resumeData: nil
+                )
+            }
         }
     }
 }

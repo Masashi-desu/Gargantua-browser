@@ -1,9 +1,10 @@
 # Gargantua macOS 設計文書
 
-このディレクトリは、macOS 初期実装と将来の Windows / Linux / mobile 実装が共有する境界を定義する。コードが文書と異なる場合、未完了のロードマップ項目なのか、ADR を更新すべき設計変更なのかをレビューで明示する。
+macOS 固有の境界と設計判断を記録します。現在の共通コアと各 OS の配置は [ADR-0006](ADR-0006-rust-core-and-native-hosts.md) と [マルチデバイス設計](../../docs/README.md) にまとめています。履歴として残す ADR のうち、当初の言語、IPC と永続化の決定は ADR-0006 で更新しました。
 
 ## 文書一覧
 
+- [ADR-0006](ADR-0006-rust-core-and-native-hosts.md)　共通 Rust コア、各 OS の接続、復旧と適合試験
 - [Architecture.md](Architecture.md): 全体構成、モジュール境界、主要フロー、データモデル
 - [ADR-0001-platform.md](ADR-0001-platform.md): Swift / AppKit / SwiftUI と Browser Core の選定
 - [ADR-0002-chromium.md](ADR-0002-chromium.md): Chromium 組み込み方式として CEF を選ぶ理由

@@ -30,6 +30,28 @@ struct BrowserShellView: View {
             }
         }
         .animation(profileTransitionAnimation, value: model.showProfileChooser)
+        .sheet(item: $model.newTabEngineChoice) { choice in
+            VStack(alignment: .leading, spacing: 16) {
+                Text("「\(choice.profileName)」で新しいタブを開く")
+                    .font(.headline)
+                Text(choice.reason)
+                Text("今回だけ使用するブラウザを選択してください。保存済みのタブと標準ブラウザの設定はそのまま残ります。")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("キャンセル", role: .cancel) { model.newTabEngineChoice = nil }
+                        .keyboardShortcut(.cancelAction)
+                    Spacer()
+                    ForEach(choice.candidates, id: \.id) { engine in
+                        Button("\(engine.displayName) で開く") {
+                            Task { await model.chooseNewTabEngine(engine.id, for: choice) }
+                        }
+                    }
+                }
+            }
+            .padding(24)
+            .frame(width: 456)
+        }
         .sheet(item: $model.pendingExternalOpen) { pending in
             ExternalOpenChooserView(pending: pending)
                 .environmentObject(model)
@@ -177,8 +199,16 @@ struct BrowserShellView: View {
         Button {
             model.showProfileChooser = true
         } label: {
-            ProfileAvatarBadge(profile: model.activeProfile, size: 28)
-                .contentShape(Rectangle())
+            if model.activeProfile?.isEphemeral == true {
+                Image(systemName: "lock.shield.fill")
+                    .foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .background(Color.indigo, in: Circle())
+                    .accessibilityLabel("プライベート閲覧中")
+            } else {
+                ProfileAvatarBadge(profile: model.activeProfile, size: 28)
+                    .contentShape(Rectangle())
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("プロフィールを選択")
@@ -196,6 +226,12 @@ struct BrowserShellView: View {
             .foregroundStyle(.secondary)
             .frame(width: 24, height: 24)
 
+            if model.activeProfile?.isEphemeral == true {
+                Label("プライベート", systemImage: "lock.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.indigo)
+                    .fixedSize()
+            }
             addressField
 
             Button { Task { await model.toggleBookmark() } } label: {
@@ -204,35 +240,54 @@ struct BrowserShellView: View {
             }
             .buttonStyle(.plain)
             .frame(width: 24, height: 24)
-            .disabled(!isBookmarkable)
+            .disabled(!isBookmarkable || model.activeProfile?.isEphemeral == true)
             .help(model.selectedBookmark == nil ? "ブックマークに追加" : "ブックマークを削除")
 
-            Menu {
-                ForEach(model.availableEngines, id: \.id) { engine in
-                    Button {
-                        Task { await model.switchEngine(to: engine.id) }
-                    } label: {
-                        if engine.id == model.selectedTab?.engineID {
-                            Label(engine.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(engine.displayName)
+            if let plan = model.cancellableEngineSwitch {
+                Button {
+                    Task { await model.cancelEngineSwitch(plan) }
+                } label: {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("切替を中止")
+                        Image(systemName: "xmark")
+                    }
+                    .font(.caption)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+                }
+                .fixedSize()
+                .buttonStyle(.plain)
+                .help("切り替えを中止して元のページを保持")
+            } else {
+                Menu {
+                    ForEach(model.availableEngines, id: \.id) { engine in
+                        Button {
+                            Task { await model.switchEngine(to: engine.id) }
+                        } label: {
+                            if engine.id == model.selectedTab?.engineID {
+                                Label(engine.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(engine.displayName)
+                            }
                         }
                     }
+                    Divider()
+                    Text("このタブを選択したブラウザで開き直します")
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: model.selectedTab?.engineID == .chromium ? "circle.hexagongrid" : "safari")
+                        Text(engineShortName)
+                    }
+                    .font(.caption)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
                 }
-                Divider()
-                Text("このタブを選択したブラウザで開き直します")
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: model.selectedTab?.engineID == .chromium ? "circle.hexagongrid" : "safari")
-                    Text(engineShortName)
-                }
-                .font(.caption)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
-                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+                .menuStyle(.borderlessButton)
+                .fixedSize()
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
 
             Button {
                 model.openSettingsTab()
@@ -243,6 +298,7 @@ struct BrowserShellView: View {
                     .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
+            .disabled(model.activeProfile?.isEphemeral == true)
             .accessibilityLabel("設定を開く")
             .help("設定を開く")
         }
@@ -292,6 +348,13 @@ struct BrowserShellView: View {
         if model.isSettingsTabSelected {
             GargantuaSettingsView()
                 .environmentObject(model)
+        } else if model.activeProfile?.isEphemeral == true, model.selectedTab?.url == nil {
+            ContentUnavailableView(
+                "プライベートブラウズ",
+                systemImage: "lock.shield.fill",
+                description: Text("上のアドレス欄から検索や移動ができます。\n最後のプライベートタブを閉じると、\n履歴とサイトデータを破棄します。")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let session = model.selectedSession {
             EngineContentView(session: session)
                 .id(session.sessionID)
@@ -378,7 +441,7 @@ struct BrowserShellView: View {
     }
 
     private var engineShortName: String {
-        model.selectedTab?.engineID == .chromium ? "Chrome" : "WebKit"
+        model.selectedTab?.engineID == .chromium ? "Chromium" : "WebKit"
     }
 
     private var isBookmarkable: Bool {

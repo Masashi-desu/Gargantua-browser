@@ -1,0 +1,129 @@
+name: Multi-device
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Validate the common core and both transports
+        run: |
+          rustup update stable --no-self-update
+          rustup component add rustfmt clippy
+          cargo fmt --all --check
+          cargo test --locked --workspace
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Check the minimum Rust version and the engine pins
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal --no-self-update
+          cargo +1.90.0 check --locked --workspace --all-targets
+          python3 tools/engines/check.py
+          python3 -m unittest discover -s tools/engines
+      - name: Validate the architecture site
+        run: |
+          npm ci
+          npm run test:doc
+
+  apple-mobile:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Build the Rust core and the iOS application
+        working-directory: iOS
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          make check
+          make packages
+          python3 scripts/test-devices.py --archive .build/packages/Gargantua-iOS-Simulator-arm64-x86_64.zip
+      - name: Verify WebKit on iPhone and iPad
+        working-directory: iOS
+        run: make test-devices
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Install the SDK, NDK and an isolated test image
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android x86_64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37.2" "build-tools;37.0.0" "ndk;29.0.14206865" \
+            "platform-tools" "emulator" "system-images;android-36;default;x86_64"
+      - name: Check JNI, GeckoView, the APK and release bundle
+        run: |
+          ./gradlew --no-daemon :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:bundleRelease
+          python3 scripts/verify-packages.py
+      - name: Exercise phone and tablet layouts
+        run: |
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
+          ./scripts/test-devices.sh
+
+  desktop:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux64
+          - runner: ubuntu-24.04-arm
+            platform: linuxarm64
+          - runner: windows-2025
+            platform: windows64
+            arch: x64
+            triple: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            platform: windowsarm64
+            arch: ARM64
+            triple: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Install CEF dependencies and a private X display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build libgtk-3-dev libx11-dev libnss3 libasound2t64 libgbm1 libxss1 libxtst6 \
+            apparmor xvfb xauth xdotool dbus-x11 fonts-noto-cjk
+      - name: Build Linux, check the package and exercise the sandboxed browser
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S desktop -B build -G Ninja
+          cmake --build build --parallel 3
+          sudo cmake --install build --prefix /opt/gargantua
+          python3 desktop/tests/verify.py /opt/gargantua ${{ matrix.platform }}
+          sudo apparmor_parser -r /opt/gargantua/share/apparmor/gargantua.apparmor
+          desktop/tests/linux-smoke.sh /opt/gargantua/gargantua
+      - name: Build Windows with the CEF sandbox bootstrap
+        if: runner.os == 'Windows'
+        run: |
+          rustup target add ${{ matrix.triple }}
+          cargo test --locked -p gargantua-desktop --target ${{ matrix.triple }}
+          cmake -S desktop -B build -A ${{ matrix.arch }} -DGARGANTUA_RUST_TARGET=${{ matrix.triple }}
+          cmake --build build --config Release --parallel 3
+          cmake --install build --config Release --prefix dist
+      - name: Check Windows package and exercise native navigation
+        if: runner.os == 'Windows'
+        run: |
+          python desktop/tests/verify.py dist ${{ matrix.platform }}
+          python desktop/tests/smoke.py dist/gargantua.exe

@@ -1,0 +1,332 @@
+"""Launch the packaged browser against a disposable loopback-only test origin."""
+from __future__ import annotations
+
+import contextlib
+import http.server
+import json
+import os
+from pathlib import Path
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+IS_WINDOWS = sys.platform == "win32"
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    posted = 0
+    replayed = 0
+
+    def do_POST(self) -> None:
+        if self.path != "/posted":
+            self.send_error(400)
+            return
+        Site.posted += 1
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<!doctype html><title>post-result</title><p>Recorded</p>")
+
+    def do_GET(self) -> None:
+        if self.path == "/favicon.ico":
+            self.send_error(404)
+            return
+        title = "cookie-present" if "separate=yes" in self.headers.get("Cookie", "") else "cookie-empty"
+        if self.path == "/write":
+            title = "test-site"
+        body = f'<!doctype html><title>{title}</title><h1>{title}</h1><a href="/read">read</a>'.encode()
+        if self.path == "/form":
+            body = (b'<!doctype html><form method="post" action="/posted">'
+                    b'<input type="hidden" name="token" value="form-test"></form>'
+                    b'<script>document.forms[0].submit()</script>')
+        if self.path == "/posted":
+            Site.replayed += 1
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if self.path == "/write":
+            self.send_header("Set-Cookie", "separate=yes; Path=/; Max-Age=3600; SameSite=Lax")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args) -> None:
+        pass
+
+
+def wait_for(name, condition, timeout=20):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        value = condition()
+        if value:
+            return value
+        time.sleep(0.08)
+    if not IS_WINDOWS and os.environ.get("GARGANTUA_TEST_DISPLAY"):
+        print("Browser windows:", windows(), file=sys.stderr)
+    raise AssertionError("timed out: " + name)
+
+
+def rows(home: Path, table: str):
+    path = home / "Browser.sqlite3"
+    if not path.is_file():
+        return []
+    with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (table,)).fetchone():
+            return []
+        return [json.loads(record[0]) for record in db.execute("SELECT payload FROM " + table)]
+
+
+def xdo(*args, check=True):
+    return subprocess.run(["xdotool", *args], check=check, capture_output=True, text=True).stdout.strip()
+
+
+def windows():
+    ids = xdo("search", "--onlyvisible", "--name", "Gargantua", check=False).splitlines()
+    return {window: xdo("getwindowname", window, check=False) for window in ids}
+
+
+def focus(title):
+    window = wait_for(title, lambda: next((w for w, name in windows().items() if title in name), None))
+    xdo("windowfocus", "--sync", window)
+    return window
+
+
+def key(shortcut):
+    xdo("key", "--clearmodifiers", shortcut)
+
+
+def enter(text):
+    xdo("type", "--delay", "5", text)
+    key("Return")
+
+
+def navigate(url):
+    key("ctrl+l")
+    enter(url)
+
+
+def children(parent: int):
+    path = Path(f"/proc/{parent}/task/{parent}/children")
+    return {int(pid) for pid in path.read_text().split()}
+
+
+def sandboxed_renderer(host: int) -> bool:
+    """Verify the kernel view of a live descendant, not just requested CEF flags."""
+    pending, seen = [host], set()
+    while pending:
+        pid = pending.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        proc = Path(f"/proc/{pid}")
+        try:
+            # A Chromium zygote can rewrite argv into a single process title.
+            args = (proc / "cmdline").read_bytes().replace(b"\0", b" ").split()
+            if b"--type=renderer" in args:
+                if b"--no-sandbox" in args or b"--disable-seccomp-filter-sandbox" in args:
+                    raise AssertionError("Renderer sandbox disabled")
+                values = {key: value.strip() for key, _, value in (
+                    line.partition(":") for line in (proc / "status").read_text().splitlines()
+                )}
+                if values.get("NoNewPrivs") == "1" and values.get("Seccomp") == "2":
+                    return True
+                continue
+            for thread in (proc / "task").iterdir():
+                try:
+                    pending.extend(map(int, (thread / "children").read_text().split()))
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    return False
+
+
+def windows_close_own_window(pid: int) -> bool:
+    # Only used on a dedicated Windows CI runner. No global keys or mouse events.
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    children_json = subprocess.check_output(
+        ["powershell.exe", "-NoProfile", "-Command",
+         f"@(Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid}' | "
+         "Where-Object Name -EQ 'gargantua-host.exe' | Select-Object -ExpandProperty ProcessId) "
+         "| ConvertTo-Json -Compress"], text=True).strip()
+    if not children_json:
+        return False
+    own = json.loads(children_json)
+    own = own if isinstance(own, list) else [own]
+    closed = []
+
+    @callback
+    def close(handle, _data):
+        process_id = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(handle, ctypes.byref(process_id))
+        label = ctypes.create_unicode_buffer(512)
+        if process_id.value in own and user32.IsWindowVisible(handle):
+            user32.GetWindowTextW(handle, label, len(label))
+            if "test-site" in label.value and "Gargantua" in label.value:
+                closed.append(bool(user32.PostMessageW(handle, 0x0010, 0, 0)))
+        return True
+
+    user32.EnumWindows(close, 0)
+    return any(closed)
+
+
+def linux_flow(app, root, base):
+    focus("test-site")
+    first, = children(app.pid)
+    wait_for("sandboxed renderer", lambda: sandboxed_renderer(first))
+    # Close the initial empty tab and keep the explicitly opened page.
+    key("ctrl+Tab")
+    focus("新しいタブ")
+    key("ctrl+w")
+    wait_for("only the external tab remains", lambda: len(rows(root, "tabs")) == 1)
+    focus("test-site")
+    key("ctrl+d")
+    wait_for("bookmark", lambda: len(rows(root, "bookmarks")) == 1)
+    # External URLs with no approved default must stay uncommitted until
+    # the selected profile sends the corresponding one-use choice ID back.
+    run_another(app.args[0], root, base + "/external")
+    assert not any((row.get("url") or "").endswith("/external") for row in rows(root, "tabs"))
+    focus("test-site")
+    key("ctrl+shift+o")
+    xdo("key", "--delay", "120", "Down", "Return")
+    focus("cookie-present")
+    assert len(children(app.pid)) == 1
+    key("ctrl+w")
+    wait_for("closed the external URL", lambda: len(rows(root, "tabs")) == 1)
+    focus("test-site")
+    key("ctrl+t")
+    wait_for("second tab", lambda: len(rows(root, "tabs")) == 2)
+    focus("新しいタブ")
+    navigate(base + "/read")
+    focus("cookie-present")
+    key("ctrl+w")
+    wait_for("only the original tab remains", lambda: len(rows(root, "tabs")) == 1)
+    focus("test-site")
+    key("ctrl+shift+n")
+    focus("プライベート")
+    navigate(base + "/not-persistent-947")
+    focus("cookie-empty")
+    assert len(rows(root, "profiles")) == 1
+    assert len(rows(root, "tabs")) == 1
+    assert len(children(app.pid)) == 2
+    key("ctrl+w")
+    wait_for("private engine data erased", lambda: not list((root / "Transient").iterdir()))
+    wait_for("original host unchanged", lambda: children(app.pid) == {first})
+    assert b"not-persistent-947" not in (root / "Browser.sqlite3").read_bytes()
+    focus("test-site")
+    key("ctrl+n")
+    # A focus regression must never turn a test profile name into a search query.
+    profile_name = base.removeprefix("http://")
+    enter(profile_name)
+    focus(profile_name)
+    navigate(base + "/other")
+    focus("cookie-empty")
+    wait_for("committed second profile", lambda: any(t["title"] == "cookie-empty"
+             and t["replaySafety"] == "safeGET" for t in rows(root, "tabs")))
+    other, = children(app.pid) - {first}
+    assert Path(f"/proc/{other}/exe").resolve().name == "gargantua-host"
+    history = {v["id"] for v in rows(root, "history")}
+    revision = next(t["revision"] for t in rows(root, "tabs") if t["title"] == "cookie-empty")
+    os.kill(other, signal.SIGKILL)
+    wait_for("isolated host restarted", lambda: len(children(app.pid)) == 2
+             and other not in children(app.pid) and first in children(app.pid))
+    focus("cookie-empty")
+    wait_for("document restored", lambda: any(t["title"] == "cookie-empty" and
+             t["revision"] > revision and t["loadingState"] == "complete" for t in rows(root, "tabs")))
+    restored, = children(app.pid) - {first}
+    wait_for("sandbox after crash", lambda: sandboxed_renderer(restored))
+    assert {v["id"] for v in rows(root, "history")} == history
+    navigate(base + "/form")
+    focus("post-result")
+    wait_for("POST must not be replayed", lambda: any(t["title"] == "post-result" and
+             t["replaySafety"] == "requiresUserConfirmation" for t in rows(root, "tabs")))
+    key("ctrl+q")
+    wait_for("one window left", lambda: children(app.pid) == {first})
+    lab = next(p for p in rows(root, "profiles") if p["name"] == profile_name)
+    run_another(app.args[0], root, "--profile", lab["id"])
+    focus("/posted")
+    assert Site.posted == 1 and Site.replayed == 0
+    key("ctrl+q")
+    wait_for("second profile window closed", lambda: children(app.pid) == {first})
+    focus("test-site")
+    xdo("key", "ctrl+q", check=False)
+
+
+def run_another(exe: str, home: Path, *args: str):
+    subprocess.run([exe, *args], env=dict(os.environ, GARGANTUA_HOME=str(home)),
+                   check=True, timeout=10)
+
+
+def run(exe: Path):
+    if not IS_WINDOWS:
+        if not os.environ.get("GARGANTUA_TEST_DISPLAY") or windows():
+            raise RuntimeError("Use the dedicated Xvfb wrapper.")
+    elif os.environ.get("CI") != "true":
+        raise RuntimeError("Windows smoke runs on dedicated CI only.")
+    with tempfile.TemporaryDirectory(prefix="gargantua-smoke-") as folder, \
+            http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+        home = Path(folder)
+        base = "http://127.0.0.1:" + str(site.server_port)
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        try:
+            revision = 0
+            history = set()
+            for start in [True, False]:
+                command = [str(exe)]
+                process = subprocess.Popen(command, env=dict(os.environ, GARGANTUA_HOME=folder))
+                try:
+                    if start:
+                        profile = wait_for("profile", lambda: rows(home, "profiles"), 40)[0]
+                        wait_for("initial tab", lambda: rows(home, "tabs"))
+                        run_another(str(exe), home, "--profile", profile["id"], base + "/write")
+
+                    def loaded():
+                        if process.poll() is not None:
+                            raise RuntimeError(f"Browser exited with {process.returncode}")
+                        return any(t["revision"] > revision and t["title"] == "test-site" and t["loadingState"] == "complete"
+                                   for t in rows(home, "tabs"))
+
+                    wait_for("committed test page", loaded, 40)
+                    if not start:
+                        assert history == {v["id"] for v in rows(home, "history")}
+                    if IS_WINDOWS:
+                        wait_for("Windows native browser window", lambda: windows_close_own_window(process.pid))
+                    elif start:
+                        linux_flow(process, home, base)
+                    else:
+                        focus("test-site")
+                        assert len(rows(home, "bookmarks")) == 1
+                        assert len(rows(home, "profiles")) == 2
+                        xdo("key", "ctrl+q", check=False)
+                    if process.wait(timeout=20) != 0:
+                        raise RuntimeError(f"Browser exited with {process.returncode}")
+                    if start:
+                        revision = next(t["revision"] for t in rows(home, "tabs") if t["title"] == "test-site")
+                        history = {v["id"] for v in rows(home, "history")}
+                        assert history
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        process.wait(timeout=10)
+            if not IS_WINDOWS:
+                assert Site.posted == 1 and Site.replayed == 0
+            print("PASS: real CEF page, activation, persistence, shutdown and restart")
+        finally:
+            site.shutdown()
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]).resolve(strict=True))

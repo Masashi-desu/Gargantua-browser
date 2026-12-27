@@ -1,0 +1,32 @@
+[workspace]
+members = ["core/contracts", "core/domain", "core/store", "core/runtime", "core/bridge", "desktop/supervisor"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.90"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+gargantua-contracts = { path = "core/contracts" }
+gargantua-domain = { path = "core/domain" }
+gargantua-store = { path = "core/store" }
+gargantua-runtime = { path = "core/runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+url = "2.5"
+uuid = { version = "1", features = ["v4", "serde"] }
+rusqlite = { version = "0.44", default-features = false, features = ["cache"] }
+tempfile = "3"
+sha2 = "0.11"
+libc = "0.2"
+
+
+[profile.dev]
+debug = 1
+
+[profile.release]
+strip = "debuginfo"
+lto = "thin"
+codegen-units = 4

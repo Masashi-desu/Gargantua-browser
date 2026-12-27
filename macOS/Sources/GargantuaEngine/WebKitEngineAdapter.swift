@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import GargantuaCore
+import GargantuaWebKit
 import Network
 import WebKit
 
@@ -86,7 +87,7 @@ public final class WebKitEngineAdapter: RenderingEngineAdapter, RenderingEngineA
                 ephemeralStores[configuration.profileID] = existing
                 dataStore = existing.store
             } else {
-                dataStore = .nonPersistent()
+                dataStore = WebKitProfileStorage.makeStore(profileID: configuration.profileID.rawValue, ephemeral: true)
                 ephemeralStores[configuration.profileID] = EphemeralStoreEntry(
                     store: dataStore,
                     proxy: configuration.proxy,
@@ -97,7 +98,7 @@ public final class WebKitEngineAdapter: RenderingEngineAdapter, RenderingEngineA
                 self?.releaseEphemeralStore(for: configuration.profileID)
             }
         } else {
-            dataStore = WKWebsiteDataStore(forIdentifier: configuration.profileID.rawValue)
+            dataStore = WebKitProfileStorage.makeStore(profileID: configuration.profileID.rawValue, ephemeral: false)
             closeHandler = nil
         }
         return WebKitEngineSession(
@@ -135,7 +136,7 @@ public final class WebKitEngineSession: NSObject, RenderingEngineSession, MacEng
     public let engineID: RenderingEngineID = .webkit
     public let configuration: EngineSessionConfiguration
     public var eventHandler: EngineEventHandler?
-    public var nativeView: NSView? { webView }
+    public var nativeView: NSView? { isClosed ? nil : webView }
     public weak var dashboardAPIHandler: (any DashboardAPIHandling)?
     public var isDashboardAPIEnabled = false
     public weak var permissionHandler: (any EnginePermissionHandling)?
@@ -341,15 +342,23 @@ public final class WebKitEngineSession: NSObject, RenderingEngineSession, MacEng
             tabID: configuration.tabID,
             navigationGeneration: nil
         )
-        webView.stopLoading()
-        webView.navigationDelegate = nil
-        webView.uiDelegate = nil
+        titleObservation?.invalidate()
+        progressObservation?.invalidate()
         titleObservation = nil
         progressObservation = nil
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.stopLoading()
+        webView.removeFromSuperview()
+        navigationContexts.removeAll()
+        requestedNavigation = nil
+        pendingActionNavigation = nil
+        activeNavigation = nil
         let handler = closeHandler
         closeHandler = nil
         await handler?()
         eventHandler?(.stateChanged(.closed))
+        eventHandler = nil
     }
 
     private func transportURL(for url: URL) -> URL {
@@ -599,24 +608,10 @@ extension WebKitEngineSession: WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             host: origin.host,
             port: origin.port == 0 ? nil : origin.port
         )
-        let frameSecurityOrigin = EngineWebOrigin(
-            scheme: frame.securityOrigin.protocol,
-            host: frame.securityOrigin.host,
-            port: frame.securityOrigin.port == 0 ? nil : frame.securityOrigin.port
-        )
-        let frameRequestOrigin = frame.request.url.flatMap(EngineWebOrigin.init(url:))
-        let topLevelOrigin = webView.url.flatMap(EngineWebOrigin.init(url:))
-        guard !isClosed,
-              !kinds.isEmpty,
-              frame.isMainFrame,
-              configuration.dashboard?.isTransportURL(webView.url) != true,
-              let delegateOrigin,
-              let frameSecurityOrigin,
-              let frameRequestOrigin,
-              let topLevelOrigin,
-              delegateOrigin == frameSecurityOrigin,
-              delegateOrigin == frameRequestOrigin,
-              delegateOrigin == topLevelOrigin,
+        guard !isClosed, !kinds.isEmpty, let document = webView.url, let delegateOrigin,
+              configuration.dashboard?.isTransportURL(document) != true,
+              let topLevelOrigin = EngineWebOrigin(url: document), delegateOrigin == topLevelOrigin,
+              WebKitCapturePolicy.permitsCapture(origin: origin, frame: frame, document: document),
               let handler = permissionHandler else {
             decisionHandler(.deny)
             return

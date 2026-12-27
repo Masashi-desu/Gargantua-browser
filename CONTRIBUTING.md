@@ -1,9 +1,20 @@
 # Gargantuaへのコントリビューション
 
-この文書は、macOS版Gargantuaをローカルでbuild・実行・検証するための手順をまとめたものです。アーキテクチャや実装状況は[`macOS/Documentation`](macOS/Documentation/README.md)を参照してください。
+共通コアは [Rust ワークスペース](core/README.md) にあります。変更時はルートで `cargo fmt --all --check`、`cargo test --locked --workspace`、`cargo clippy --locked --workspace --all-targets -- -D warnings` を実行します。制御仕様の変更は Rust、Swift、Kotlin、CEF ホストで同じ要求と結果を扱えることを確認します。
+
+| 対象 | 検証手順 |
+|---|---|
+| 設計資料 | ルートで `npm ci` と `npm run test:doc` |
+| [iPhone と iPad](iOS/README.md) | `iOS/` で `make check`、`make device`、`make test-devices` |
+| [Android](android/README.md) | `android/` で `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug :app:bundleRelease`、`python3 scripts/verify-packages.py`、`./scripts/test-devices.sh` |
+| [Linux と Windows](desktop/README.md) | CMake ビルドとインストール、`desktop/tests/verify.py`、専用環境での起動試験 |
+| [macOS](macOS/README.md) | 下記の XcodeGen チェックと `make quality` |
+
+エンジンの固定版を変更する場合は [更新候補の確認手順](tools/engines/README.md) を参照してください。端末別の CI は [.github/workflows/](.github/workflows/) にあります。試験には一時的なデータディレクトリを使ってください。以降は macOS のビルド、署名、プロジェクト更新の詳細です。
 
 ## 前提環境
 
+- Rust stable（1.90 以上）、Cargo と rustup
 - macOSとXcode
 - Xcode Command Line Tools
 - Git
@@ -27,7 +38,7 @@ make build
 make test
 ```
 
-`make build`と`make test`はSwiftPMのbuild／testです。native CEFを埋め込んだ`.app`が必要な場合は、後述するXcode buildまたはbundle buildを使用します。
+`make build` と `make test` は Rust サービスを用意してから SwiftPM を実行します。native CEFを埋め込んだ`.app`が必要な場合は、後述するXcode buildまたはbundle buildを使用します。
 
 ## Build方法の選び方
 
@@ -37,6 +48,7 @@ make test
 | SwiftPM testを実行する | `make test` | 不要 | test result |
 | Xcode App targetを確認する | `make xcode-build` | ad-hoc | `DerivedData/Build/Products/Debug/Gargantua.app` |
 | CLI／MCPを含む完全bundleを作る | `make app` | ad-hoc | `.build/app/Gargantua.app` |
+| 両 CPU 用の検証 ZIP を作る | `make universal-preview` | ad-hoc | `.build/universal/Gargantua-macOS-universal-preview.zip` |
 | 安定署名のXcode Appを作る | `make xcode-development-build` | Apple Development | `DerivedData/Build/Products/SignedDebug/Gargantua.app` |
 | 安定署名の完全bundleを作る | `make development-app` | Apple Development | `.build/development-app/Gargantua.app` |
 
@@ -190,7 +202,7 @@ make development-app
 make xcode-development-build
 ```
 
-`make quality`はXcodeGen freshness、CEF manifest/tooling、warnings-as-errorsのSwift build/test、ad-hoc Xcode App build、bundle署名検証を実行します。
+`make quality`は XcodeGen、Rust のテストと Clippy、CEF の構成と起動・終了、Swift の警告をエラーとするビルドとテスト、実エンジンの切り替え・障害復帰、ad-hoc Xcode アプリのビルドと署名を検証します。
 
 ## よくあるエラー
 

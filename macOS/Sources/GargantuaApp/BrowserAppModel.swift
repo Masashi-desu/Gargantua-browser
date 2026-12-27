@@ -4,6 +4,7 @@ import CryptoKit
 import Foundation
 import GargantuaAutomation
 import GargantuaCore
+import GargantuaWebKit
 import GargantuaDashboard
 import GargantuaData
 import GargantuaEngine
@@ -12,6 +13,10 @@ import GargantuaNetworkService
 import GargantuaRuntime
 import GargantuaWorkspace
 import WebKit
+
+extension Notification.Name {
+    static let focusGargantuaAddress = Notification.Name("org.gargantua.focus-address")
+}
 
 enum TabPageTransitionDirection: Equatable {
     case none
@@ -30,6 +35,15 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         let suggestedEngine: RenderingEngineID?
         let allowedProfileIDs: Set<ProfileID>
         let expiresAt: Date
+    }
+
+    struct NewTabEngineChoice: Identifiable {
+        let id = UUID()
+        let profileID: ProfileID
+        let profileName: String
+        let preferred: RenderingEngineID
+        let reason: String
+        let candidates: [EngineDescriptor]
     }
 
     struct WorkspaceEditorPresentation: Identifiable, Equatable {
@@ -99,6 +113,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     private enum EngineSwitchPhase {
         case loading
+        case ready
         case committing
     }
 
@@ -110,7 +125,10 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     private struct PendingEngineSwitch {
         let plan: EngineSwitchPlan
         let replacement: any RenderingEngineSession
-        var phase: EngineSwitchPhase
+        let documentID: UUID
+        let deadline: ContinuousClock.Instant
+        let timeout: Task<Void, Never>
+        var phase: EngineSwitchPhase = .loading
     }
 
     private struct ChromiumExtensionSynchronization {
@@ -128,6 +146,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     @Published var addressText = ""
     @Published var showProfileChooser = false
     @Published var showCreateProfile = false
+    @Published var newTabEngineChoice: NewTabEngineChoice?
     @Published var pendingExternalOpen: PendingExternalOpen?
     @Published var pendingMediaPermission: EngineMediaPermissionRequest?
     @Published var activeWorkspaceEditor: WorkspaceEditorPresentation?
@@ -148,13 +167,21 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     @Published private var sessions: [TabID: any RenderingEngineSession] = [:]
     private var loadedURLs: [TabID: URL] = [:]
     private var initialNavigationRequests: [TabID: EngineNavigationRequest] = [:]
+    private var sessionBridges: [TabID: BrowserSessionBridge] = [:]
     private var activeNavigationIDs: [TabID: UUID] = [:]
     private var lastFinishedNavigations: [TabID: EngineNavigation] = [:]
     private var engineEventTasks: [TabID: Task<Void, Never>] = [:]
-    private var pendingSwitches: [TabID: PendingEngineSwitch] = [:]
+    @Published private var pendingSwitches: [TabID: PendingEngineSwitch] = [:]
     private var engineSwitchOperationTabIDs: Set<TabID> = []
+    // The old document can keep updating its title while the candidate loads.
+    // Never turn those display-only callbacks into source navigation writes.
+    private var deferredSwitchTitles: [TabID: (session: UUID, document: UUID, title: String)] = [:]
     private var runtimeEventsTask: Task<Void, Never>?
+    private var serviceMonitor: Task<Void, Never>?
+    private var recoveringService = false
     private var isShuttingDown = false
+    private var openingPrivateTab = false
+    private var privateReturnProfileID: ProfileID?
     private var activeEngineSwitchCount = 0
     private var engineSwitchDrainWaiters: [CheckedContinuation<Void, Never>] = []
     private var automationServer: LocalAutomationServer?
@@ -191,6 +218,11 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
     var selectedTab: BrowserTab? { snapshot.tabs.first { $0.id == selectedTabID } }
     var selectedSession: (any RenderingEngineSession)? { selectedTabID.flatMap { sessions[$0] } }
+    var cancellableEngineSwitch: EngineSwitchPlan? {
+        guard let selectedTabID, let pending = pendingSwitches[selectedTabID],
+              pending.phase != .committing else { return nil }
+        return pending.plan
+    }
     var availableEngines: [EngineDescriptor] { engineRegistry.availableDescriptors }
     var selectedBookmark: Bookmark? {
         guard let tab = selectedTab, let url = tab.url else { return nil }
@@ -203,14 +235,15 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     deinit {
+        serviceMonitor?.cancel()
         runtimeEventsTask?.cancel()
     }
 
     func bootstrap() async {
         guard runtime == nil else { return }
         do {
-            let root = try Self.applicationSupportRoot()
-            let runtime = try await GargantuaRuntime.open(at: root)
+            let runtime = try await GargantuaRuntime.open(at: Self.applicationSupportRoot())
+            let root = await runtime.applicationSupportRoot
             let cache = try SharedHTTPCache(
                 root: root.appendingPathComponent("Network/HTTP", isDirectory: true)
             )
@@ -220,12 +253,13 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             self.runtime = runtime
             await runtime.setPageAutomation(self)
             await runtime.setProfileLifecycle(self)
-            await runtime.registerEngines(engineRegistry.descriptors)
+            try await runtime.registerEngines(engineRegistry.availableDescriptors)
             snapshot = await runtime.snapshot()
             for profile in snapshot.profiles { try await ensureDashboard(for: profile) }
             snapshot = await runtime.snapshot()
             observeRuntime(runtime)
             try await startAutomationServer(runtime: runtime, root: root)
+            monitorService(runtime)
             showProfileChooser = true
             let deferred = deferredExternalOpenRequests
             deferredExternalOpenRequests.removeAll()
@@ -257,11 +291,71 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         isBootstrapping = false
     }
 
-    func shutdown() async {
-        guard !isShuttingDown else { return }
-        isShuttingDown = true
+    private func monitorService(_ runtime: GargantuaRuntime) {
+        serviceMonitor = Task { [weak self] in
+            var lastExit: ContinuousClock.Instant?
+            while let generation = await runtime.waitForServiceExit() {
+                guard !Task.isCancelled, let self, !self.isShuttingDown else { return }
+                let now = ContinuousClock.now
+                let retry = lastExit.map { now - $0 > .seconds(15) } ?? true
+                lastExit = now
+                guard await self.recoverService(runtime, generation: generation, retry: retry) else { return }
+            }
+        }
+    }
+
+    private func recoverService(_ runtime: GargantuaRuntime, generation: UUID, retry: Bool) async -> Bool {
+        guard !recoveringService, !isShuttingDown else { return false }
+        recoveringService = true
+        isBootstrapping = true
+        defer { isBootstrapping = false; recoveringService = false }
+        let previous = activeProfile?.isEphemeral == true ? privateReturnProfileID : activeProfileID
         runtimeEventsTask?.cancel()
         runtimeEventsTask = nil
+        pendingExternalOpen = nil
+        externalSelectionQueue.removeAll()
+        externalRequestAwaitingProfileCreation = nil
+        privateReturnProfileID = nil
+        activeProfileID = nil
+        clearSelectedTabInUI()
+        snapshot = .init()
+        await releaseSessions()
+        guard !Task.isCancelled, !isShuttingDown else { return false }
+        guard retry else {
+            alertMessage = "コアが続けて停止しました。ブラウザを再起動してください。"
+            return false
+        }
+        do {
+            snapshot = try await runtime.reconnect(after: generation, engines: engineRegistry.availableDescriptors)
+            guard !Task.isCancelled, !isShuttingDown else { return false }
+            recoveringService = false
+            observeRuntime(runtime)
+            if let previous, snapshot.profiles.contains(where: { $0.id == previous && !$0.isEphemeral }) {
+                do { try await activateProfile(previous) }
+                catch {
+                    showProfileChooser = true
+                    alertMessage = error.localizedDescription
+                }
+            } else {
+                showProfileChooser = true
+            }
+            return true
+        } catch {
+            if !isShuttingDown { alertMessage = "コアへの再接続に失敗しました。\(error.localizedDescription)" }
+            return false
+        }
+    }
+
+    private func releaseSessions() async {
+        newTabEngineChoice = nil
+        cancelMediaPermissionRequests { _ in true }
+        loadedURLs.removeAll()
+        initialNavigationRequests.removeAll()
+        activeNavigationIDs.removeAll()
+        lastFinishedNavigations.removeAll()
+        for operation in chromiumExtensionSynchronizationTasks.values { operation.task.cancel() }
+        chromiumExtensionSynchronizationTasks.removeAll()
+        chromiumExtensionSynchronizationRevisions.removeAll()
         for task in engineEventTasks.values { task.cancel() }
         engineEventTasks.removeAll()
         let creations = Array(sessionCreationTasks.values.map(\.1))
@@ -271,12 +365,16 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         proxyCreationTasks.removeAll()
         for creation in proxyCreations { creation.task.cancel() }
         let activeSessions = Array(sessions.values) + pendingSwitches.values.map(\.replacement)
-        sessions.removeAll()
+        for pending in pendingSwitches.values { pending.timeout.cancel() }
         pendingSwitches.removeAll()
+        deferredSwitchTitles.removeAll()
+        sessions.removeAll()
+        let channels = Array(sessionBridges.values)
+        sessionBridges.removeAll()
+        for channel in channels { await channel.close() }
         engineSwitchOperationTabIDs.removeAll()
         for session in activeSessions { await session.close() }
         await stopAllDashboardBrokers()
-        await engineRegistry.shutdownAll()
         for creation in proxyCreations {
             if let (proxy, _) = try? await creation.task.value { await proxy.stop() }
         }
@@ -286,7 +384,17 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         profileProxies.removeAll()
         proxyEndpoints.removeAll()
         for proxy in proxies { await proxy.stop() }
-        cancelMediaPermissionRequests { _ in true }
+    }
+
+    func shutdown() async {
+        guard !isShuttingDown else { return }
+        isShuttingDown = true
+        runtimeEventsTask?.cancel()
+        runtimeEventsTask = nil
+        serviceMonitor?.cancel()
+        await serviceMonitor?.value
+        serviceMonitor = nil
+        await releaseSessions()
         activeWorkspaceEditor = nil
         await runtime?.shutdownWorkspaceServices()
         await automationServer?.stop()
@@ -296,6 +404,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             self.automationInstanceID = nil
             automationDiscoveryURL = nil
         }
+        // Never run delayed application work after CEF has unloaded.
+        await engineRegistry.shutdownAll()
     }
 
     func createProfile(name: String, engineID: RenderingEngineID) async {
@@ -328,11 +438,78 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         }
     }
 
-    func activateProfile(_ profileID: ProfileID) async throws {
+    func newPrivateTab() async {
+        guard !openingPrivateTab, let runtime, !isShuttingDown else { return }
+        openingPrivateTab = true
+        defer { openingPrivateTab = false }
+        if let current = activeProfile, !current.isEphemeral {
+            privateReturnProfileID = current.id
+        }
+        var created: ProfileID?
+        do {
+            if let group = (await runtime.snapshot()).profiles.first(where: \.isEphemeral) {
+                if activeProfileID != group.id { try await activateProfile(group.id) }
+                await newTab()
+            } else {
+                let profile = try await runtime.createProfile(
+                    name: "プライベート", preferredEngine: activeProfile?.preferredEngine ?? .webkit,
+                    isEphemeral: true
+                )
+                created = profile.id
+                try await activateProfile(profile.id)
+            }
+            NotificationCenter.default.post(name: .focusGargantuaAddress, object: nil)
+        } catch {
+            if let created { try? await runtime.deleteProfile(created) }
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    // Offer a fresh dashboard only. Never replay an unavailable tab's URL
+    // or silently migrate the user's preferred browser or site data.
+    private func offerNewTabEngines(for profile: BrowserProfile) -> Bool {
+        guard !profile.isEphemeral else { return false }
+        let candidates = availableEngines.filter {
+            $0.capabilities.isSuperset(of: [.dashboardRendering, .dashboardAPI, .persistentProfileStorage])
+        }
+        guard !candidates.isEmpty, !candidates.contains(where: { $0.id == profile.preferredEngine }) else {
+            return false
+        }
+        let adapter = engineRegistry.adapter(for: profile.preferredEngine)
+        newTabEngineChoice = .init(
+            profileID: profile.id, profileName: profile.name, preferred: profile.preferredEngine,
+            reason: adapter?.unavailabilityReason ?? "標準ブラウザでダッシュボードを開けません。",
+            candidates: candidates
+        )
+        return true
+    }
+
+    func chooseNewTabEngine(_ engineID: RenderingEngineID, for choice: NewTabEngineChoice) async {
+        guard newTabEngineChoice?.id == choice.id,
+              choice.candidates.contains(where: { $0.id == engineID }) else { return }
+        newTabEngineChoice = nil
+        do {
+            try await activateProfile(choice.profileID, newTabEngine: engineID, preferred: choice.preferred)
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func activateProfile(_ profileID: ProfileID, offerIfUnavailable: Bool = false) async throws {
+        try await activateProfile(profileID, newTabEngine: nil, preferred: nil, offerIfUnavailable: offerIfUnavailable)
+    }
+
+    private func activateProfile(
+        _ profileID: ProfileID, newTabEngine: RenderingEngineID?, preferred: RenderingEngineID?,
+        offerIfUnavailable: Bool = false
+    ) async throws {
         guard let runtime else { return }
         let liveSnapshot = await runtime.snapshot()
         guard let profile = liveSnapshot.profiles.first(where: { $0.id == profileID }) else {
             throw BrowserCoreError.missingProfile(profileID)
+        }
+        if let preferred, profile.preferredEngine != preferred || profile.isEphemeral {
+            throw GargantuaRuntimeError.unavailable("プロフィールが変更されました。もう一度選択してください。")
         }
         let existingSelected = liveSnapshot.windows
             .filter({ $0.profileID == profileID })
@@ -347,16 +524,16 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         let fallbackTabID = profileTabs.last(where: canRestoreSession(for:))?.id
         let targetTabID: TabID
         var createdTabID: TabID?
-        if let restorableSelectedTabID {
-            targetTabID = restorableSelectedTabID
-        } else if let fallbackTabID {
-            targetTabID = fallbackTabID
+        if let existing = restorableSelectedTabID ?? fallbackTabID, newTabEngine == nil {
+            targetTabID = existing
         } else {
-            try requireDashboardEngine(profile.preferredEngine)
+            if offerIfUnavailable && offerNewTabEngines(for: profile) { return }
+            let engine = newTabEngine ?? profile.preferredEngine
+            if !profile.isEphemeral { try requireDashboardEngine(engine) }
             let tab = try await runtime.openTab(
                 profileID: profileID,
-                url: dashboardURL(profileID),
-                engineID: profile.preferredEngine
+                url: profile.isEphemeral ? nil : dashboardURL(profileID),
+                engineID: engine
             )
             targetTabID = tab.id
             createdTabID = tab.id
@@ -366,19 +543,22 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             try await runtime.selectTab(targetTabID)
         } catch {
             if let createdTabID {
+                await sessionBridges.removeValue(forKey: createdTabID)?.close()
                 if let session = sessions.removeValue(forKey: createdTabID) { await session.close() }
                 try? await runtime.closeTab(createdTabID)
                 snapshot = await runtime.snapshot()
             }
             throw error
         }
+        snapshot = await runtime.snapshot()
+        if profile.isEphemeral { closeSettingsTab() }
         activeProfileID = profileID
         selectBrowserTabInUI(targetTabID)
         showBrowserContent()
         showProfileChooser = false
         syncAddress()
         await refreshProfileIntegrations()
-        if pendingInternalDestination == .dashboard {
+        if pendingInternalDestination == .dashboard && !profile.isEphemeral {
             await navigateInternal(.dashboard)
         }
     }
@@ -412,10 +592,11 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             guard let profile = (await runtime.snapshot()).profiles.first(where: { $0.id == profileID }) else {
                 throw BrowserCoreError.missingProfile(profileID)
             }
-            try requireDashboardEngine(profile.preferredEngine)
+            if offerNewTabEngines(for: profile) { return }
+            if !profile.isEphemeral { try requireDashboardEngine(profile.preferredEngine) }
             let tab = try await runtime.openTab(
                 profileID: profileID,
-                url: dashboardURL(profileID),
+                url: profile.isEphemeral ? nil : dashboardURL(profileID),
                 engineID: profile.preferredEngine
             )
             do {
@@ -432,6 +613,10 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func openSettingsTab(page: InternalSettingsPage? = nil) {
+        guard activeProfile?.isEphemeral != true else {
+            showProfileChooser = true
+            return
+        }
         if let page { settingsPage = page }
         preparePageTransition(to: .settings)
         isSettingsTabOpen = true
@@ -470,14 +655,14 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             return
         }
         do {
+            let live = await runtime.snapshot()
+            guard let tab = live.tabs.first(where: { $0.id == tabID }) else { return }
+            let wasPrivate = live.profiles.contains { $0.id == tab.profileID && $0.isEphemeral }
             let tabOrderBeforeClose = activeTabs.map(\.id)
             var releasedDashboardProfileID: ProfileID?
             cancelMediaPermissionRequests { $0.tabID == tabID }
-            if let pending = pendingSwitches.removeValue(forKey: tabID) {
-                (pending.replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
-                await pending.replacement.close()
-                await runtime.cancelEngineSwitch(pending.plan)
-            }
+            await discardEngineSwitch(tabID)
+            await sessionBridges.removeValue(forKey: tabID)?.close()
             if let session = sessions.removeValue(forKey: tabID) {
                 if session.configuration.dashboard != nil {
                     releasedDashboardProfileID = session.configuration.profileID
@@ -493,6 +678,20 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             if let releasedDashboardProfileID {
                 await stopDashboardBrokerIfUnused(for: releasedDashboardProfileID)
             }
+            snapshot = await runtime.snapshot()
+            if wasPrivate, !snapshot.tabs.contains(where: { $0.profileID == tab.profileID }),
+               snapshot.profiles.contains(where: { $0.id == tab.profileID }) {
+                let wasActive = activeProfileID == tab.profileID
+                try await runtime.deleteProfile(tab.profileID)
+                let previous = privateReturnProfileID
+                privateReturnProfileID = nil
+                snapshot = await runtime.snapshot()
+                if wasActive, let previous, snapshot.profiles.contains(where: { $0.id == previous }) {
+                    try await activateProfile(previous)
+                }
+                return
+            }
+            guard activeProfileID == tab.profileID else { return }
             let remaining = activeTabs.filter { $0.id != tabID }
             if selectedTabID == tabID {
                 if let fallbackTabID = remaining.last?.id {
@@ -522,7 +721,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             return
         }
         guard let tab = selectedTab else { return }
-        guard let url = Self.url(from: addressText) else {
+        guard let url = try? await runtime?.core.parseAddress(addressText) else {
             alertMessage = "URLまたは検索語を入力してください。"
             return
         }
@@ -547,7 +746,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 pendingInternalDestination = .dashboard
                 return
             }
-            guard let tab = selectedTab else {
+            guard let tab = selectedTab, activeProfile?.isEphemeral != true else {
                 pendingInternalDestination = .dashboard
                 showProfileChooser = true
                 return
@@ -604,7 +803,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         guard let targetProfile = (await runtime.snapshot()).profiles.first(where: { $0.id == targetProfileID }) else {
             throw BrowserCoreError.missingProfile(targetProfileID)
         }
-        let targetEngineID = AddressNavigationEnginePolicy.resolve(
+        let targetEngineID = try await runtime.core.resolveEngine(
             ruledEngineID: ruledEngineID,
             currentProfileID: tab.profileID,
             currentEngineID: tab.engineID,
@@ -649,6 +848,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             try await ensureSession(for: replacement.id)
         } catch {
             initialNavigationRequests.removeValue(forKey: replacement.id)
+            await sessionBridges.removeValue(forKey: replacement.id)?.close()
             if let failedSession = sessions.removeValue(forKey: replacement.id) {
                 await failedSession.close()
             }
@@ -678,12 +878,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             throw GargantuaRuntimeError.unavailable("Engine-switch commit is in progress")
         }
         cancelMediaPermissionRequests { $0.tabID == tabID }
-        if let pending = pendingSwitches.removeValue(forKey: tabID) {
-            (pending.replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
-            await pending.replacement.close()
-            await runtime.cancelEngineSwitch(pending.plan)
-        }
+        await discardEngineSwitch(tabID)
         var releasedDashboardProfileID: ProfileID?
+        await sessionBridges.removeValue(forKey: tabID)?.close()
         if let session = sessions.removeValue(forKey: tabID) {
             if session.configuration.dashboard != nil {
                 releasedDashboardProfileID = session.configuration.profileID
@@ -808,7 +1005,35 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         return url
     }
 
-    func switchEngine(to target: RenderingEngineID) async {
+    private func resumeSourceTitle(_ tabID: TabID) {
+        guard pendingSwitches[tabID] == nil, !engineSwitchOperationTabIDs.contains(tabID),
+              let update = deferredSwitchTitles.removeValue(forKey: tabID),
+              let source = sessions[tabID], source.sessionID == update.session else { return }
+        // Rejoin this tab's ordered queue. A subsequent navigation, close or
+        // replacement invalidates the original document before the write.
+        source.eventHandler?(.titleChanged(update.title, navigationID: update.document))
+    }
+
+    // Remove the candidate before suspending. Queued engine events and an
+    // old timer must never cancel a more recent switch for this tab.
+    private func discardEngineSwitch(_ tabID: TabID, expired: Bool = false) async {
+        guard let pending = pendingSwitches.removeValue(forKey: tabID) else { return }
+        if !expired { pending.timeout.cancel() }
+        resumeSourceTitle(tabID)
+        pending.replacement.eventHandler = nil
+        (pending.replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
+        let owner = runtime
+        await pending.replacement.close()
+        await owner?.cancelEngineSwitch(pending.plan)
+    }
+
+    func cancelEngineSwitch(_ plan: EngineSwitchPlan) async {
+        guard let pending = pendingSwitches[plan.tabID], pending.plan.id == plan.id,
+              pending.phase != .committing else { return }
+        await discardEngineSwitch(plan.tabID)
+    }
+
+    func switchEngine(to target: RenderingEngineID, timeout: Duration = .seconds(30)) async {
         guard !isShuttingDown, let runtime, let tab = selectedTab,
               !deletingProfileIDs.contains(tab.profileID), target != tab.engineID else { return }
         guard !(await runtime.hasActiveDownload(tabID: tab.id)) else {
@@ -840,6 +1065,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         activeEngineSwitchCount += 1
         defer {
             engineSwitchOperationTabIDs.remove(tab.id)
+            resumeSourceTitle(tab.id)
             activeEngineSwitchCount = max(0, activeEngineSwitchCount - 1)
             if activeEngineSwitchCount == 0 {
                 let waiters = engineSwitchDrainWaiters
@@ -850,44 +1076,55 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         var plan: EngineSwitchPlan?
         var replacement: (any RenderingEngineSession)?
         do {
+            let source = sessions[tab.id]?.sessionID
+            // Drain writes already in flight before sampling the revision. Later
+            // engine events remain ordered and can invalidate this plan.
+            await engineEventTasks[tab.id]?.value
+            guard !isShuttingDown, !recoveringService, !Task.isCancelled, let source,
+                  sessions[tab.id]?.sessionID == source,
+                  let current = await runtime.core.tab(id: tab.id), current.engineID == tab.engineID,
+                  current.url == tab.url, current.profileID == tab.profileID,
+                  activeNavigationIDs[tab.id] == nil else {
+                throw GargantuaRuntimeError.unavailable("元のページの読み込みが完了してから、もう一度お試しください。")
+            }
             let sharedResources = await sharedNetworkCache?.references(
                 partition: tab.profileID.description
             ) ?? []
-            if !sharedResources.isEmpty, let url = tab.url {
-                try await runtime.updateNavigation(
-                    tabID: tab.id,
-                    url: url,
-                    title: tab.title,
-                    loadingState: tab.loadingState,
-                    sharedResources: sharedResources
-                )
-            }
-            let createdPlan = try await runtime.prepareEngineSwitch(tabID: tab.id, to: target)
+            let createdPlan = try await runtime.prepareEngineSwitch(
+                tabID: tab.id, to: target, expectedRevision: current.revision, sharedResources: sharedResources
+            )
             plan = createdPlan
-            let session = try await makeSession(for: tab, engineID: target)
+            let session = try await makeSession(for: current, engineID: target)
             replacement = session
-            guard !isShuttingDown, !deletingProfileIDs.contains(tab.profileID),
-                  !Task.isCancelled else { throw CancellationError() }
+            guard !isShuttingDown, !recoveringService, !deletingProfileIDs.contains(tab.profileID),
+                  !Task.isCancelled, sessions[tab.id]?.sessionID == source,
+                  activeNavigationIDs[tab.id] == nil else { throw CancellationError() }
+            let request = EngineNavigationRequest(url: createdPlan.url, transition: .external, historyPolicy: .suppress)
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            let timer = Task { @MainActor [weak self, tabID = tab.id, planID = createdPlan.id] in
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard let self, let current = self.pendingSwitches[tabID],
+                      current.plan.id == planID, current.phase != .committing else { return }
+                await self.discardEngineSwitch(tabID, expired: true)
+                guard !self.isShuttingDown, !self.recoveringService,
+                      self.selectedTabID == tabID, self.pendingSwitches[tabID] == nil else { return }
+                self.alertMessage = "切替先の読み込みが時間内に完了しなかったため、元のページを保持しました。"
+            }
             pendingSwitches[tab.id] = PendingEngineSwitch(
-                plan: createdPlan,
-                replacement: session,
-                phase: .loading
+                plan: createdPlan, replacement: session, documentID: request.id, deadline: deadline, timeout: timer
             )
             session.eventHandler = eventHandler(
                 tabID: tab.id,
                 sessionID: session.sessionID,
                 pendingPlanID: createdPlan.id
             )
-            try await session.navigate(.init(
-                url: createdPlan.url,
-                transition: .external,
-                historyPolicy: .suppress
-            ))
+            try await session.navigate(request)
         } catch {
-            if let replacement { await replacement.close() }
-            if let plan {
-                pendingSwitches.removeValue(forKey: tab.id)
-                await runtime.cancelEngineSwitch(plan)
+            if let plan, pendingSwitches[tab.id]?.plan.id == plan.id {
+                await discardEngineSwitch(tab.id)
+            } else {
+                if let replacement { await replacement.close() }
+                if let plan { await runtime.cancelEngineSwitch(plan) }
             }
             alertMessage = "ブラウザ切替に失敗しました: \(error.localizedDescription)"
         }
@@ -1106,6 +1343,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         // A dashboard-capable session can retain the old physical URL in its native back/forward
         // list. Recreate it before revoking the previous source's loopback capability.
         for tabID in tabsToRecreate {
+            await sessionBridges.removeValue(forKey: tabID)?.close()
             if let session = sessions.removeValue(forKey: tabID) { await session.close() }
             loadedURLs.removeValue(forKey: tabID)
             initialNavigationRequests.removeValue(forKey: tabID)
@@ -1301,7 +1539,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     func extensionsEnabled(for engineID: RenderingEngineID, profileID: ProfileID?) -> Bool {
         guard let profileID,
               let profile = profiles.first(where: { $0.id == profileID }) else { return false }
-        return profile.browserSettings.extensionsEnabled(for: engineID)
+        return !profile.isEphemeral && profile.browserSettings.extensionsEnabled(for: engineID)
     }
 
     func deleteActiveProfile() async {
@@ -1340,7 +1578,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     // MARK: Workspace management
 
     func refreshProfileIntegrations() async {
-        guard let runtime, let profileID = activeProfileID else {
+        guard let runtime, let profileID = activeProfileID, activeProfile?.isEphemeral == false else {
             workspaceGrants = []
             workspaceAvailability = [:]
             workspaceEditorStatuses = []
@@ -1651,7 +1889,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             try require(.launcherRead)
             guard case let .object(arguments) = call.arguments,
                   case let .string(query)? = arguments["query"],
-                  let url = Self.url(from: query) else {
+                  let url = try? await runtime.core.parseAddress(query) else {
                 throw GargantuaRuntimeError.missingArgument("query")
             }
             scheduleDashboardNavigation(url, tabID: context.tabID, runtime: runtime)
@@ -1935,9 +2173,31 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     func decideMediaCapturePermission(
         for request: EngineMediaPermissionRequest
     ) async -> EnginePermissionDecision {
-        guard let runtime, mediaPermissionContextIsCurrent(request) else { return .deny }
+        guard let channel = sessionBridges[request.tabID], mediaPermissionContextIsCurrent(request) else {
+            return .deny
+        }
         let scopes = Set(request.kinds.map(permissionScope(for:)))
         guard !scopes.isEmpty else { return .deny }
+        await engineEventTasks[request.tabID]?.value
+        do {
+            guard mediaPermissionContextIsCurrent(request),
+                  let prompt = try await channel.requestMedia(
+                    origin: request.requestingOrigin.serialized, scopes: scopes
+                  ) else { return .deny }
+            let answer = await mediaDecisionFromSettingsOrUser(request, scopes: scopes)
+            let approved = answer == .grant && mediaPermissionContextIsCurrent(request)
+            let permitted = try await channel.answerMedia(prompt, approved: approved)
+            return permitted && mediaPermissionContextIsCurrent(request) ? .grant : .deny
+        } catch {
+            if mediaPermissionContextIsCurrent(request) { alertMessage = error.localizedDescription }
+            return .deny
+        }
+    }
+
+    private func mediaDecisionFromSettingsOrUser(
+        _ request: EngineMediaPermissionRequest, scopes: Set<PermissionScope>
+    ) async -> EnginePermissionDecision {
+        guard let runtime, mediaPermissionContextIsCurrent(request) else { return .deny }
         do {
             let dispositions = try await runtime.sitePermissionDecisions(
                 profileID: request.profileID,
@@ -2052,7 +2312,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     private func mediaPermissionContextIsCurrent(_ request: EngineMediaPermissionRequest) -> Bool {
-        guard request.isTopLevelSameOriginRequest,
+        guard NSApp.isActive, !showProfileChooser, pendingExternalOpen == nil,
+              request.isTopLevelSameOriginRequest, selectedTabID == request.tabID, !isSettingsTabSelected,
               let session = sessions[request.tabID],
               session.sessionID == request.sessionID,
               session.engineID == request.engineID,
@@ -2099,14 +2360,18 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     func lease(for request: EngineDownloadRequest) async -> EngineDownloadLease? {
         guard let runtime,
+              selectedTabID == request.tabID, !isSettingsTabSelected, !showProfileChooser,
               sessions[request.tabID]?.sessionID == request.sessionID,
-              sessions[request.tabID]?.engineID == request.engineID else { return nil }
+              sessions[request.tabID]?.engineID == request.engineID,
+              sessions[request.tabID]?.configuration.isEphemeral == false else { return nil }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = request.suggestedFilename
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         panel.title = "ダウンロード先を選択"
         let response = await panel.begin()
+        guard selectedTabID == request.tabID, !isSettingsTabSelected, !showProfileChooser,
+              sessions[request.tabID]?.sessionID == request.sessionID else { return nil }
         guard response == .OK, let destination = panel.url else {
             await runtime.declineDownload(request)
             return nil
@@ -2204,6 +2469,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             )
         }
         deletingProfileIDs.insert(profileID)
+        if newTabEngineChoice?.profileID == profileID { newTabEngineChoice = nil }
         cancelMediaPermissionRequests { $0.profileID == profileID }
         let liveSnapshot = await runtime?.snapshot() ?? snapshot
         let tabIDs = Set(liveSnapshot.tabs.filter { $0.profileID == profileID }.map(\.id))
@@ -2213,10 +2479,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             return creation.1
         }
         for tabID in tabIDs {
-            if let pending = pendingSwitches.removeValue(forKey: tabID) {
-                await pending.replacement.close()
-                await runtime?.cancelEngineSwitch(pending.plan)
-            }
+            await discardEngineSwitch(tabID)
+            await sessionBridges.removeValue(forKey: tabID)?.close()
             if let session = sessions.removeValue(forKey: tabID) { await session.close() }
             loadedURLs.removeValue(forKey: tabID)
             initialNavigationRequests.removeValue(forKey: tabID)
@@ -2235,8 +2499,10 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         await stopDashboardBroker(for: profileID)
         if let proxy = profileProxies.removeValue(forKey: profileID) { await proxy.stop() }
         proxyEndpoints.removeValue(forKey: profileID)
-        try await sharedNetworkCache?.removePartition(profileID.description)
-        try await WKWebsiteDataStore.remove(forIdentifier: profileID.rawValue)
+        if liveSnapshot.profiles.contains(where: { $0.id == profileID && !$0.isEphemeral }) {
+            try await sharedNetworkCache?.removePartition(profileID.description)
+            try await WebKitProfileStorage.removePersistentStore(profileID: profileID.rawValue)
+        }
         if activeProfileID == profileID {
             activeProfileID = nil
             clearSelectedTabInUI()
@@ -2264,7 +2530,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         runtimeEventsTask = Task { [weak self] in
             let stream = await runtime.events()
             for await event in stream {
-                guard let self else { return }
+                guard !Task.isCancelled, let self, !self.recoveringService else { return }
                 switch event {
                 case let .stateChanged(snapshot):
                     self.snapshot = snapshot
@@ -2313,7 +2579,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     private func applyRemoteNavigationIfNeeded(_ snapshot: BrowserStateSnapshot) async {
-        for tab in snapshot.tabs where tab.loadingState == .loading {
+        for tab in snapshot.tabs where tab.loadingState == .loading && tab.replaySafety == .safeGET {
             guard let url = tab.url, loadedURLs[tab.id] != url else { continue }
             do {
                 if sessions[tab.id] == nil {
@@ -2336,7 +2602,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     private func ensureSession(for tabID: TabID) async throws {
-        guard !isShuttingDown else { throw RenderingEngineError.sessionClosed }
+        guard !isShuttingDown, !recoveringService else { throw RenderingEngineError.sessionClosed }
         if let profileID = snapshot.tabs.first(where: { $0.id == tabID })?.profileID,
            deletingProfileIDs.contains(profileID) {
             throw RenderingEngineError.sessionClosed
@@ -2384,13 +2650,24 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     private func createSession(for tabID: TabID) async throws {
-        guard let tab = (await runtime?.snapshot())?.tabs.first(where: { $0.id == tabID }) else {
+        guard let runtime, let tab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }) else {
             throw BrowserCoreError.missingTab(tabID)
         }
         let session = try await makeSession(for: tab, engineID: tab.engineID)
         guard !isShuttingDown, !Task.isCancelled else {
             await session.close()
             throw RenderingEngineError.sessionClosed
+        }
+        do {
+            let channel = try await runtime.core.bindSession(for: tab)
+            guard !isShuttingDown, !Task.isCancelled, !deletingProfileIDs.contains(tab.profileID) else {
+                await channel.close()
+                throw RenderingEngineError.sessionClosed
+            }
+            sessionBridges[tabID] = channel
+        } catch {
+            await session.close()
+            throw error
         }
         session.eventHandler = eventHandler(tabID: tabID, sessionID: session.sessionID, pendingPlanID: nil)
         sessions[tabID] = session
@@ -2400,12 +2677,17 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         do {
             if let url = tab.url {
                 loadedURLs[tabID] = url
-                let request = initialNavigationRequests.removeValue(forKey: tabID)
-                    ?? EngineNavigationRequest(url: url, historyPolicy: .suppress)
+                let initial = initialNavigationRequests.removeValue(forKey: tabID)
+                guard initial != nil || tab.replaySafety == .safeGET else {
+                    alertMessage = "フォームを自動で再送しません。アドレスを確認してから開き直してください。"
+                    return
+                }
+                let request = initial ?? EngineNavigationRequest(url: url, historyPolicy: .suppress)
                 try await session.navigate(request)
             }
         } catch {
             (session as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
+            await sessionBridges.removeValue(forKey: tabID)?.close()
             sessions.removeValue(forKey: tabID)
             loadedURLs.removeValue(forKey: tabID)
             await session.close()
@@ -2449,8 +2731,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         } else {
             dashboardConfiguration = nil
         }
-        let proxy = try await engineProxy(for: profile.id)
-        let contentPreferences = EngineContentPreferences(profile: profile, engineID: engineID)
+        let proxy = profile.isEphemeral ? nil : try await engineProxy(for: profile.id)
+        var contentPreferences = EngineContentPreferences(profile: profile, engineID: engineID)
+        if profile.isEphemeral { contentPreferences.extensionsEnabled = false }
         let developerToolsEnabled = engineID == .chromium
             ? profile.browserSettings.chrome.developerToolsEnabled
             : profile.browserSettings.webKit.developerToolsEnabled
@@ -2460,7 +2743,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             isEphemeral: profile.isEphemeral,
             storageRoot: profileRoot,
             proxy: proxy,
-            enablesDeveloperTools: developerToolsEnabled,
+            enablesDeveloperTools: developerToolsEnabled && !profile.isEphemeral,
             contentPreferences: contentPreferences,
             dashboard: dashboardConfiguration
         ))
@@ -2489,7 +2772,10 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         }
         if let webKit = session as? WebKitEngineSession {
             webKit.permissionHandler = self
-            webKit.downloadHandler = self
+            if !profile.isEphemeral { webKit.downloadHandler = self }
+        } else if let chromium = session as? ChromiumEngineSession {
+            chromium.permissionHandler = self
+            if !profile.isEphemeral { chromium.downloadHandler = self }
         }
         return session
     }
@@ -2584,6 +2870,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             return creation.1
         }
         for tabID in affectedTabIDs {
+            await sessionBridges.removeValue(forKey: tabID)?.close()
             if let session = sessions.removeValue(forKey: tabID) { await session.close() }
             loadedURLs.removeValue(forKey: tabID)
             initialNavigationRequests.removeValue(forKey: tabID)
@@ -2685,30 +2972,38 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         sessionID: UUID,
         pendingPlanID: EngineSwitchID?
     ) async {
-        guard !isShuttingDown, !Task.isCancelled, let runtime else { return }
-        let pendingSwitch = pendingPlanID != nil
-        if !pendingSwitch, sessions[tabID]?.sessionID != sessionID { return }
-        if let pendingPlanID {
+        guard !isShuttingDown, !recoveringService, !Task.isCancelled, let runtime else { return }
+        let pendingSwitch = pendingPlanID != nil && sessions[tabID]?.sessionID != sessionID
+        let channel = sessionBridges[tabID]
+        if !pendingSwitch, sessions[tabID]?.sessionID != sessionID || channel == nil { return }
+        if let pendingPlanID, pendingSwitch {
             guard let pending = pendingSwitches[tabID],
                   pending.plan.id == pendingPlanID,
                   pending.replacement.sessionID == sessionID else { return }
         }
         switch event {
         case let .navigationStarted(navigation):
-            if !pendingSwitch,
+            if !pendingSwitch, let channel,
                let tab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }) {
+                // Following a link in the original page retires its candidate immediately.
+                if let candidate = pendingSwitches[tabID], candidate.phase != .committing {
+                    await discardEngineSwitch(tabID)
+                    guard sessions[tabID]?.sessionID == sessionID else { return }
+                }
                 activeNavigationIDs[tabID] = navigation.id
                 // Mark this as engine-originated before publishing Core state; otherwise the state
                 // observer would mistake it for an automation command and navigate a second time.
                 loadedURLs[tabID] = navigation.url
                 do {
+                    try await channel.begin(navigation.id, replaySafety: navigation.replaySafety)
                     try await runtime.updateNavigation(
                         tabID: tabID,
                         url: navigation.url,
                         title: tab.title,
                         loadingState: .loading,
                         navigationID: navigation.id,
-                        replaySafety: navigation.replaySafety
+                        replaySafety: navigation.replaySafety,
+                        session: channel
                     )
                 } catch { alertMessage = error.localizedDescription }
             }
@@ -2724,9 +3019,21 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                     title: tab.title,
                     loadingState: .loading,
                     navigationID: navigation.id,
-                    replaySafety: navigation.replaySafety
+                    replaySafety: navigation.replaySafety,
+                    session: channel
                 )
             } catch { alertMessage = error.localizedDescription }
+
+        case let .navigationCommitted(navigation) where pendingSwitch:
+            guard var pending = pendingSwitches[tabID], pending.phase == .loading,
+                  navigation.id == pending.documentID, navigation.url == pending.plan.url,
+                  navigation.replaySafety == .safeGET else {
+                await discardEngineSwitch(tabID)
+                alertMessage = "切替先が予定したページと異なるため、元のページを保持しました。"
+                return
+            }
+            pending.phase = .ready
+            pendingSwitches[tabID] = pending
 
         case let .navigationCommitted(navigation):
             guard !pendingSwitch, activeNavigationIDs[tabID] == navigation.id,
@@ -2739,7 +3046,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                     title: tab.title,
                     loadingState: .interactive,
                     navigationID: navigation.id,
-                    replaySafety: navigation.replaySafety
+                    replaySafety: navigation.replaySafety,
+                    session: channel
                 )
             } catch { alertMessage = error.localizedDescription }
 
@@ -2748,17 +3056,21 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                var pending = pendingSwitches[tabID],
                pending.plan.id == pendingPlanID,
                pending.replacement.sessionID == sessionID,
-               pending.phase == .loading {
+               pending.phase != .committing {
+                guard pending.phase == .ready, navigation.id == pending.documentID,
+                      navigation.url == pending.plan.url, navigation.replaySafety == .safeGET,
+                      ContinuousClock.now < pending.deadline,
+                      (pending.replacement as? any MacEngineSurfaceProviding)?.nativeView != nil else {
+                    await discardEngineSwitch(tabID)
+                    alertMessage = "切替先の表示を確認できなかったため、元のページを保持しました。"
+                    return
+                }
+                pending.timeout.cancel()
                 pending.phase = .committing
                 pendingSwitches[tabID] = pending
                 let plan = pending.plan
                 let replacement = pending.replacement
                 do {
-                    guard navigation.url == plan.url else {
-                        throw GargantuaRuntimeError.unavailable(
-                            "The replacement engine finished on a different URL"
-                        )
-                    }
                     let currentSnapshot = await runtime.snapshot()
                     let resolvedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
                     let committedTitle = resolvedTitle?.isEmpty == false
@@ -2772,9 +3084,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                             assetRevision: $0.assetRevision
                         )
                     }
-                    try await runtime.commitEngineSwitch(
-                        plan,
-                        expectedDashboard: dashboardExpectation
+                    let targetChannel = try await runtime.commitLiveSwitch(
+                        plan, expectedDashboard: dashboardExpectation, navigation: navigation, title: committedTitle
                     )
                     guard !isShuttingDown,
                           let current = pendingSwitches[tabID],
@@ -2785,33 +3096,23 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                     }
                     let old = sessions[tabID]
                     (old as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
+                    sessionBridges[tabID] = targetChannel
+                    replacement.eventHandler = eventHandler(
+                        tabID: tabID, sessionID: replacement.sessionID, pendingPlanID: nil
+                    )
                     sessions[tabID] = replacement
                     (replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = true
                     loadedURLs[tabID] = navigation.url
+                    activeNavigationIDs.removeValue(forKey: tabID)
+                    lastFinishedNavigations[tabID] = navigation
                     pendingSwitches.removeValue(forKey: tabID)
+                    deferredSwitchTitles.removeValue(forKey: tabID)
                     if let old { await old.close() }
-                    do {
-                        try await runtime.updateNavigation(
-                            tabID: tabID,
-                            url: navigation.url,
-                            title: committedTitle,
-                            loadingState: .complete,
-                            navigationID: navigation.id,
-                            replaySafety: navigation.replaySafety
-                        )
-                    } catch {
-                        // The engine swap is already committed and live. Keep the target session;
-                        // closing it here would make Core and the visible surface disagree.
-                        alertMessage = error.localizedDescription
-                    }
                 } catch {
                     if let current = pendingSwitches[tabID],
                        current.plan.id == plan.id,
                        current.replacement.sessionID == replacement.sessionID {
-                        pendingSwitches.removeValue(forKey: tabID)
-                        (replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
-                        await replacement.close()
-                        await runtime.cancelEngineSwitch(plan)
+                        await discardEngineSwitch(tabID)
                     }
                     alertMessage = error.localizedDescription
                 }
@@ -2833,7 +3134,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                         loadingState: .complete,
                         transition: transition,
                         navigationID: navigation.id,
-                        replaySafety: navigation.replaySafety
+                        replaySafety: navigation.replaySafety,
+                        session: channel
                     )
                     lastFinishedNavigations[tabID] = navigation
                     activeNavigationIDs.removeValue(forKey: tabID)
@@ -2846,10 +3148,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                let pending = pendingSwitches[tabID],
                pending.plan.id == pendingPlanID,
                pending.replacement.sessionID == sessionID {
-                pendingSwitches.removeValue(forKey: tabID)
-                (pending.replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
-                await pending.replacement.close()
-                await runtime.cancelEngineSwitch(pending.plan)
+                await discardEngineSwitch(tabID)
             } else if let navigation, !pendingSwitch,
                       activeNavigationIDs[tabID] == navigation.id,
                       let tab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }) {
@@ -2860,7 +3159,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                         title: tab.title,
                         loadingState: .failed,
                         navigationID: navigation.id,
-                        replaySafety: navigation.replaySafety
+                        replaySafety: navigation.replaySafety,
+                        session: channel
                     )
                     activeNavigationIDs.removeValue(forKey: tabID)
                 } catch { alertMessage = error.localizedDescription }
@@ -2868,14 +3168,18 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             alertMessage = message
 
         case let .processTerminated(reason):
-            if let pendingPlanID,
-               let pending = pendingSwitches[tabID],
-               pending.plan.id == pendingPlanID,
-               pending.replacement.sessionID == sessionID {
-                pendingSwitches.removeValue(forKey: tabID)
-                (pending.replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
-                await pending.replacement.close()
-                await runtime.cancelEngineSwitch(pending.plan)
+            if let pending = pendingSwitches[tabID], pending.phase != .committing {
+                await discardEngineSwitch(tabID)
+            }
+            if !pendingSwitch, let tab = snapshot.tabs.first(where: { $0.id == tabID }),
+               let url = loadedURLs[tabID] ?? tab.url {
+                do {
+                    try await runtime.updateNavigation(
+                        tabID: tabID, url: url, title: tab.title, loadingState: .crashed,
+                        navigationID: activeNavigationIDs[tabID] ?? lastFinishedNavigations[tabID]?.id,
+                        replaySafety: tab.replaySafety, session: channel
+                    )
+                } catch { alertMessage = error.localizedDescription }
             }
             alertMessage = reason
 
@@ -2884,22 +3188,21 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                let pending = pendingSwitches[tabID],
                pending.plan.id == pendingPlanID,
                pending.replacement.sessionID == sessionID {
-                pendingSwitches.removeValue(forKey: tabID)
-                (pending.replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
-                await pending.replacement.close()
-                await runtime.cancelEngineSwitch(pending.plan)
+                await discardEngineSwitch(tabID)
                 alertMessage = "切替先のブラウザが読み込み中に終了しました。"
             }
 
         case let .titleChanged(title, navigationID):
-            let currentSnapshot = await runtime.snapshot()
-            guard !title.isEmpty,
-                  sessions[tabID]?.sessionID == sessionID,
-                  let tab = currentSnapshot.tabs.first(where: { $0.id == tabID }),
-                  let url = tab.url else { break }
+            guard !pendingSwitch, !title.isEmpty, let navigationID,
+                  navigationID == (activeNavigationIDs[tabID] ?? lastFinishedNavigations[tabID]?.id) else { return }
+            if pendingSwitches[tabID] != nil || engineSwitchOperationTabIDs.contains(tabID) {
+                deferredSwitchTitles[tabID] = (sessionID, navigationID, title)
+                return
+            }
+            guard let tab = await runtime.core.tab(id: tabID),
+                  sessions[tabID]?.sessionID == sessionID, let url = tab.url, title != tab.title else { return }
             let finished = lastFinishedNavigations[tabID]
-            let updatesRecordedHistory = navigationID != nil
-                && finished?.id == navigationID
+            let updatesRecordedHistory = finished?.id == navigationID
                 && finished?.historyPolicy == .record
                 && ["http", "https"].contains(url.scheme?.lowercased() ?? "")
             do {
@@ -2910,13 +3213,15 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                     loadingState: tab.loadingState,
                     transition: updatesRecordedHistory ? finished?.transition : nil,
                     navigationID: navigationID,
-                    replaySafety: finished?.replaySafety
+                    replaySafety: finished?.id == navigationID ? finished?.replaySafety : nil,
+                    session: channel
                 )
             } catch { alertMessage = error.localizedDescription }
 
         case let .popupRequested(url):
             guard !pendingSwitch,
                   let sourceTab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }),
+                  selectedTabID == tabID, url.user == nil, url.password == nil,
                   ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { break }
             do {
                 let tab = try await runtime.openTab(
@@ -2940,7 +3245,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     private func ensureDashboard(for profile: BrowserProfile) async throws {
-        guard let runtime else { return }
+        guard let runtime, !profile.isEphemeral else { return }
         let requestedPermissions: Set<PermissionScope> = [
             .bookmarksRead, .historyRead, .launcherRead, .launcherWrite,
             .workspaceRead, .workspaceWrite, .tabsRead,
@@ -3360,16 +3665,6 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         URL(string: "gargantua-dashboard://\(profileID.description)/index.html")!
     }
 
-    private static func url(from input: String) -> URL? {
-        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return nil }
-        if let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased() ?? "") { return url }
-        if value.contains(".") && !value.contains(" ") { return URL(string: "https://\(value)") }
-        var components = URLComponents(string: "https://www.google.com/search")!
-        components.queryItems = [.init(name: "q", value: value)]
-        return components.url
-    }
-
     private static func externalWebURL(from input: URL) throws -> URL {
         if let scheme = input.scheme?.lowercased(), ["http", "https"].contains(scheme) {
             return input
@@ -3414,21 +3709,14 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             appropriateFor: nil,
             create: true
         )
-        return base.appendingPathComponent("Gargantua", isDirectory: true)
+        return base.appendingPathComponent("Gargantua-v2", isDirectory: true)
     }
 
-    private static var applicationResourceBundle: Bundle {
-        if let resources = Bundle.main.resourceURL,
-           let packaged = Bundle(
-               url: resources.appendingPathComponent("Gargantua_GargantuaApp.bundle", isDirectory: true)
-           ) {
-            return packaged
-        }
-#if SWIFT_PACKAGE
-        return Bundle.module
-#else
+    static var applicationResourceBundle: Bundle {
+        #if SWIFT_PACKAGE
+        if Bundle.main.bundleURL.pathExtension != "app" { return Bundle.module }
+        #endif
         return Bundle.main
-#endif
     }
 
 }

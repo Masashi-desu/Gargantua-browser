@@ -3,6 +3,8 @@
 状態: Accepted（NSXPC hardening は Provisional）
 決定日: 2026-07-11
 
+> 2026 年 12 月 27 日にコアとエンジンホストの実際の接続を [ADR-0006](ADR-0006-rust-core-and-native-hosts.md) で更新しました。以下は当初の判断です。
+
 ## Context
 
 engine crash、malicious page、extension、workspace terminal、agent、localhost server を一つの process / authority に置けない。一方、初期段階から macOS 固有 NSXPC model だけで契約を作ると Windows / Linux helper と共有できず、CEF C++ / OpenVSCode Node process との接続も複雑になる。

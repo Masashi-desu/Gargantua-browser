@@ -1,0 +1,375 @@
+package org.gargantua.browser
+
+import android.content.ComponentCallbacks2
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.text.InputType
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.LinearLayout.LayoutParams
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
+import androidx.activity.viewModels
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isVisible
+import org.mozilla.geckoview.GeckoView
+import kotlin.math.roundToInt
+
+class BrowserActivity : ComponentActivity() {
+    internal val model: BrowserModel by viewModels()
+    internal lateinit var broker: PlatformBroker
+        private set
+    private val panels by lazy { BrowserPanels(this, model) }
+    private val wide get() = resources.configuration.screenWidthDp >= 720
+    private val ink get() = getColor(R.color.text)
+    private val muted get() = getColor(R.color.muted)
+    private val surface get() = getColor(R.color.surface)
+    private val accent get() = getColor(if (model.ready && model.profile.privateMode)
+        R.color.private_accent else R.color.accent)
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).roundToInt()
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun row() = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+    private fun card(radius: Int = 18, tint: Int = surface) = GradientDrawable().apply {
+        cornerRadius = dp(radius).toFloat()
+        setColor(tint)
+    }
+    private fun label(value: String, size: Float = 15f, tint: Int = ink, bold: Boolean = false) =
+        TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(tint)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+    private fun tool(name: String, icon: Int, action: () -> Unit) = ImageButton(this).apply {
+        contentDescription = name
+        setImageResource(icon)
+        imageTintList = ColorStateList.valueOf(ink)
+        setBackgroundResource(android.R.drawable.list_selector_background)
+        setOnClickListener { if (model.ready) action() }
+        layoutParams = LayoutParams(dp(48), dp(48))
+    }
+    private fun padded(view: View, x: Int, y: Int) = view.setPadding(dp(x), dp(y), dp(x), dp(y))
+    private lateinit var bar: LinearLayout
+    private lateinit var tools: LinearLayout
+    private lateinit var side: LinearLayout
+    private lateinit var home: LinearLayout
+    private lateinit var welcome: ScrollView
+    private lateinit var page: GeckoView
+    private lateinit var error: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var address: EditText
+    private lateinit var bookmark: ImageButton
+    private lateinit var reload: ImageButton
+    private lateinit var profile: ImageButton
+    private lateinit var back: ImageButton
+    private lateinit var forward: ImageButton
+    private lateinit var tabs: TextView
+    private var lastProfile: String? = null
+    private var lastTab: String? = null
+    private var lastSnapshot: Snapshot? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        broker = PlatformBroker(this, model)
+        addOnTrimMemoryListener { level ->
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                model.submit { releaseInactivePages() }
+            }
+        }
+        val root = row().apply {
+            setBackgroundColor(getColor(R.color.page))
+            isFocusableInTouchMode = true
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val area = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+            view.setPadding(area.left, area.top, area.right, area.bottom)
+            insets
+        }
+        side = column().also { padded(it, 12, 12) }
+        if (wide) root.addView(ScrollView(this).apply { addView(side) }, LayoutParams(dp(244), MATCH_PARENT))
+        val body = column()
+        root.addView(body, LayoutParams(0, MATCH_PARENT, 1f))
+        bar = row().also { padded(it, 4, 5) }
+        profile = tool("プロフィール", R.drawable.ic_profile) { profiles() }
+        bar.addView(profile)
+        val field = row().apply { background = card(24) }
+        address = EditText(this).apply {
+            background = null
+            hint = "検索または URL を入力"
+            contentDescription = "アドレス"
+            setSingleLine(true)
+            setSelectAllOnFocus(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            isSaveEnabled = false
+            setTextColor(ink)
+            setHintTextColor(muted)
+            textSize = 16f
+            padded(this, 15, 0)
+            setOnEditorActionListener { _, event, key ->
+                if (event == EditorInfo.IME_ACTION_GO || key?.let {
+                        it.keyCode == KeyEvent.KEYCODE_ENTER && it.action == KeyEvent.ACTION_DOWN
+                    } == true) {
+                    val input = text.toString().trim()
+                    exitEditing()
+                    if (input.isNotEmpty() && model.ready) model.submit { address(input) }
+                    true
+                } else false
+            }
+        }
+        field.addView(address, LayoutParams(0, dp(48), 1f))
+        reload = tool("再読み込み", R.drawable.ic_reload) { model.active?.reload() }
+        field.addView(reload)
+        bar.addView(field, LayoutParams(0, WRAP_CONTENT, 1f))
+        bookmark = tool("お気に入りに追加", R.drawable.ic_star) { model.submit { toggleBookmark() } }
+        bar.addView(bookmark)
+        body.addView(bar)
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
+        body.addView(progress, LayoutParams(MATCH_PARENT, dp(3)))
+        val content = FrameLayout(this)
+        body.addView(content, LayoutParams(MATCH_PARENT, 0, 1f))
+        page = GeckoView(this).apply { isSaveEnabled = false }
+        content.addView(page, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        home = column().apply { gravity = Gravity.CENTER_HORIZONTAL; padded(this, 20, 22) }
+        welcome = ScrollView(this).apply {
+            setBackgroundColor(getColor(R.color.page))
+            addView(home, FrameLayout.LayoutParams(minOf(dp(590), resources.displayMetrics.widthPixels -
+                if (wide) dp(244) else 0), WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
+        }
+        content.addView(welcome, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        error = label("", 15f, ink, true).apply {
+            background = card()
+            maxLines = 5
+            gravity = Gravity.CENTER
+            padded(this, 20, 20)
+            setOnClickListener { model.active?.reload() }
+            isVisible = false
+        }
+        content.addView(error, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+        tools = row().apply { setBackgroundColor(surface); padded(this, 6, 3) }
+        back = tool("戻る", R.drawable.ic_back) { model.active?.session?.goBack() }
+        forward = tool("進む", R.drawable.ic_forward) { model.active?.session?.goForward() }
+        tabs = label("", 15f, ink, true).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { if (model.ready) panels.tabs() }
+        }
+        listOf(back, forward, tool("新しいタブ", R.drawable.ic_create) { model.submit { newTab() } },
+            tabs, tool("メニュー", R.drawable.ic_more) { panels.menu() }).forEach {
+            tools.addView(it, LayoutParams(0, dp(48), 1f))
+        }
+        body.addView(tools)
+        setContentView(root)
+        WindowCompat.getInsetsController(window, root).isAppearanceLightNavigationBars =
+            resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
+        root.requestFocus()
+        onBackPressedDispatcher.addCallback(this) {
+            val active = model.active
+            when {
+                address.hasFocus() -> { exitEditing(); render() }
+                active?.fullScreen == true -> active.session.exitFullScreen()
+                active?.canGoBack == true -> active.session.goBack()
+                else -> moveTaskToBack(true)
+            }
+        }
+        model.attach(this, if (savedInstanceState == null) incoming(intent) else null)
+    }
+
+    private fun incoming(value: Intent): String? = value.dataString?.takeIf {
+        value.action == Intent.ACTION_VIEW && webUrl(it)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        incoming(intent)?.let { url -> model.submit { receive(url) } }
+    }
+
+    private fun exitEditing() {
+        address.clearFocus()
+        getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(address.windowToken, 0)
+    }
+
+    internal fun notice(message: String) {
+        if (!model.ready) { progress.isVisible = false; error.text = message; error.isVisible = true }
+        else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    internal fun profiles() = panels.profiles()
+
+    internal fun showIncoming(choice: BrowserModel.AddressChoice?) {
+        if (!isFinishing && !isDestroyed) panels.incoming(choice)
+    }
+
+    internal fun detachPage() {
+        if (page.session != null) page.releaseSession()
+    }
+
+    internal fun render() {
+        if (!model.ready || isFinishing || isDestroyed) return
+        val current = model.active ?: return
+        val privateMode = current.profile.privateMode
+        if (lastProfile != model.profileId) {
+            if (privateMode) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            profile.setImageResource(if (privateMode) R.drawable.ic_lock else R.drawable.ic_profile)
+            profile.imageTintList = ColorStateList.valueOf(accent)
+            profile.contentDescription = "プロフィール " + model.profile.name
+            lastProfile = model.profileId
+        }
+        if (lastTab != current.tab.id) {
+            if (address.hasFocus()) exitEditing()
+            lastTab = current.tab.id
+        }
+        if (page.session !== current.session && current.session.isOpen) {
+            detachPage()
+            page.setSession(current.session)
+        }
+        val visibleURL = current.displayAddress.orEmpty()
+        if (!address.hasFocus() && address.text.toString() != visibleURL) address.setText(visibleURL)
+        val full = current.fullScreen && current.failure == null
+        bar.isVisible = !full
+        tools.isVisible = !full
+        if (wide) (side.parent as View).isVisible = !full
+        progress.visibility = if (full) View.GONE else if (current.loading) View.VISIBLE else View.INVISIBLE
+        reload.isVisible = current.loading || visibleURL.isNotBlank()
+        reload.setImageResource(if (current.loading) R.drawable.ic_stop else R.drawable.ic_reload)
+        reload.contentDescription = if (current.loading) "停止" else "再読み込み"
+        val saved = model.bookmarks.any { it.url == current.committed }
+        bookmark.isEnabled = current.committed != null && !model.profile.privateMode
+        bookmark.alpha = if (bookmark.isEnabled) 1f else 0.35f
+        bookmark.contentDescription = if (saved) "お気に入りから削除" else "お気に入りに追加"
+        bookmark.setImageResource(if (saved) R.drawable.ic_bookmarked else R.drawable.ic_star)
+        bookmark.imageTintList = ColorStateList.valueOf(if (saved) accent else ink)
+        back.isEnabled = current.canGoBack
+        forward.isEnabled = current.canGoForward
+        back.alpha = if (back.isEnabled) 1f else 0.35f
+        forward.alpha = if (forward.isEnabled) 1f else 0.35f
+        tabs.text = getString(R.string.tab_count, model.tabs.size)
+        tabs.contentDescription = "タブ " + tabs.text + " 件"
+        tabs.background = card(12, (accent and 0x00ffffff) or 0x16000000)
+        tabs.setTextColor(accent)
+        error.isVisible = current.failure != null
+        if (error.isVisible) error.text = getString(R.string.load_failed, current.failure)
+        welcome.isVisible = current.committed == null && !current.loading && !error.isVisible
+        page.isVisible = !welcome.isVisible && !error.isVisible
+        if (lastSnapshot !== model.state) {
+            lastSnapshot = model.state
+            buildHome()
+            if (wide) buildSidebar()
+        }
+    }
+
+    private fun shortcut(name: String, icon: Int, action: () -> Unit) = column().apply {
+        gravity = Gravity.CENTER
+        background = card()
+        addView(ImageView(this@BrowserActivity).apply {
+            setImageResource(icon)
+            imageTintList = ColorStateList.valueOf(accent)
+        }, LayoutParams(dp(25), dp(25)))
+        addView(label(name, 12f, ink, true).apply { gravity = Gravity.CENTER }, LayoutParams(MATCH_PARENT, dp(30)))
+        setOnClickListener { action() }
+        layoutParams = LayoutParams(0, dp(92), 1f).apply { setMargins(dp(4), dp(12), dp(4), dp(18)) }
+    }
+
+    private fun item(title: String, subtitle: String?, selected: Boolean = false, action: () -> Unit) =
+        column().apply {
+            background = card(14)
+            padded(this, 16, 12)
+            addView(label(title, 15f, if (selected) accent else ink, selected))
+            if (subtitle != null) addView(label(subtitle, 13f, muted))
+            setOnClickListener { action() }
+            minimumHeight = dp(48)
+            layoutParams = LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(dp(4), 0, dp(4), dp(6)) }
+        }
+
+    private fun buildHome() {
+        val p = model.profile
+        home.removeAllViews()
+        home.addView(ImageView(this).apply { setImageResource(R.drawable.orbit) },
+            LayoutParams(dp(124), dp(124)))
+        home.addView(label("Gargantua", 32f, ink, true).apply { gravity = Gravity.CENTER })
+        home.addView(label(if (p.privateMode) "プライベートブラウズ" else p.name, 16f, accent, true).apply {
+            gravity = Gravity.CENTER
+            padded(this, 14, 10)
+            setOnClickListener { profiles() }
+        })
+        home.addView(row().apply {
+            addView(shortcut("お気に入り", R.drawable.ic_star) { panels.library(false) })
+            addView(shortcut("履歴", R.drawable.ic_history) { panels.library(true) })
+            addView(shortcut("ダウンロード", R.drawable.ic_download) { panels.downloads() })
+        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        if (p.privateMode) {
+            home.addView(label("最後のプライベートタブを閉じると、このプロフィールの履歴とサイトデータが消去されます。",
+                14f, muted).apply { maxLines = 5; padded(this, 12, 10) })
+        } else {
+            home.addView(item("プライベートで開く", "履歴を端末に残さずに閲覧", true) {
+                model.submit { createProfile("プライベート", true) }
+            })
+        }
+        fun links(title: String, entries: List<Entry>) {
+            if (entries.isEmpty()) return
+            home.addView(label(title, 16f, ink, true).apply { padded(this, 6, 12) }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            entries.take(5).forEach { link ->
+                home.addView(item(link.title, link.url) { model.submit { address(link.url) } })
+            }
+        }
+        links("お気に入り", model.bookmarks)
+        if (!p.privateMode) links("最近見たページ", model.history)
+    }
+
+    private fun buildSidebar() {
+        side.removeAllViews()
+        side.addView(item(model.profile.name, "プロフィール", true) { profiles() })
+        side.addView(item("＋  新しいタブ", null) { model.submit { newTab() } })
+        side.addView(label("タブ", 14f, muted, true).apply { padded(this, 8, 12) })
+        for (tab in model.tabs) {
+            side.addView(item(tab.title.ifBlank { "新しいタブ" }, tab.url, model.active?.tab?.id == tab.id) {
+                model.submit { selectTab(tab.id) }
+            })
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        model.visibility(this, true)
+    }
+
+    override fun onStop() {
+        model.visibility(this, false)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        model.detach(this)
+        panels.close()
+        broker.close()
+        detachPage()
+        super.onDestroy()
+    }
+}

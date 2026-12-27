@@ -11,7 +11,7 @@ final class SQLiteBrowserRepositoryTests: XCTestCase {
         let repository = try SQLiteBrowserRepository(databaseURL: directory.appendingPathComponent("browser.sqlite3"))
         let configuration = try await repository.databaseConfiguration()
 
-        XCTAssertEqual(configuration.schemaVersion, 3)
+        XCTAssertEqual(configuration.schemaVersion, 4)
         XCTAssertEqual(configuration.journalMode, "delete")
         XCTAssertEqual(configuration.synchronousLevel, 2) // SQLITE_SYNC_FULL
         XCTAssertTrue(configuration.foreignKeysEnabled)

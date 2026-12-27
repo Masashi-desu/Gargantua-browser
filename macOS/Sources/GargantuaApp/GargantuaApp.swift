@@ -28,6 +28,9 @@ struct GargantuaApplication: App {
             CommandGroup(after: .newItem) {
                 Button("新しいタブ") { Task { await model.newTab() } }
                     .keyboardShortcut("t", modifiers: .command)
+                Button("新しいプライベートタブ") { Task { await model.newPrivateTab() } }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                    .disabled(model.isBootstrapping)
                 Button("アドレスを開く") {
                     NotificationCenter.default.post(name: .focusGargantuaAddress, object: nil)
                 }
@@ -66,8 +69,4 @@ final class GargantuaApplicationDelegate: NSObject, NSApplicationDelegate {
         }
         return .terminateLater
     }
-}
-
-extension Notification.Name {
-    static let focusGargantuaAddress = Notification.Name("org.gargantua.focus-address")
 }

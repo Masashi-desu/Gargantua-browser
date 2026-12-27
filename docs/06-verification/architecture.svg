@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 632" width="880" height="632" role="img" aria-labelledby="title desc" xml:lang="ja">
+  <title id="title">同じ操作を異なる接続で比較する構成</title>
+  <desc id="desc">矢印は利用側から依存先を指します。共通の試験シナリオ → FFI 経路（同じ操作をアプリ内で送信）。共通の試験シナリオ → IPC 経路（同じ操作を別プロセスから送信）。FFI 経路 → 比較対象のランタイム（独立した初期状態で実行）。IPC 経路 → 比較対象のランタイム（独立した初期状態で実行）。比較対象のランタイム → テスト用 DB（確定した結果を照合）。比較対象のランタイム → エンジン接続（異常終了と復帰を検査）。比較対象のランタイム → OS ブローカー（権限と失効を検査）。</desc>
+  <defs>
+    <style>text{font-family:"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif}path{stroke-linecap:round;stroke-linejoin:round}</style>
+    <marker id="depend" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M1 1 11 6 1 11" stroke="#505d79" stroke-width="2.2" fill="none"/></marker>
+    <pattern id="grid" patternUnits="userSpaceOnUse" width="16" height="16"><circle cx="1" cy="1" r=".9" fill="#e1e5f2"/></pattern>
+  </defs>
+  <rect x="0" y="0" width="880" height="632" rx="14" fill="#f8f9fd" stroke="none"/>
+  <rect x="0" y="58" width="880" height="574" rx="14" fill="url(#grid)" stroke="none"/>
+  <g id="legend">
+    <text id="t24" x="28" y="40" font-size="22" font-weight="600" fill="#202745" text-anchor="start">同じ操作を異なる接続で比較する構成</text>
+    <text id="t22" x="618" y="38" font-size="16" font-weight="500" fill="#505d79" text-anchor="middle">利用側</text>
+    <path d="M652 32H697" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <text id="t23" x="738" y="38" font-size="16" font-weight="500" fill="#505d79" text-anchor="middle">依存先</text>
+  </g>
+  <g id="module-1-1">
+    <rect x="78" y="68" width="724" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
+    <rect x="104" y="90" width="40" height="40" rx="10" fill="#faecf7" stroke="none"/>
+    <path transform="translate(112 98)" d="M6 2h12v4H6zM6 4H3v18h18V4h-3M7 14l3 3 7-7" stroke="#8e4580" stroke-width="1.8" fill="none"/>
+    <text id="t1" x="160" y="118" font-size="22" font-weight="600" fill="#202745" text-anchor="start">共通の試験シナリオ</text>
+    <path d="M415 91v38" fill="none" stroke="#e3e6f0" stroke-width="2"/>
+    <text id="t2" x="438" y="117" font-size="18" font-weight="400" fill="#505d79" text-anchor="start">初期状態・入力列・競合条件を固定</text>
+  </g>
+  <g id="dependency-1-1">
+    <path d="M227.5 153v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="111.5" y="167" width="232" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
+    <text id="t3" x="227.5" y="188" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">同じ操作をアプリ内で送信</text>
+  </g>
+  <g id="dependency-1-2">
+    <path d="M652.5 153v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="519" y="167" width="267" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
+    <text id="t4" x="652.5" y="188" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">同じ操作を別プロセスから送信</text>
+  </g>
+  <g id="module-2-1">
+    <rect x="24" y="220" width="407" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
+    <rect x="41" y="242" width="40" height="40" rx="10" fill="#eee9ff" stroke="none"/>
+    <path transform="translate(49 250)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="#6345be" stroke-width="1.8" fill="none"/>
+    <text id="t5" x="94" y="256" font-size="20" font-weight="600" fill="#202745" text-anchor="start">FFI 経路</text>
+    <text id="t6" x="94" y="282" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">引数・ハンドル・バッファ</text>
+  </g>
+  <g id="module-2-2">
+    <rect x="449" y="220" width="407" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
+    <rect x="466" y="242" width="40" height="40" rx="10" fill="#eee9ff" stroke="none"/>
+    <path transform="translate(474 250)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="#6345be" stroke-width="1.8" fill="none"/>
+    <text id="t7" x="519" y="256" font-size="20" font-weight="600" fill="#202745" text-anchor="start">IPC 経路</text>
+    <text id="t8" x="519" y="282" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">接続世代・版・メッセージ</text>
+  </g>
+  <g id="dependency-2-1">
+    <path d="M227.5 305v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="120" y="319" width="215" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
+    <text id="t9" x="227.5" y="340" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">独立した初期状態で実行</text>
+  </g>
+  <g id="dependency-2-2">
+    <path d="M652.5 305v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="545" y="319" width="215" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
+    <text id="t10" x="652.5" y="340" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">独立した初期状態で実行</text>
+  </g>
+  <g id="module-3-1">
+    <rect x="78" y="372" width="724" height="84" rx="14" fill="#5947bd" stroke="#5947bd" stroke-width="1.5"/>
+    <rect x="104" y="394" width="40" height="40" rx="10" fill="#7464ce" stroke="none"/>
+    <path transform="translate(112 402)" d="M6 2h12v4H6zM6 4H3v18h18V4h-3M7 14l3 3 7-7" stroke="#ffffff" stroke-width="1.8" fill="none"/>
+    <text id="t11" x="160" y="422" font-size="22" font-weight="600" fill="#ffffff" text-anchor="start">比較対象のランタイム</text>
+    <path d="M415 395v38" fill="none" stroke="#9287dc" stroke-width="2"/>
+    <text id="t12" x="438" y="421" font-size="18" font-weight="400" fill="#f1efff" text-anchor="start">実行ごとに状態と保存領域を分離</text>
+  </g>
+  <g id="dependency-3-1">
+    <path d="M156 457v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="66" y="471" width="180" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
+    <text id="t13" x="156" y="492" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">確定した結果を照合</text>
+  </g>
+  <g id="dependency-3-2">
+    <path d="M440 457v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="341.5" y="471" width="197" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
+    <text id="t14" x="440" y="492" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">異常終了と復帰を検査</text>
+  </g>
+  <g id="dependency-3-3">
+    <path d="M724 457v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="643" y="471" width="162" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
+    <text id="t15" x="724" y="492" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">権限と失効を検査</text>
+  </g>
+  <g id="module-4-1">
+    <rect x="23" y="524" width="266" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
+    <rect x="40" y="546" width="40" height="40" rx="10" fill="#e2f5ef" stroke="none"/>
+    <path transform="translate(48 554)" d="M3 6a9 3.5 0 1 0 18 0 9 3.5 0 1 0-18 0v12a9 3.5 0 0 0 18 0V6M3 12a9 3.5 0 0 0 18 0" stroke="#127368" stroke-width="1.8" fill="none"/>
+    <text id="t16" x="93" y="560" font-size="20" font-weight="600" fill="#202745" text-anchor="start">テスト用 DB</text>
+    <text id="t17" x="93" y="586" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">版・記録数・復旧</text>
+  </g>
+  <g id="module-4-2">
+    <rect x="307" y="524" width="266" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
+    <rect x="324" y="546" width="40" height="40" rx="10" fill="#fef0de" stroke="none"/>
+    <path transform="translate(332 554)" d="M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20" stroke="#b05620" stroke-width="1.8" fill="none"/>
+    <text id="t18" x="377" y="560" font-size="20" font-weight="600" fill="#202745" text-anchor="start">エンジン接続</text>
+    <text id="t19" x="377" y="586" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">世代・遷移・表示面</text>
+  </g>
+  <g id="module-4-3">
+    <rect x="591" y="524" width="266" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
+    <rect x="608" y="546" width="40" height="40" rx="10" fill="#e2f5ed" stroke="none"/>
+    <path transform="translate(616 554)" d="M12 2c3 2 6 3 9 3 0 10-3 14-9 17C6 19 3 15 3 5c3 0 6-1 9-3ZM8 12l3 3 5-6" stroke="#187063" stroke-width="1.8" fill="none"/>
+    <text id="t20" x="661" y="560" font-size="20" font-weight="600" fill="#202745" text-anchor="start">OS ブローカー</text>
+    <text id="t21" x="661" y="586" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">参照と保存結果</text>
+  </g>
+</svg>

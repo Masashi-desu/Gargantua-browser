@@ -237,11 +237,28 @@ if app_info.get("GargantuaBuildFlavor") != "cef":
 if app_info.get("GargantuaEmbeddedCEF") is not True:
     fail("Xcode Application target must declare the embedded CEF runtime")
 
+if (app_info.get("CFBundleIconFile") != "Gargantua.icns"
+        or "Sources/GargantuaApp/Resources/Gargantua.icns" not in xcode_resource_files):
+    fail("The application icon must be shared by both builds")
+
+if settings.get("ARCHS") != "$(NATIVE_ARCH_ACTUAL)":
+    fail("Choose one macOS architecture by default to match the CEF distribution")
+
 post_build_scripts = app_target.get("postBuildScripts", [])
+if not any(
+    isinstance(script, dict)
+    and script.get("name") == "Embed isolated Rust core"
+    and "scripts/build-rust.sh" in script.get("script", "")
+    and "${ARCHS}" in script.get("script", "")
+    for script in post_build_scripts
+):
+    fail("Xcode Application target must embed the isolated Rust core")
+
 if not any(
     isinstance(script, dict)
     and script.get("name") == "Embed pinned CEF runtime"
     and "scripts/embed-cef.sh" in script.get("script", "")
+    and "${ARCHS}" in script.get("script", "")
     for script in post_build_scripts
 ):
     fail("Xcode Application target must embed the pinned CEF runtime")

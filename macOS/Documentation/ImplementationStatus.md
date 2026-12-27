@@ -1,8 +1,16 @@
-# 初期実装の要件トレーサビリティ
+# macOS 版の実装状況
 
 最終更新: 2026-12-27
 
 この表は、コードで動作する初期macOS実装、同梱済みCEFの境界、release前のhardeningを区別する。未同梱のServoを利用可能と偽装せず、対応adapterが実際に接続されたときだけcapabilityを公開する。
+
+## マルチデバイス移行
+
+共通のドメイン判定と保存を [Rust コア](../../core/README.md) へ移しました。`GargantuaCore` と `GargantuaData` は同じ接続を共有する Swift の型付きクライアントです。アプリは `~/Library/Application Support/Gargantua-v2`、単独サーバーは `Gargantua-StandaloneAgentServer-v2` に新しい DB を作成します。旧版の DB を上書きしません。
+
+`make native-probe` は同じタブの WebKit と CEF の往復、切替中のタイトル変更と元ページの移動、プライベートタブの破棄、Rust サービス終了後の復元、履歴の重複防止を検査します。`make cef-lifecycle` は別のプロフィールの Cookie とローカルストレージ、ダウンロード、終了を確認します。[他の端末の適合試験](../../docs/06-verification/README.md) も参照してください。
+
+`make universal-preview` は Apple Silicon と Intel を含む検証用 ZIP を作ります。両 CPU のネイティブバイナリ、CEF の起動資源、署名を検査し、展開した状態で Rust サービス、CLI、読み取り専用 MCP の試験を実行します。配布用の署名と公証は別途必要です。
 
 ## エンジンとBrowser Core
 
@@ -10,7 +18,7 @@
 |---|---|---|
 | WebKit adapter | `WKWebView`、profile別`WKWebsiteDataStore`、native surface、navigation、permission、download、automation | 動作。ephemeral profileは全tabで一つのnon-persistent storeを共有し、dashboardは通常閲覧storeと分けたrevision別non-persistent storeで描画する |
 | Chromium adapter | 固定・検証済みCEF、versioned C ABI、native child `NSView`、profile別`CefRequestContext`、navigation、input、automation | 動作。外部Chrome、headless screenshot surface、CDP sidecarは使わない。dashboard revisionは通常profileのpersistent contextから分けたin-memory contextで描画する |
-| 配布版Chromium | CEF Framework、Objective-C++ bridge、5種類のHelper app、license、nested signing、capability gate | ad-hoc previewと安定したApple Development署名buildが動作。universal packaging、Developer ID/notarization、App Sandbox適用範囲がrelease gate |
+| 配布版Chromium | CEF Framework、Objective-C++ bridge、5種類のHelper app、license、nested signing、capability gate | ad-hoc previewと安定したApple Development署名buildが動作。Universal 版の Developer ID 署名と公証、App Sandbox適用範囲がrelease gate |
 | engine plugin | manifest DTO、ABI version、length-prefixed message codec、bundle外path拒否、Servo promotion gate | schema/codecのみ。`signatureRequirement`検証、digest list、code identity、host launcher/handshakeは未実装で、discovery結果はEngineRegistryへ接続しない |
 | engine非依存Core | profile、window、tab、history、bookmark、download、permission、dashboard、extension、routing | 動作 |
 | capability | opaqueな`EngineCapability`とformat固有load capability。未接続機能はmanagerで明示拒否 | 動作 |
@@ -26,7 +34,7 @@
 | 外部URL chooser | app URL event、Finder Internet Location、アプリ内gatewayへ接続したCLI/MCPで、明示rule/defaultがなければchooser。HTTP(S)/host/長さ/credentialをbrokerで再検証し、cancel、0-profile作成導線、要求元表示、queue上限/期限を持つ | アプリ内flowで動作。standalone headless serverにはchooser UIがない |
 | dashboard customization | `index.html`を含むHTML/CSS/JS directoryを検証し、profile専用revisionへ取り込み、profile別loopback originから選択engineへ配信 | WebKit/Chromium双方で動作。WebKit固有内部ページではなく指定engineの通常HTML/JSとして描画する。logical/physical URL mapping、private renderer storage、Host/token/openat/size/deadline/CSP/navigation gateを持つ。asset digestとowner書換不能なimmutable manifestは未実装 |
 | dashboard API | bookmark、history、profile内tab、structured data、workspace tree/read/search/write、agent statusを個別grantでbroker | WebKit reply bridge／Chromium Runtime bindingで動作。live tab/session、profile、dashboard ID、asset revisionを検証し、asset revision更新時はgrantを継承しない。agent invoke、data quotaは未実装 |
-| SQLite | checksum migration、foreign key、profile query boundary、owner/namespace/schema version/permission metadata付き任意JSON | owner/profile/namespaceとoperation scopeは強制。recordごとに任意ACLを設定するAPI、quota/CASは未実装。`data.list/query`はnamespace必須 |
+| SQLite | Rust のスキーマ v4 とチェックサム、foreign key、profile query boundary、owner/namespace/schema version/permission metadata付き任意JSON | owner/profile/namespaceとoperation scopeは強制。recordごとに任意ACLを設定するAPI、quota/CASは未実装。`data.list/query`はnamespace必須 |
 | 設定のデータベース | プロフィール内のテーブルとカスタムデータのスキーマを読み取り専用で表示 | SwiftUIのER図はSQLiteで宣言された外部キーを列ごとに結ぶ。テーブルを選んでテキスト表示に切り替えると、その列定義とCREATE文が開く |
 | browser library | history transition、bookmark、download metadata、権限のprofile永続化と設定UI | 動作 |
 
@@ -54,7 +62,7 @@
 - isolated headless root専用のstandalone Automation/Agent Server、CLI、MCP
 - main appへ動的linkされるCEF bridgeと、署名済みの5種類のCEF Helper app
 
-Core/Data、Network Service、アプリ内Automation Gatewayは初期Swift composition内でactor分離されている。Developer ID配布版でのcode-signing/audit-token強制境界は、公開command schemaを変えずData/Workspace/Automation/Networkの順にNSXPCへ移す。CEFのrenderer/network/GPU/storage分離はCEFの署名済みHelper appが担う。詳細は[ADR-0003](ADR-0003-process-and-ipc.md)と[Roadmap](Roadmap.md)を参照する。
+Core/Data は `Contents/Helpers/gargantua-core` で動作します。ヘルパーの署名、識別子、実行中プロセスを照合してから、専用パイプでバージョン付き JSON-RPC を交換します。Network Service とアプリ内 Automation Gateway は Swift の actor です。CEF の描画・ネットワーク・GPU・ストレージは CEF Helper が担当します。詳細は [ADR-0006](ADR-0006-rust-core-and-native-hosts.md) にあります。
 
 CEFの外部trafficは認証付きloopback proxyを通す。Chromium Network Serviceがbrowser生成前に接続して認証callbackを発火できない場合に限り、socketのTCP tuple、main appの直接child PID、bundle内Helperのexact path、designated code requirement、running code validityを照合してcredentialless requestを許可する。headerがある場合は常にtokenを検証する。
 
@@ -66,7 +74,7 @@ SQLite接続・download recovery・cache初期化より前に拒否する。stan
 `make app`が生成するartifactはInfo.plistで`GargantuaBuildFlavor=cef`、
 `GargantuaEmbeddedCEF=true`と明示する。CEF revision/SHA-256、license digest、Framework/Helper、
 Keychain service marker、nested signatureをbuildと検証scriptで強制する。Developer ID/notarization、
-universal packaging、App Sandbox適用範囲、engine pluginの署名・digest gateはrelease blockerである。
+Universal 版の配布確認、App Sandbox適用範囲、engine pluginの署名・digest gateはrelease blockerである。
 
 `Gargantua.xcodeproj`はexact pinしたXcodeGenから生成するnative Application targetを持ち、Cmd+Bで
 UI本体とdashboard資源を含む`Gargantua.app`を生成する。`project.yml`とSwiftPMのApp依存モデル、

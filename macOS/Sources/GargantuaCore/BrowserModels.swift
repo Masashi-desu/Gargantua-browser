@@ -332,8 +332,9 @@ public struct BrowserTab: Hashable, Codable, Sendable, Identifiable {
     public var isPinned: Bool
     public var isMuted: Bool
     public var sharedResources: [SharedResourceReference]
-    /// Optional for backward-compatible decoding of tabs persisted before replay tracking existed.
-    /// A missing value is treated as requiring confirmation, never as implicitly safe.
+    /// Only Rust advances this counter. Writers can reject a stale UI snapshot.
+    public private(set) var revision: UInt64
+    /// A missing value requires confirmation and never authorizes replay.
     public var replaySafety: NavigationReplaySafety?
     public var createdAt: Date
     public var updatedAt: Date
@@ -363,6 +364,7 @@ public struct BrowserTab: Hashable, Codable, Sendable, Identifiable {
         self.isPinned = isPinned
         self.isMuted = isMuted
         self.sharedResources = sharedResources
+        self.revision = 0
         self.replaySafety = replaySafety
         self.createdAt = createdAt
         self.updatedAt = updatedAt

@@ -1,3 +1,4 @@
+import AppKit
 import GargantuaCore
 import GargantuaEngine
 import SwiftUI
@@ -69,27 +70,37 @@ struct ProfileChooserView: View {
                 .frame(maxWidth: 744)
                 .padding(.top, 42)
                 .padding(.horizontal, 36)
-                .padding(.bottom, 58)
+                .padding(.bottom, 30)
+                privateTabButton.padding(.bottom, 40)
             }
             .frame(maxWidth: .infinity)
         }
     }
 
+    private var privateTabButton: some View {
+        Button {
+            Task { await model.newPrivateTab() }
+        } label: {
+            Label("プライベートタブを開く", systemImage: "lock.shield")
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+        }
+        .disabled(activatingProfileID != nil)
+        .help("通常のプロフィールを作成せずに閲覧できます")
+    }
+
+    private var appIcon: some View {
+        Image(nsImage: BrowserAppModel.applicationResourceBundle.image(forResource: "Gargantua")
+            ?? NSApp.applicationIconImage)
+            .resizable()
+            .scaledToFit()
+            .frame(width: 72, height: 72)
+            .accessibilityHidden(true)
+    }
+
     private var chooserHeader: some View {
         VStack(spacing: 15) {
-            Image(systemName: "circle.hexagongrid.fill")
-                .font(.system(size: 35, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 58, height: 58)
-                .background(
-                    LinearGradient(
-                        colors: [Color.green, Color.teal],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: 17, style: .continuous)
-                )
-                .shadow(color: .black.opacity(0.18), radius: 10, y: 5)
+            appIcon
 
             Text("Gargantua はどなたが使用しますか？")
                 .font(.system(size: 25, weight: .medium))
@@ -109,14 +120,12 @@ struct ProfileChooserView: View {
     private var profileCreationContent: some View {
         ScrollView {
             VStack(spacing: 26) {
-                Image(systemName: "person.crop.circle.badge.plus")
-                    .font(.system(size: 52, weight: .regular))
-                    .foregroundStyle(.green)
+                appIcon
 
                 VStack(spacing: 8) {
-                    Text("プロフィールを作成")
+                    Text(model.profiles.isEmpty ? "Gargantua へようこそ" : "プロフィールを作成")
                         .font(.system(size: 25, weight: .semibold))
-                    Text("名前と標準ブラウザを選択してください。アバターは作成後に設定から変更できます。")
+                    Text("プロフィール名と普段使うブラウザを選んでください。どちらも後から変更できます。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -169,10 +178,11 @@ struct ProfileChooserView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                if model.profiles.isEmpty { privateTabButton }
             }
             .frame(maxWidth: 470)
             .padding(.horizontal, 36)
-            .padding(.top, 84)
+            .padding(.top, 52)
             .padding(.bottom, 48)
             .frame(maxWidth: .infinity)
         }
@@ -182,11 +192,11 @@ struct ProfileChooserView: View {
         guard activatingProfileID == nil else { return }
         activatingProfileID = profileID
         Task { @MainActor in
+            defer { activatingProfileID = nil }
             do {
-                try await model.activateProfile(profileID)
+                try await model.activateProfile(profileID, offerIfUnavailable: true)
             } catch {
                 activationError = error.localizedDescription
-                activatingProfileID = nil
             }
         }
     }
@@ -315,8 +325,8 @@ private struct ProfileChooserBackground: View {
             Color(nsColor: .windowBackgroundColor)
             LinearGradient(
                 colors: colorScheme == .dark
-                    ? [Color.white.opacity(0.025), Color.green.opacity(0.025)]
-                    : [Color.white.opacity(0.5), Color.green.opacity(0.025)],
+                    ? [Color.white.opacity(0.025), Color.indigo.opacity(0.055)]
+                    : [Color.white.opacity(0.5), Color.indigo.opacity(0.055)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -367,7 +377,7 @@ struct ExternalOpenChooserView: View {
                         ProfileAvatarBadge(profile: profile, size: 22)
                         Text(profile.name)
                         Spacer()
-                        Text(profile.preferredEngine == .chromium ? "Chrome" : "WebKit")
+                        Text(profile.preferredEngine == .chromium ? "Chromium" : "WebKit")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Image(systemName: "chevron.right")

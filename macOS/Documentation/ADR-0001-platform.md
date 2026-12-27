@@ -3,6 +3,8 @@
 状態: Accepted
 決定日: 2026-07-11
 
+> 2026 年 12 月 27 日にコア言語の選定を [ADR-0006](ADR-0006-rust-core-and-native-hosts.md) で更新しました。以下は当初の判断です。
+
 ## Context
 
 macOS の native window / menu / responder chain と WKWebView に自然に統合しつつ、CEF の C++ API、将来の Windows / Linux / mobile adapter、外部操作 API を分離する必要がある。UI 技術だけでなく、Browser Core の concurrency model と dependency boundary を決めなければならない。

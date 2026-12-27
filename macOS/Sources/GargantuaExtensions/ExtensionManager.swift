@@ -141,15 +141,10 @@ public actor ExtensionManager {
 
     /// Called during profile deletion so the manager cannot retain a stale in-memory grant after
     /// GargantuaData has removed the corresponding Core profile.
-    public func removeProfileBindings(_ profileID: ProfileID) async throws {
-        for id in installations.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
-            guard var installation = installations[id], installation.binding(profileID: profileID) != nil else {
-                continue
-            }
-            installation.profileBindings.removeAll { $0.profileID == profileID }
-            installation.updatedAt = Date()
-            try await persist(installation)
-            installations[id] = installation
+    /// The Rust profile transaction has already removed all of its stored bindings.
+    public func didDeleteProfile(_ profileID: ProfileID) {
+        for id in Array(installations.keys) {
+            installations[id]?.profileBindings.removeAll { $0.profileID == profileID }
         }
     }
 

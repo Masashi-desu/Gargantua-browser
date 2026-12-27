@@ -37,8 +37,10 @@ final class RuntimeRootLease: @unchecked Sendable {
     }
 
     static func acquire(root: URL) throws -> RuntimeRootLease {
+        // Foundation normalizes /private/var to /var only for an existing
+        // path. Compare both spellings after mkdir; keep the no-symlink check.
+        try prepareRootIfNeeded(root.standardizedFileURL)
         let standardizedRoot = root.standardizedFileURL
-        try prepareRootIfNeeded(standardizedRoot)
         let resolvedRoot = standardizedRoot.resolvingSymlinksInPath()
         var rootMetadata = stat()
         guard standardizedRoot.path == resolvedRoot.path,

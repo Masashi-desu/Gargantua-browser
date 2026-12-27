@@ -47,49 +47,16 @@ public actor GargantuaRuntime {
 
     public static func open(at applicationSupportRoot: URL) async throws -> GargantuaRuntime {
         let rootLease = try RuntimeRootLease.acquire(root: applicationSupportRoot)
+        let applicationSupportRoot = applicationSupportRoot.standardizedFileURL
         let repository = try SQLiteBrowserRepository(
             databaseURL: applicationSupportRoot.appendingPathComponent("Gargantua.sqlite3")
         )
         let downloadBroker = try DownloadBroker(applicationSupportRoot: applicationSupportRoot)
         _ = try await downloadBroker.recoverOrphanedStaging()
         let profiles = try await repository.profiles()
-        var windows: [BrowserWindow] = []
-        var tabs: [BrowserTab] = []
-        var history: [HistoryEntry] = []
-        var bookmarks: [Bookmark] = []
-        var downloads: [BrowserDownload] = []
-        var dashboards: [DashboardDefinition] = []
-        for profile in profiles {
-            let profileWindows = try await repository.windows(profileID: profile.id)
-            windows += profileWindows
-            for window in profileWindows { tabs += try await repository.tabs(windowID: window.id) }
-            history += try await repository.history(profileID: profile.id, limit: 10_000)
-            bookmarks += try await repository.bookmarks(profileID: profile.id)
-            var profileDownloads = try await repository.downloads(profileID: profile.id, limit: 10_000)
-            for index in profileDownloads.indices where [.pending, .downloading].contains(profileDownloads[index].state) {
-                profileDownloads[index].state = .failed
-                profileDownloads[index].failureDescription = "Download interrupted by application restart"
-                profileDownloads[index].updatedAt = Date()
-                try await repository.saveDownload(profileDownloads[index])
-            }
-            downloads += profileDownloads
-            if let dashboard = try await repository.dashboard(profileID: profile.id) { dashboards.append(dashboard) }
-        }
-        let extensionMetadata = try await repository.extensions(profileID: nil)
-        let snapshot = BrowserStateSnapshot(
-            profiles: profiles,
-            windows: windows,
-            tabs: tabs,
-            history: history,
-            bookmarks: bookmarks,
-            downloads: downloads,
-            permissions: try await repository.permissionGrants(),
-            urlRules: try await repository.urlRules(),
-            dashboards: dashboards,
-            extensions: extensionMetadata,
-            externalOpenPolicy: try await repository.externalOpenPolicy()
-        )
-        let state = try EngineIndependentBrowserState(snapshot: snapshot)
+        let state = EngineIndependentBrowserState(connection: repository.connection)
+        try await state.recoverInterruptedTransfers()
+        let extensionMetadata = try await state.checkedSnapshot().extensions
         let extensions = try ExtensionManager(repository: repository, restoring: extensionMetadata)
         let workspaces = WorkspaceService()
         let workspaceGrantStore = WorkspaceGrantStore(
@@ -126,6 +93,23 @@ public actor GargantuaRuntime {
         )
     }
 
+    public func waitForServiceExit() async -> UUID? {
+        guard let repo = repository as? SQLiteBrowserRepository else { return nil }
+        return await repo.connection.waitForServiceExit()
+    }
+
+    public func reconnect(after id: UUID, engines: [EngineDescriptor]) async throws -> BrowserStateSnapshot {
+        guard let repo = repository as? SQLiteBrowserRepository else {
+            throw GargantuaRuntimeError.unavailable("The browser store cannot be reopened")
+        }
+        try await repo.connection.reconnect(after: id)
+        try await core.registerEngines(engines)
+        await extensions.registerEngines(engines)
+        await abandonDownloads()
+        try await core.recoverInterruptedTransfers()
+        return try await core.checkedSnapshot()
+    }
+
     public func setPageAutomation(_ automation: (any RuntimePageAutomation)?) {
         pageAutomation = automation
     }
@@ -151,7 +135,6 @@ public actor GargantuaRuntime {
             grantedBy: .user("local-owner")
         )
         try await core.upsertPermission(grant)
-        try await repository.savePermissionGrant(grant)
         await emitState()
     }
 
@@ -170,8 +153,8 @@ public actor GargantuaRuntime {
 
     public func snapshot() async -> BrowserStateSnapshot { await core.snapshot() }
 
-    public func registerEngines(_ descriptors: [EngineDescriptor]) async {
-        for descriptor in descriptors { await core.registerEngine(descriptor) }
+    public func registerEngines(_ descriptors: [EngineDescriptor]) async throws {
+        try await core.registerEngines(descriptors)
         await extensions.registerEngines(descriptors)
         await emitState()
     }
@@ -185,9 +168,8 @@ public actor GargantuaRuntime {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw GargantuaRuntimeError.missingArgument("profile name") }
         let profile = BrowserProfile(name: trimmed, preferredEngine: preferredEngine, isEphemeral: isEphemeral)
+        if !profile.isEphemeral { try ensureProfileDirectories(profile.id) }
         try await core.addProfile(profile)
-        try await repository.saveProfile(profile)
-        try ensureProfileDirectories(profile.id)
         await emitState()
         return profile
     }
@@ -195,18 +177,34 @@ public actor GargantuaRuntime {
     public func updateProfile(_ profile: BrowserProfile) async throws {
         try ensureProfileIsActive(profile.id)
         try await core.updateProfile(profile)
-        try await repository.saveProfile(profile)
         await emitState()
     }
 
     public func deleteProfile(_ id: ProfileID) async throws {
+        guard let profile = await core.profile(id: id) else { throw BrowserCoreError.missingProfile(id) }
+        if profile.isEphemeral {
+            // A private profile owns no workspace grant, download folder or
+            // persistent website data. Its last tab must never touch those stores.
+            try ensureProfileIsActive(id)
+            deletingProfileIDs.insert(id)
+            defer { deletingProfileIDs.remove(id) }
+            do {
+                try await profileLifecycle?.prepareForProfileDeletion(id)
+                try await core.removeProfile(id: id)
+                await profileLifecycle?.profileDeletionDidFinish(id, succeeded: true)
+                await emitState()
+            } catch {
+                await profileLifecycle?.profileDeletionDidFinish(id, succeeded: false)
+                throw error
+            }
+            return
+        }
         let workspaceMutationID = WorkspaceID(rawValue: "profile-deletion-\(id.description)")
         guard workspaceGrantMutations.isEmpty else {
             throw GargantuaRuntimeError.unavailable("Another workspace grant mutation is in progress")
         }
         workspaceGrantMutations[workspaceMutationID] = id
         defer { workspaceGrantMutations.removeValue(forKey: workspaceMutationID) }
-        guard await core.profile(id: id) != nil else { throw BrowserCoreError.missingProfile(id) }
         guard deletingProfileIDs.insert(id).inserted else {
             throw GargantuaRuntimeError.unavailable("Profile deletion is already in progress")
         }
@@ -229,15 +227,14 @@ public actor GargantuaRuntime {
             let remainingWorkspaceGrants = existingWorkspaceGrants.filter { $0.profileID != id }
             try workspaceGrantStore.save(remainingWorkspaceGrants)
             do {
-                try await extensions.removeProfileBindings(id)
-                try await repository.deleteProfile(id: id)
+                try await core.removeProfile(id: id)
             } catch {
                 // Keep the persisted grant set consistent with the still-existing profile when a
                 // downstream durable deletion fails.
                 try workspaceGrantStore.save(existingWorkspaceGrants)
                 throw error
             }
-            try await core.removeProfile(id: id)
+            await extensions.didDeleteProfile(id)
             _ = await workspaces.revoke(profileID: id)
             await workspaceTerminal.finishProfileDeletion(id, succeeded: true)
             await workspaceEditor.finishProfileDeletion(id, succeeded: true)
@@ -260,70 +257,22 @@ public actor GargantuaRuntime {
         engineID: RenderingEngineID? = nil
     ) async throws -> BrowserTab {
         try ensureProfileIsActive(profileID)
-        let profileWindows = (await core.snapshot()).windows.filter { $0.profileID == profileID }
-        try ensureProfileIsActive(profileID)
-        let window: BrowserWindow
-        let createdWindow: Bool
-        if let existing = profileWindows.last {
-            window = existing
-            createdWindow = false
-        } else {
-            window = try await core.createWindow(profileID: profileID)
-            do { try ensureProfileIsActive(profileID) }
-            catch {
-                try? await core.removeWindow(id: window.id)
-                throw error
-            }
-            createdWindow = true
-        }
-        var createdTab: BrowserTab?
-        do {
-            let tab = try await core.openTab(in: window.id, url: url, engineID: engineID)
-            createdTab = tab
-            try ensureProfileIsActive(profileID)
-            guard let updatedWindow = await core.window(id: window.id) else {
-                throw BrowserCoreError.missingWindow(window.id)
-            }
-            try ensureProfileIsActive(profileID)
-            try await repository.saveTab(tab, with: updatedWindow)
-            await emitState()
-            return tab
-        } catch {
-            // Restore the actor state to the last durable window payload.
-            if let createdTab { try? await core.closeTab(createdTab.id) }
-            if createdWindow { try? await core.removeWindow(id: window.id) }
-            else { try? await core.upsertWindow(window) }
-            throw error
-        }
+        let tab = try await core.openTab(profileID: profileID, url: url, engineID: engineID)
+        await emitState()
+        return tab
     }
 
     public func closeTab(_ id: TabID) async throws {
-        guard let old = await core.tab(id: id),
-              let oldWindow = await core.window(id: old.windowID) else {
-            throw BrowserCoreError.missingTab(id)
-        }
+        guard let tab = await core.tab(id: id) else { throw BrowserCoreError.missingTab(id) }
+        try ensureProfileIsActive(tab.profileID)
         await abandonDownloads(tabID: id)
-        var durableWindow = oldWindow
-        durableWindow.tabIDs.removeAll { $0 == id }
-        if durableWindow.selectedTabID == id { durableWindow.selectedTabID = durableWindow.tabIDs.last }
-        durableWindow.updatedAt = Date()
-        try await repository.deleteTab(id: id, saving: durableWindow)
-        do {
-            try await core.closeTab(id, at: durableWindow.updatedAt)
-        } catch {
-            // Core failure is not expected after the preflight lookup; make the DB whole if it occurs.
-            try? await repository.saveTab(old, with: oldWindow)
-            throw error
-        }
+        try await core.closeTab(id)
         await emitState()
     }
 
     public func selectTab(_ id: TabID) async throws {
         if let tab = await core.tab(id: id) { try ensureProfileIsActive(tab.profileID) }
         try await core.selectTab(id)
-        if let tab = await core.tab(id: id), let window = await core.window(id: tab.windowID) {
-            try await repository.saveWindow(window)
-        }
         await emitState()
     }
 
@@ -335,78 +284,39 @@ public actor GargantuaRuntime {
         sharedResources: [SharedResourceReference]? = nil,
         transition: HistoryTransition? = nil,
         navigationID: UUID? = nil,
-        replaySafety: NavigationReplaySafety? = nil
+        replaySafety: NavigationReplaySafety? = nil,
+        session: BrowserSessionBridge? = nil
     ) async throws {
         guard let previousTab = await core.tab(id: tabID) else { throw BrowserCoreError.missingTab(tabID) }
         try ensureProfileIsActive(previousTab.profileID)
-        let date = Date()
-        var durableTab = previousTab
-        durableTab.url = url
-        durableTab.title = title
-        durableTab.loadingState = loadingState
-        durableTab.sharedResources = sharedResources ?? previousTab.sharedResources
-        if let replaySafety { durableTab.replaySafety = replaySafety }
-        durableTab.updatedAt = date
-
-        let historyID = navigationID.map { HistoryEntryID(rawValue: $0) }
-        let persistedPreviousHistoryEntry: HistoryEntry?
-        if let historyID {
-            persistedPreviousHistoryEntry = await core.historyEntry(id: historyID)
-        } else {
-            persistedPreviousHistoryEntry = nil
-        }
-        let entry: HistoryEntry?
-        if let transition, loadingState == .complete {
-            entry = HistoryEntry(
-                id: historyID ?? HistoryEntryID(),
-                profileID: durableTab.profileID,
-                tabID: durableTab.id,
-                url: url,
-                title: title,
-                visitedAt: persistedPreviousHistoryEntry?.visitedAt ?? date,
-                transition: transition
+        if let session {
+            guard session.tabID == tabID else { throw BrowserCoreError.missingTab(tabID) }
+            try await session.publish(
+                document: navigationID, url: url, title: title, state: loadingState,
+                transition: transition, replaySafety: replaySafety
             )
         } else {
-            entry = nil
-        }
-
-        try await repository.saveNavigation(durableTab, historyEntry: entry)
-        do {
-            try await core.applyNavigation(
-                tabID: tabID,
-                url: url,
-                title: title,
-                loadingState: loadingState,
-                sharedResources: durableTab.sharedResources,
-                replaySafety: durableTab.replaySafety,
-                historyEntry: entry,
-                at: date
+            try await core.recordNavigation(
+                tabID: tabID, url: url, title: title, loadingState: loadingState, sharedResources: sharedResources,
+                transition: transition, navigationID: navigationID, replaySafety: replaySafety
             )
-        } catch {
-            do {
-                try await repository.restoreNavigation(
-                    previousTab,
-                    previousHistoryEntry: persistedPreviousHistoryEntry,
-                    removingHistoryEntry: entry?.id
-                )
-            } catch let rollbackError {
-                throw GargantuaRuntimeError.unavailable(
-                    "Navigation apply failed (\(error.localizedDescription)); persistence rollback also failed (\(rollbackError.localizedDescription))"
-                )
-            }
-            throw error
         }
         await emitState()
     }
 
-    public func prepareEngineSwitch(tabID: TabID, to target: RenderingEngineID) async throws -> EngineSwitchPlan {
+    public func prepareEngineSwitch(
+        tabID: TabID, to target: RenderingEngineID, expectedRevision: UInt64? = nil,
+        sharedResources: [SharedResourceReference] = []
+    ) async throws -> EngineSwitchPlan {
         if let tab = await core.tab(id: tabID) { try ensureProfileIsActive(tab.profileID) }
         guard !(await downloadBroker.hasActiveDownload(tabID: tabID)) else {
             throw GargantuaRuntimeError.unavailable(
                 "Cancel or finish this tab's active download before switching rendering engines"
             )
         }
-        return try await core.prepareEngineSwitch(tabID: tabID, to: target)
+        return try await core.prepareEngineSwitch(
+            tabID: tabID, to: target, expectedRevision: expectedRevision, sharedResources: sharedResources
+        )
     }
 
     public func commitEngineSwitch(
@@ -419,26 +329,24 @@ public actor GargantuaRuntime {
                 "An active download started before engine-switch commit; cancel the switch or download"
             )
         }
-        guard let source = await core.tab(id: plan.tabID) else { throw BrowserCoreError.missingTab(plan.tabID) }
-        let commitDate = Date()
-        var durableTarget = source
-        durableTarget.engineID = plan.targetEngineID
-        durableTarget.loadingState = .complete
-        durableTarget.updatedAt = commitDate
-        // Persist first. A crash after this point reconstructs the already-loaded target engine on
-        // next launch; the reverse order could leave live Core and durable state disagreeing.
-        try await repository.saveTab(durableTarget)
-        do {
-            try await core.commitEngineSwitch(
-                plan,
-                expectedDashboard: expectedDashboard,
-                at: commitDate
-            )
-        } catch {
-            try? await repository.saveTab(source)
-            throw error
-        }
+        try await core.commitEngineSwitch(plan, expectedDashboard: expectedDashboard)
         await emitState()
+    }
+
+    public func commitLiveSwitch(
+        _ plan: EngineSwitchPlan, expectedDashboard: DashboardRevisionExpectation?,
+        navigation: EngineNavigation, title: String
+    ) async throws -> BrowserSessionBridge {
+        try ensureProfileIsActive(plan.profileID)
+        guard !(await downloadBroker.hasActiveDownload(tabID: plan.tabID)) else {
+            throw GargantuaRuntimeError.unavailable("An active download prevents switching engines")
+        }
+        let session = try await core.commitLiveSwitch(
+            plan, expectedDashboard: expectedDashboard, document: navigation.id,
+            url: navigation.url, title: title, replaySafety: navigation.replaySafety
+        )
+        await emitState()
+        return session
     }
 
     public func cancelEngineSwitch(_ plan: EngineSwitchPlan) async {
@@ -471,7 +379,7 @@ public actor GargantuaRuntime {
         engineID: RenderingEngineID?
     ) async throws -> BrowserTab {
         try Self.validateExternalOpenRequest(request)
-        guard await core.profile(id: profileID) != nil else { throw BrowserCoreError.missingProfile(profileID) }
+        try await requirePersistentProfile(profileID)
         return try await openTab(profileID: profileID, url: request.url, engineID: engineID)
     }
 
@@ -489,36 +397,24 @@ public actor GargantuaRuntime {
     }
 
     public func setExplicitDefaultProfile(_ profileID: ProfileID?) async throws {
-        if let profileID { try ensureProfileIsActive(profileID) }
+        if let profileID { try await requirePersistentProfile(profileID) }
         let policy = ExternalOpenPolicy(
             defaultProfile: profileID.map(DefaultProfileRule.explicitlySelected) ?? .alwaysAsk,
             urlRuleHandling: (await core.snapshot()).externalOpenPolicy.urlRuleHandling
         )
         try await core.setExternalOpenPolicy(policy)
-        try await repository.saveExternalOpenPolicy(policy)
         await emitState()
     }
 
     @discardableResult
     public func saveURLRule(_ rule: URLRoutingRule, enableRouting: Bool = true) async throws -> URLRoutingRule {
-        if let profileID = rule.profileID { try ensureProfileIsActive(profileID) }
-        try await core.upsertURLRule(rule)
-        try await repository.saveURLRule(rule)
-        if enableRouting {
-            let current = (await core.snapshot()).externalOpenPolicy
-            let policy = ExternalOpenPolicy(
-                defaultProfile: current.defaultProfile,
-                urlRuleHandling: .explicitlyEnabled
-            )
-            try await core.setExternalOpenPolicy(policy)
-            try await repository.saveExternalOpenPolicy(policy)
-        }
+        if let profileID = rule.profileID { try await requirePersistentProfile(profileID) }
+        try await core.upsertURLRule(rule, enableRouting: enableRouting)
         await emitState()
         return rule
     }
 
     public func deleteURLRule(_ id: URLRuleID) async throws {
-        await core.removeURLRule(id: id)
         try await repository.deleteURLRule(id: id)
         await emitState()
     }
@@ -532,7 +428,7 @@ public actor GargantuaRuntime {
         requestedPermissions: Set<PermissionScope> = [.bookmarksRead, .historyRead, .workspaceRead],
         grantedPermissions: Set<PermissionScope>? = nil
     ) async throws -> DashboardDefinition {
-        try ensureProfileIsActive(profileID)
+        try await requirePersistentProfile(profileID)
         let existing = try await repository.dashboard(profileID: profileID)
         let inheritedPermissions: Set<PermissionScope>
         if existing?.assetRevision == assetRevision {
@@ -556,7 +452,6 @@ public actor GargantuaRuntime {
             updatedAt: Date()
         )
         try await core.upsertDashboard(dashboard)
-        try await repository.saveDashboard(dashboard)
         await emitState()
         return dashboard
     }
@@ -575,7 +470,6 @@ public actor GargantuaRuntime {
         else { dashboard.grantedPermissions.remove(permission) }
         dashboard.updatedAt = Date()
         try await core.upsertDashboard(dashboard)
-        try await repository.saveDashboard(dashboard)
         await emitState()
     }
 
@@ -584,6 +478,16 @@ public actor GargantuaRuntime {
     public func profileStorageRoot(_ profileID: ProfileID) -> URL {
         applicationSupportRoot.appendingPathComponent("Profiles", isDirectory: true)
             .appendingPathComponent(profileID.description, isDirectory: true)
+    }
+
+    func requirePersistentProfile(_ profileID: ProfileID) async throws {
+        guard let profile = await core.profile(id: profileID) else {
+            throw BrowserCoreError.missingProfile(profileID)
+        }
+        try ensureProfileIsActive(profileID)
+        guard !profile.isEphemeral else {
+            throw GargantuaRuntimeError.boundaryViolation("This operation requires a persistent profile")
+        }
     }
 
     func ensureProfileIsActive(_ profileID: ProfileID) throws {

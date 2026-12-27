@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 480" width="880" height="480" role="img" aria-labelledby="title desc" xml:lang="ja">
+  <title id="title">指定エンジンを選べる条件</title>
+  <desc id="desc">矢印は利用側から依存先を指します。プロフィール設定の解決 → engine-registry（利用可能な実装の一覧を照会）。engine-registry → engine-port（対応機能を照会）。engine-registry → 端末の構成（提供条件を確認）。engine-registry → 適合記録（合格した機能を参照）。</desc>
+  <defs>
+    <style>text{font-family:"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif}path{stroke-linecap:round;stroke-linejoin:round}</style>
+    <marker id="depend" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M1 1 11 6 1 11" stroke="#505d79" stroke-width="2.2" fill="none"/></marker>
+    <pattern id="grid" patternUnits="userSpaceOnUse" width="16" height="16"><circle cx="1" cy="1" r=".9" fill="#e1e5f2"/></pattern>
+  </defs>
+  <rect x="0" y="0" width="880" height="480" rx="14" fill="#f8f9fd" stroke="none"/>
+  <rect x="0" y="58" width="880" height="422" rx="14" fill="url(#grid)" stroke="none"/>
+  <g id="legend">
+    <text id="t17" x="28" y="40" font-size="22" font-weight="600" fill="#202745" text-anchor="start">指定エンジンを選べる条件</text>
+    <text id="t15" x="618" y="38" font-size="16" font-weight="500" fill="#505d79" text-anchor="middle">利用側</text>
+    <path d="M652 32H697" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <text id="t16" x="738" y="38" font-size="16" font-weight="500" fill="#505d79" text-anchor="middle">依存先</text>
+  </g>
+  <g id="module-1-1">
+    <rect x="78" y="68" width="724" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
+    <rect x="104" y="90" width="40" height="40" rx="10" fill="#edeaff" stroke="none"/>
+    <path transform="translate(112 98)" d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" stroke="#5744bd" stroke-width="1.8" fill="none"/>
+    <text id="t1" x="160" y="118" font-size="21.7" font-weight="600" fill="#202745" text-anchor="start">プロフィール設定の解決</text>
+    <path d="M415 91v38" fill="none" stroke="#e3e6f0" stroke-width="2"/>
+    <text id="t2" x="438" y="117" font-size="18" font-weight="400" fill="#505d79" text-anchor="start">希望する系統・用途・必須機能</text>
+  </g>
+  <g id="dependency-1-1">
+    <path d="M440 153v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="315" y="167" width="250" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
+    <text id="t3" x="440" y="188" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">利用可能な実装の一覧を照会</text>
+  </g>
+  <g id="module-2-1">
+    <rect x="78" y="220" width="724" height="84" rx="14" fill="#5947bd" stroke="#5947bd" stroke-width="1.5"/>
+    <rect x="104" y="242" width="40" height="40" rx="10" fill="#7464ce" stroke="none"/>
+    <path transform="translate(112 250)" d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" stroke="#ffffff" stroke-width="1.8" fill="none"/>
+    <text id="t4" x="160" y="270" font-size="22" font-weight="600" fill="#ffffff" text-anchor="start">engine-registry</text>
+    <path d="M415 243v38" fill="none" stroke="#9287dc" stroke-width="2"/>
+    <text id="t5" x="438" y="269" font-size="18" font-weight="400" fill="#f1efff" text-anchor="start">要件と端末の検証結果を照合</text>
+  </g>
+  <g id="dependency-2-1">
+    <path d="M156 305v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="83.5" y="319" width="145" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
+    <text id="t6" x="156" y="340" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">対応機能を照会</text>
+  </g>
+  <g id="dependency-2-2">
+    <path d="M440 305v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="367.5" y="319" width="145" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
+    <text id="t7" x="440" y="340" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">提供条件を確認</text>
+  </g>
+  <g id="dependency-2-3">
+    <path d="M724 305v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="634" y="319" width="180" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
+    <text id="t8" x="724" y="340" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">合格した機能を参照</text>
+  </g>
+  <g id="module-3-1">
+    <rect x="23" y="372" width="266" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
+    <rect x="40" y="394" width="40" height="40" rx="10" fill="#eee9ff" stroke="none"/>
+    <path transform="translate(48 402)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="#6345be" stroke-width="1.8" fill="none"/>
+    <text id="t9" x="93" y="408" font-size="20" font-weight="600" fill="#202745" text-anchor="start">engine-port</text>
+    <text id="t10" x="93" y="434" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">アダプター ID・版</text>
+  </g>
+  <g id="module-3-2">
+    <rect x="307" y="372" width="266" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
+    <rect x="324" y="394" width="40" height="40" rx="10" fill="#e2f5ed" stroke="none"/>
+    <path transform="translate(332 402)" d="M12 2c3 2 6 3 9 3 0 10-3 14-9 17C6 19 3 15 3 5c3 0 6-1 9-3ZM8 12l3 3 5-6" stroke="#187063" stroke-width="1.8" fill="none"/>
+    <text id="t11" x="377" y="408" font-size="20" font-weight="600" fill="#202745" text-anchor="start">端末の構成</text>
+    <text id="t12" x="377" y="434" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">OS・配布形態</text>
+  </g>
+  <g id="module-3-3">
+    <rect x="591" y="372" width="266" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
+    <rect x="608" y="394" width="40" height="40" rx="10" fill="#faecf7" stroke="none"/>
+    <path transform="translate(616 402)" d="M6 2h12v4H6zM6 4H3v18h18V4h-3M7 14l3 3 7-7" stroke="#8e4580" stroke-width="1.8" fill="none"/>
+    <text id="t13" x="661" y="408" font-size="20" font-weight="600" fill="#202745" text-anchor="start">適合記録</text>
+    <text id="t14" x="661" y="434" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">実装別の検証結果</text>
+  </g>
+</svg>

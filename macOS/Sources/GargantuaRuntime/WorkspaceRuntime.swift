@@ -20,7 +20,7 @@ extension GargantuaRuntime {
         }
         workspaceGrantMutations[workspaceID] = profileID
         defer { workspaceGrantMutations.removeValue(forKey: workspaceID) }
-        guard await core.profile(id: profileID) != nil else { throw BrowserCoreError.missingProfile(profileID) }
+        try await requirePersistentProfile(profileID)
         try ensureProfileIsActive(profileID)
         let bookmark: Data?
         if let securityScopedBookmarkData {

@@ -69,14 +69,13 @@ if [ "${SKIP_CODESIGN:-0}" != "1" ]; then
   else
     TIMESTAMP=--timestamp
   fi
-  codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP \
-    "$FRAMEWORKS/Chromium Embedded Framework.framework/Libraries/libEGL.dylib"
-  codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP \
-    "$FRAMEWORKS/Chromium Embedded Framework.framework/Libraries/libGLESv2.dylib"
-  codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP \
-    "$FRAMEWORKS/Chromium Embedded Framework.framework/Libraries/libvk_swiftshader.dylib"
-  codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP \
-    "$FRAMEWORKS/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
+  # The set of graphics libraries changes with CEF releases. Sign each
+  # bundled dylib before sealing the framework.
+  test -f "$CEF_FRAMEWORK/Libraries/libcef_sandbox.dylib"
+  for LIBRARY in "$CEF_FRAMEWORK"/Libraries/*.dylib; do
+    test -f "$LIBRARY" && test ! -L "$LIBRARY" || exit 1
+    codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP "$LIBRARY"
+  done
   codesign --force --sign "$IDENTITY" --options runtime $TIMESTAMP \
     "$FRAMEWORKS/Chromium Embedded Framework.framework"
   for HELPER in "$FRAMEWORKS"/Gargantua\ Helper*.app

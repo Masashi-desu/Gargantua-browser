@@ -49,13 +49,14 @@ extension GargantuaRuntime: AutomationCommandHandling {
             guard requestedLimit > 0 else {
                 throw AutomationCommandError.invalidArguments("limit must be positive")
             }
+            let persistent = Set((await core.snapshot()).profiles.filter { !$0.isEphemeral }.map(\.id))
             let events = try await repository.auditEvents(matching: .init(
                 profileID: requestedProfile,
                 action: arguments["action"]?.stringValue,
                 resourceKind: arguments["resourceKind"]?.stringValue,
                 limit: min(Int(requestedLimit), 1_000)
             )).filter { event in
-                event.profileID.map { allows(profileID: $0, context: context) } ?? true
+                event.profileID.map { persistent.contains($0) && allows(profileID: $0, context: context) } ?? true
             }
             return .array(try events.map { event in
                 .object([
@@ -73,7 +74,9 @@ extension GargantuaRuntime: AutomationCommandHandling {
             })
 
         case AutomationCommandName.profileList:
-            let profiles = (await core.snapshot()).profiles.filter { allows(profileID: $0.id, context: context) }
+            let profiles = (await core.snapshot()).profiles.filter {
+                !$0.isEphemeral && allows(profileID: $0.id, context: context)
+            }
             return .array(profiles.map(profileJSON))
 
         case AutomationCommandName.profileGet:
@@ -158,8 +161,11 @@ extension GargantuaRuntime: AutomationCommandHandling {
             } else {
                 requestedProfile = nil
             }
-            let tabs = (await core.snapshot()).tabs.filter {
-                (requestedProfile == nil || $0.profileID == requestedProfile) && allows(tab: $0, context: context)
+            let snapshot = await core.snapshot()
+            let persistent = Set(snapshot.profiles.filter { !$0.isEphemeral }.map(\.id))
+            let tabs = snapshot.tabs.filter {
+                persistent.contains($0.profileID) && (requestedProfile == nil || $0.profileID == requestedProfile)
+                    && allows(tab: $0, context: context)
             }
             return .array(tabs.map(tabJSON))
 
@@ -919,16 +925,23 @@ extension GargantuaRuntime: AutomationCommandHandling {
         arguments: [String: GargantuaAutomation.JSONValue],
         context: AutomationRequestContext
     ) async throws {
-        guard let scope = coreScope(for: command) else { return }
         let subject = actorIdentity(for: context.principal)
         var profileID = arguments["profileID"]?.stringValue
             .flatMap(UUID.init(uuidString:))
             .map(ProfileID.init(rawValue:))
+        // Private sessions are local UI capabilities. Even a wildcard owner
+        // token must not be able to enumerate or address them.
+        if let profileID, await core.profile(id: profileID)?.isEphemeral == true {
+            throw AutomationCommandError.resourceNotFound("profile")
+        }
         var resource: PermissionResource = .application
 
         if let text = arguments["tabID"]?.stringValue,
            let uuid = UUID(uuidString: text),
            let tab = await core.tab(id: TabID(rawValue: uuid)) {
+            guard await core.profile(id: tab.profileID)?.isEphemeral == false else {
+                throw AutomationCommandError.resourceNotFound("tab")
+            }
             profileID = tab.profileID
             resource = .tab(tab.id)
         } else if let text = arguments["workspaceRootID"]?.stringValue {
@@ -949,13 +962,9 @@ extension GargantuaRuntime: AutomationCommandHandling {
             resource = .profile(profileID)
         }
 
-        let grants = try await repository.permissionGrants(subject: subject, profileID: profileID)
-        let result = PermissionEvaluator.evaluate(
-            subject: subject,
-            profileID: profileID,
-            scope: scope,
-            resource: resource,
-            grants: grants
+        guard let scope = coreScope(for: command) else { return }
+        let result = try await core.authorize(
+            subject: subject, profileID: profileID, scope: scope, resource: resource
         )
         if case .denied(.explicitlyDenied) = result {
             throw AutomationCommandError.forbidden("A live Core permission deny overrides this token")
@@ -979,7 +988,7 @@ extension GargantuaRuntime: AutomationCommandHandling {
     private func coreScope(for command: String) -> PermissionScope? {
         switch command {
         case AutomationCommandName.profileList, AutomationCommandName.profileGet: .profilesRead
-        case AutomationCommandName.auditList: .all
+        case AutomationCommandName.auditList: .auditRead
         case AutomationCommandName.profileCreate, AutomationCommandName.profileUpdate,
              AutomationCommandName.profileDelete, AutomationCommandName.profileSelect: .profilesControl
         case AutomationCommandName.tabList, AutomationCommandName.tabGet: .tabsRead

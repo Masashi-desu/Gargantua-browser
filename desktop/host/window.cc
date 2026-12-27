@@ -1,0 +1,791 @@
+#include "window.h"
+#include "browser.h"
+#include "include/cef_app.h"
+#include "include/views/cef_box_layout.h"
+
+#include <algorithm>
+#include <utility>
+#include <vector>
+
+namespace gargantua {
+namespace {
+
+enum Command {
+  kAddress = 1, kBack, kForward, kReload, kNewTab, kCloseTab, kTabs, kNextTab, kPreviousTab,
+  kProfile, kStar, kMenu, kPrivate, kFavorites, kHistory, kDownloads, kNewProfile, kRename,
+  kDelete, kClear, kOK, kCancel, kPermission, kFullscreen, kQuit, kHome, kRuleAdd, kRules,
+  kChoose, kExitConfirm, kNumber = 60, kFirstTab = 100
+};
+constexpr auto kCloud = CefColorSetARGB(255, 245, 247, 253);
+constexpr auto kSurface = CefColorSetARGB(255, 255, 255, 255);
+constexpr auto kInk = CefColorSetARGB(255, 27, 34, 57);
+constexpr auto kBlue = CefColorSetARGB(255, 49, 82, 194);
+constexpr auto kPurple = CefColorSetARGB(255, 114, 50, 177);
+constexpr auto kTint = CefColorSetARGB(255, 231, 236, 253);
+
+CefBoxLayoutSettings Stack(bool row, int pad = 0, int gap = 0) {
+  CefBoxLayoutSettings settings;
+  settings.horizontal = row;
+  settings.inside_border_horizontal_spacing = pad;
+  settings.inside_border_vertical_spacing = pad;
+  settings.between_child_spacing = gap;
+  settings.cross_axis_alignment = CEF_AXIS_ALIGNMENT_STRETCH;
+  return settings;
+}
+Dict Param(const std::string& key, const std::string& value) {
+  auto params = Object();
+  params->SetString(key, value);
+  return params;
+}
+void Replace(Ref<CefTextfield> field, const std::string& value) {
+  // CefTextfield::SetText ignores an empty string.
+  if (value.empty()) {
+    field->SelectAll(false);
+    field->ExecuteCommand(CEF_TFC_DELETE);
+  } else {
+    field->SetText(value);
+  }
+  field->ClearEditHistory();
+}
+std::string Short(std::string title, size_t limit = 46) {
+  if (title.empty()) return "新しいタブ";
+  for (auto& c : title) if (static_cast<unsigned char>(c) < 32) c = ' ';
+  auto value = CefString(title).ToString16();
+  if (value.size() <= limit) return title;
+  value.resize(limit);
+  if (value.back() >= 0xd800 && value.back() <= 0xdbff) value.pop_back();
+  return CefString(value).ToString() + "…";
+}
+template<class Handler>
+void Each(List cells, Handler handler) {
+  if (!cells) return;
+  for (size_t i = 0; i < cells->GetSize(); ++i) {
+    if (auto item = cells->GetDictionary(i)) handler(item);
+  }
+}
+}  // namespace
+
+void OpenWindow(const std::shared_ptr<Connection>& connection) {
+  CefWindow::CreateTopLevelWindow(new Window(connection));
+}
+Window::Window(std::shared_ptr<Connection> link) : connection(std::move(link)) {}
+Window::~Window() = default;
+
+Ref<CefLabelButton> Window::Button(int command, const std::string& title,
+                                    const std::string& hint, int width) {
+  auto button = CefLabelButton::CreateLabelButton(this, title);
+  button->SetID(command);
+  button->SetTooltipText(hint);
+  button->SetAccessibleName(hint);
+  button->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
+  button->SetMinimumSize(CefSize(width ? width : 46, 36));
+  if (width) button->SetMaximumSize(CefSize(width, 44));
+  button->SetBackgroundColor(kSurface);
+  button->SetEnabledTextColors(kInk);
+  button->SetFontList("sans-serif, 15px");
+  button->SetInkDropEnabled(true);
+  return button;
+}
+
+void Window::OnWindowCreated(Ref<CefWindow> window) {
+  window_ = window;
+  static const unsigned char small[] = {
+#include "titlebar.inc"
+  };
+  static const unsigned char large[] = {
+#include "gargantua.inc"
+  };
+  auto title_icon = CefImage::CreateImage();
+  auto app_icon = CefImage::CreateImage();
+  if (title_icon->AddPNG(1.f, small, sizeof small)) window_->SetWindowIcon(title_icon);
+  if (app_icon->AddPNG(1.f, large, sizeof large)) window_->SetWindowAppIcon(app_icon);
+  context_ = connection->ephemeral ? CefRequestContext::CreateContext(CefRequestContextSettings(), nullptr)
+                                   : CefRequestContext::GetGlobalContext();
+  window_->SetTitle("Gargantua");
+  window_->SetBackgroundColor(kCloud);
+  auto layout = window_->SetToBoxLayout(Stack(false));
+  strip_ = CefPanel::CreatePanel(nullptr);
+  strip_->SetToBoxLayout(Stack(true, 6, 4));
+  strip_->SetBackgroundColor(kTint);
+  window_->AddChildView(strip_);
+
+  bar_ = CefPanel::CreatePanel(nullptr);
+  auto bar = bar_->SetToBoxLayout(Stack(true, 7, 6));
+  bar_->SetBackgroundColor(kSurface);
+  window_->AddChildView(bar_);
+  bar_->AddChildView(back_ = Button(kBack, "←", "戻る  Alt+←", 44));
+  bar_->AddChildView(forward_ = Button(kForward, "→", "進む  Alt+→", 44));
+  bar_->AddChildView(reload_ = Button(kReload, "↻", "更新  Ctrl+R", 44));
+  address_ = CefTextfield::CreateTextfield(this);
+  address_->SetPlaceholderText("検索または URL を入力");
+  address_->SetAccessibleName("アドレス");
+  address_->SetBackgroundColor(kCloud);
+  address_->SetFontList("sans-serif, 15px");
+  bar_->AddChildView(address_);
+  bar->SetFlexForView(address_, 1);
+  bar_->AddChildView(star_ = Button(kStar, "☆", "お気に入り  Ctrl+D", 44));
+  bar_->AddChildView(menu_button_ = Button(kMenu, "メニュー", "メニュー", 94));
+
+  edit_ = CefPanel::CreatePanel(nullptr);
+  auto editor = edit_->SetToBoxLayout(Stack(true, 7, 8));
+  edit_->SetBackgroundColor(kTint);
+  edit_->AddChildView(edit_title_ = Button(0, "", "確認"));
+  edit_title_->SetFocusable(false);
+  input_ = CefTextfield::CreateTextfield(this);
+  input_->SetAccessibleName("プロフィール名");
+  edit_->AddChildView(input_);
+  editor->SetFlexForView(input_, 1);
+  edit_->AddChildView(confirm_ = Button(kOK, "保存", "確認", 110));
+  edit_->AddChildView(Button(kCancel, "キャンセル", "キャンセル", 116));
+  window_->AddChildView(edit_);
+  edit_->SetVisible(false);
+
+  incoming_ = Button(kChoose, "", "リンクを開くプロフィールを選択  Ctrl+Shift+O");
+  incoming_->SetBackgroundColor(kTint);
+  incoming_->SetEnabledTextColors(kBlue);
+  window_->AddChildView(incoming_);
+  incoming_->SetVisible(false);
+
+  status_ = Button(kCancel, "", "メッセージを閉じる");
+  status_->SetBackgroundColor(kTint);
+  status_->SetEnabledTextColors(kBlue);
+  window_->AddChildView(status_);
+  status_->SetVisible(false);
+
+  panel_ = CefPanel::CreatePanel(nullptr);
+  auto stack = Stack(false);
+  stack.default_flex = 1;
+  panel_->SetToBoxLayout(stack);
+  panel_->SetBackgroundColor(kCloud);
+  window_->AddChildView(panel_);
+  layout->SetFlexForView(panel_, 1);
+
+  home_ = CefPanel::CreatePanel(nullptr);
+  auto center = Stack(false, 20, 16);
+  center.main_axis_alignment = CEF_AXIS_ALIGNMENT_CENTER;
+  center.cross_axis_alignment = CEF_AXIS_ALIGNMENT_CENTER;
+  home_->SetToBoxLayout(center);
+  home_->SetBackgroundColor(kCloud);
+  auto brand = Button(kAddress, "Gargantua", "アドレスを入力");
+  brand->SetFontList("sans-serif, Bold 34px");
+  brand->SetEnabledTextColors(connection->ephemeral ? kPurple : kInk);
+  brand->SetBackgroundColor(kCloud);
+  brand->SetMinimumSize(CefSize(360, 60));
+  home_->AddChildView(brand);
+  auto search = Button(kAddress, "検索または URL を入力                       Ctrl+L", "アドレスを入力");
+  search->SetMinimumSize(CefSize(478, 54));
+  search->SetEnabledTextColors(kBlue);
+  home_->AddChildView(search);
+  auto shortcuts = CefPanel::CreatePanel(nullptr);
+  shortcuts->SetToBoxLayout(Stack(true, 0, 10));
+  shortcuts->AddChildView(Button(kFavorites, "お気に入り", "お気に入り", 152));
+  shortcuts->AddChildView(Button(kHistory, "履歴", "閲覧履歴", 152));
+  shortcuts->AddChildView(Button(kDownloads, "ダウンロード", "ダウンロード", 152));
+  home_->AddChildView(shortcuts);
+  auto privacy = Button(connection->ephemeral ? kProfile : kPrivate,
+      connection->ephemeral ? "プライベート閲覧中  ·  閉じると閲覧データを消去" : "プライベートで開く",
+      "プライベートブラウズ");
+  privacy->SetBackgroundColor(kCloud);
+  privacy->SetEnabledTextColors(kPurple);
+  home_->AddChildView(privacy);
+  panel_->AddChildView(home_);
+
+  auto bind = [&](int command, int code, bool shift = false, bool ctrl = true, bool alt = false) {
+    window_->SetAccelerator(command, code, shift, ctrl, alt, true);
+  };
+  bind(kAddress, 'L');
+  bind(kNewTab, 'T');
+  bind(kCloseTab, 'W');
+  bind(kStar, 'D');
+  bind(kHistory, 'H');
+  bind(kDownloads, 'J');
+  bind(kPrivate, 'N', true);
+  bind(kNewProfile, 'N');
+  bind(kQuit, 'Q');
+  bind(kChoose, 'O', true);
+  bind(kReload, 'R');
+  for (int i = 0; i < 9; ++i) bind(kNumber + i, '1' + i);
+  bind(kNextTab, 9);
+  bind(kPreviousTab, 9, true);
+  bind(kBack, 0x25, false, false, true);
+  bind(kForward, 0x27, false, false, true);
+  bind(kFullscreen, 0x7A, false, false);
+  window_->CenterWindow(CefSize(1140, 760));
+  window_->Show();
+  connection->Start([self = Ref<Window>(this)](const std::string& m) { self->Notify(m); });
+  Refresh();
+}
+
+CefSize Window::GetMinimumSize(Ref<CefView> view) {
+  if (window_ && view->IsSame(window_)) return CefSize(560, 360);
+  return CefSize();
+}
+
+Ref<Page> Window::Current() const {
+  auto item = pages_.find(selected_);
+  return item == pages_.end() ? nullptr : item->second;
+}
+
+void Window::Notify(const std::string& message) {
+  if (!window_) return;
+  if (message == "window.close" || message == "window.disconnected") {
+    forced_ = true;
+    if (closing_) {
+      DismissEdit();
+      CloseNext();
+    } else {
+      window_->Close();
+    }
+  } else if (message == "window.focus" || message == "window.changed") {
+    if (message == "window.focus") {
+      if (window_->IsMinimized()) window_->Restore();
+      window_->Activate();
+    }
+    Refresh();
+  } else {
+    Status(message == "error.Denied" ? "この操作は許可されていません。" :
+           message == "error.Conflict" ? "ルールが競合しています。プロフィールを選択してください。" :
+           message == "error.InvalidRequest" ? "入力内容を確認してください。" :
+           "操作を完了できませんでした。");
+  }
+}
+void Window::Status(const std::string& text) {
+  if (!window_ || closing_) return;
+  status_->SetText(text);
+  status_->SetVisible(!text.empty());
+  window_->Layout();
+}
+void Window::Refresh() {
+  if (closing_ || !window_) return;
+  connection->Call("window.state", Object(), [self = Ref<Window>(this)](Dict state) {
+    if (!self->closing_) self->Apply(state);
+  });
+}
+void Window::Run(const std::string& method, Dict params) {
+  if (closing_) return;
+  connection->Call(method, params, [self = Ref<Window>(this)](Dict) { self->Refresh(); });
+}
+void Window::OpenTab(const std::string& url) {
+  Run("tab.open", url.empty() ? Object() : Param("url", url));
+}
+void Window::Select(const std::string& id) {
+  if (id != selected_) Run("tab.select", Param("tabId", id));
+}
+
+void Window::Apply(Dict state) {
+  state_ = state;
+  auto profile = state_->GetDictionary("profile");
+  profile_name_ = Text(profile, "name");
+  auto choice = state_->GetDictionary("pending");
+  auto origin = Text(choice, "origin");
+  incoming_->SetVisible(!origin.empty());
+  if (!origin.empty()) {
+    incoming_->SetText(Short(origin, 72) + " を開くプロフィールを選択…    Ctrl+Shift+O");
+    incoming_->SetTooltipText(origin);
+    if (window_->IsFullscreen()) Fullscreen(false);
+  }
+  auto windows = state_->GetList("windows");
+  auto records = state_->GetList("tabs");
+  if (!records || !windows || windows->GetSize() == 0) return;
+  const auto selected = Text(windows->GetDictionary(windows->GetSize() - 1), "selectedTabID");
+  if (selected != selected_) {
+    DismissEdit();
+    selected_ = selected;
+    auto page = Current();
+    Replace(address_, page ? page->Address() : "");
+    Status("");
+  }
+  strip_->RemoveAllChildViews();
+  tab_indices_.clear();
+  profile_ = Button(kProfile, Short(profile_name_, 8), "プロフィール  " + profile_name_, 142);
+  profile_->SetEnabledTextColors(connection->ephemeral ? kPurple : kBlue);
+  strip_->AddChildView(profile_);
+  auto layout = strip_->SetToBoxLayout(Stack(true, 6, 5));
+  const auto count = records->GetSize();
+  size_t index = 0;
+  Dict active;
+  Each(records, [&](Dict tab) {
+    const auto id = Text(tab, "id");
+    bool chosen = selected == id;
+    if (chosen) active = tab;
+    if (index++ >= 4 && !chosen) return;
+    auto title = Text(tab, "title");
+    if (title.empty()) title = Text(tab, "url");
+    auto command = kFirstTab + static_cast<int>(index);
+    tab_indices_[command] = id;
+    auto item = Button(command, Short(title, 18), title.empty() ? "新しいタブ" : title);
+    item->SetBackgroundColor(chosen ? kSurface : kTint);
+    item->SetEnabledTextColors(chosen ? kBlue : kInk);
+    item->SetMinimumSize(CefSize(30, 36));
+    strip_->AddChildView(item);
+    layout->SetFlexForView(item, 1);
+  });
+  strip_->AddChildView(Button(kNewTab, "＋", "新しいタブ  Ctrl+T", 44));
+  strip_->AddChildView(tabs_ = Button(kTabs, std::to_string(count) + " タブ", "タブ一覧", 82));
+  strip_->AddChildView(Button(kCloseTab, "×", "タブを閉じる  Ctrl+W", 44));
+  if (!active || selected_.empty()) return;
+  if (Current()) {
+    ShowContent();
+    Update();
+    return;
+  }
+  if (!pending_.insert(selected_).second) return;
+  connection->Call("session.bind", Param("tabId", selected_),
+      [self = Ref<Window>(this), active = active->Copy(false)](Dict binding) {
+        self->pending_.erase(Text(binding, "tabId"));
+        if (!self->closing_) self->Attach(active, binding);
+      });
+}
+
+void Window::Attach(Dict tab, Dict binding) {
+  const auto id = Text(tab, "id");
+  if (pages_.contains(id) || !Active(id)) return;
+  if (Text(binding, "profileId") != connection->profile || Text(binding, "tabId") != id) return;
+  auto url = Text(tab, "url");
+  Ref<Page> page = new Page(this, binding->Copy(false));
+  if (!url.empty() && Text(tab, "replaySafety") != "safeGET") {
+    page->deferred = url;
+    Replace(address_, url);
+    Status("フォームの再送を保留しました。アドレスを確認して開き直してください。");
+    url.clear();
+  }
+  pages_[id] = page;
+  page->Create(url, context_, Text(tab, "loadingState") != "idle");
+  panel_->AddChildView(page->view);
+  ShowContent();
+  Update();
+  if (url.empty()) FocusAddress();
+}
+void Window::ShowContent() {
+  auto page = Current();
+  bool at_home = !page || (page->url.empty() && !page->loading);
+  home_->SetVisible(at_home);
+  for (auto& [id, p] : pages_) {
+    if (p->view && p->view->IsValid()) p->view->SetVisible(!at_home && id == selected_);
+  }
+  if (window_) window_->Layout();
+}
+
+void Window::Update() {
+  auto page = Current();
+  if (!window_ || closing_ || !page) return;
+  const auto& display = page->Address();
+  const auto title = page->title.empty() ? display : page->title;
+  window_->SetTitle(Short(title, 85) + "  ·  " + profile_name_ + "  —  Gargantua");
+  if (!address_->HasFocus() && address_->GetText().ToString() != display) Replace(address_, display);
+  back_->SetEnabled(page->back);
+  forward_->SetEnabled(page->forward);
+  reload_->SetText(page->loading ? "×" : "↻");
+  bool bookmarked = false;
+  Each(state_->GetList("bookmarks"), [&](Dict item) {
+    if (Text(item, "url") == page->url) bookmarked = true;
+  });
+  star_->SetEnabled(!page->url.empty());
+  star_->SetText(bookmarked ? "★" : "☆");
+  star_->SetEnabledTextColors(bookmarked ? kBlue : kInk);
+  for (const auto& [command, id] : tab_indices_) {
+    if (id != selected_) continue;
+    auto tab = strip_->GetViewForID(command);
+    if (tab && tab->AsButton() && tab->AsButton()->AsLabelButton()) {
+      tab->AsButton()->AsLabelButton()->SetText(Short(title, 18));
+    }
+  }
+  ShowContent();
+}
+
+void Window::FocusAddress() {
+  address_->RequestFocus();
+  address_->SelectAll(false);
+}
+void Window::Submit() {
+  auto page = Current();
+  const auto text = address_->GetText().ToString();
+  if (!page || text.empty()) return;
+  Status("");
+  connection->Call("address.open", Param("text", text),
+      [self = Ref<Window>(this), page](Dict result) {
+        if (!self->Active(page->id)) return;
+        const auto url = Text(result, "url");
+        if (url.empty()) {
+          Replace(self->address_, page->Address());
+          if (result->GetBool("pending")) self->Refresh();
+          return;
+        }
+        page->Load(url);
+        if (page->view && page->view->IsValid()) page->view->RequestFocus();
+        self->address_->SetText(url);
+      });
+}
+
+bool Window::OnKeyboardEvent(Ref<CefTextfield> field, const CefKeyboardInputEvent& event) {
+  if (event.type != CEF_KEY_EVENT_RAWKEYDOWN && event.type != CEF_KEY_EVENT_KEYDOWN) return false;
+  if (event.windows_key_code == 13) {
+    if (field->IsSame(address_)) Submit();
+    else if (editing_) SubmitEdit();
+    return true;
+  }
+  if (event.windows_key_code == 27) {
+    DismissEdit();
+    Status("");
+    auto page = Current();
+    if (page) {
+      Replace(address_, page->Address());
+      if (page->view) page->view->RequestFocus();
+    }
+    return true;
+  }
+  return false;
+}
+bool Window::OnAccelerator(Ref<CefWindow>, int command) { Action(command); return true; }
+void Window::OnButtonPressed(Ref<CefButton> button) { Action(button->GetID()); }
+void Window::Action(int command) {
+  if (!window_ || (closing_ && command != kCancel && command != kOK)) return;
+  auto page = Current();
+  if (command >= kNumber && command < kNumber + 9 && state_) {
+    auto tabs = state_->GetList("tabs");
+    if (!tabs || !tabs->GetSize()) return;
+    size_t position = command == kNumber + 8 ? tabs->GetSize() - 1 : static_cast<size_t>(command - kNumber);
+    if (position < tabs->GetSize()) Select(Text(tabs->GetDictionary(position), "id"));
+    return;
+  }
+  if (auto tab = tab_indices_.find(command); tab != tab_indices_.end()) {
+    Select(tab->second);
+    return;
+  }
+  switch (command) {
+    case kAddress: FocusAddress(); break;
+    case kBack: if (page && page->browser && page->back) page->browser->GoBack(); break;
+    case kForward: if (page && page->browser && page->forward) page->browser->GoForward(); break;
+    case kReload: if (page) { Status(""); page->Reload(); } break;
+    case kNewTab: OpenTab(); break;
+    case kCloseTab: if (!selected_.empty()) CloseTab(selected_); break;
+    case kNextTab:
+    case kPreviousTab: {
+      std::vector<std::string> ids;
+      if (!state_) break;
+      Each(state_->GetList("tabs"), [&](Dict tab) { ids.push_back(Text(tab, "id")); });
+      if (ids.empty()) break;
+      const auto found = std::find(ids.begin(), ids.end(), selected_);
+      const size_t i = static_cast<size_t>(found - ids.begin());
+      Select(ids[(i + (command == kPreviousTab ? ids.size()-1 : 1)) % ids.size()]);
+      break;
+    }
+    case kStar:
+      if (page && !page->url.empty()) {
+        auto p = Param("url", page->url);
+        p->SetString("title", page->title);
+        Run("bookmark.toggle", p);
+      }
+      break;
+    case kPrivate: {
+      auto p = Param("name", "プライベート");
+      p->SetBool("isEphemeral", true);
+      Run("profile.create", p);
+      break;
+    }
+    case kFavorites: case kHistory: case kDownloads: case kMenu:
+    case kProfile: case kTabs: case kRules: case kChoose:
+      // Wait for the last committed event before populating the menu.
+      connection->Call("window.state", Object(), [self = Ref<Window>(this), command](Dict state) {
+        if (self->closing_) return;
+        if (command == kChoose && Text(state->GetDictionary("pending"), "id").empty()) {
+          self->incoming_->SetVisible(false);
+          self->Status("選択待ちのリンクはありません。");
+          return;
+        }
+        self->state_ = state;
+        self->Menu(command);
+      });
+      break;
+    case kNewProfile: Ask("プロフィール名", "", kNewProfile); break;
+    case kRename: Ask("名前を変更", profile_name_, kRename); break;
+    case kDelete: ConfirmDelete(); break;
+    case kClear: Ask("このプロフィールの閲覧履歴をすべて削除しますか？", "", kClear); break;
+    case kOK: SubmitEdit(); break;
+    case kCancel: DismissEdit(); Status(""); break;
+    case kFullscreen: Fullscreen(!window_->IsFullscreen()); break;
+    case kRuleAdd: if (page && WebURL(page->url)) Run("rule.add", Param("url", page->url)); break;
+    case kQuit: window_->Close(); break;
+    default: break;
+  }
+}
+
+void Window::CloseTab(const std::string& id) {
+  auto found = pages_.find(id);
+  if (found != pages_.end()) found->second->Close();
+  else Run("tab.close", Param("tabId", id));
+}
+
+void Window::Ask(const std::string& prompt, const std::string& value, int action) {
+  DismissEdit();
+  editing_ = action;
+  edit_title_->SetText(prompt);
+  const bool field = action == kNewProfile || action == kRename;
+  input_->SetVisible(field);
+  Replace(input_, value);
+  confirm_->SetText(field ? "保存" : action == kPermission ? "今回のみ許可" :
+                    action == kExitConfirm ? "閉じる" : "削除");
+  edit_->SetVisible(true);
+  window_->Layout();
+  if (field) {
+    input_->RequestFocus();
+    input_->SelectAll(false);
+  }
+}
+void Window::ConfirmDelete() {
+  Ask("「" + Short(profile_name_, 15) + "」のすべての閲覧データを削除しますか？", "", kDelete);
+}
+void Window::OnWindowActivationChanged(Ref<CefWindow>, bool active) {
+  if (!active && editing_ == kPermission) DismissEdit();
+}
+
+void Window::Permission(const std::string& prompt, std::function<void(bool)> answer) {
+  if (editing_ || !CanPrompt(selected_)) { answer(false); return; }
+  if (window_->IsFullscreen()) Fullscreen(false);
+  Ask(prompt, "", kPermission);
+  permission_ = std::move(answer);
+  OnUI([self = Ref<Window>(this), generation = ++prompt_generation_] {
+    if (self->window_ && self->editing_ == kPermission && self->prompt_generation_ == generation) {
+      self->DismissEdit();
+    }
+  }, 30000);
+}
+void Window::SubmitEdit() {
+  const auto text = input_->GetText().ToString();
+  switch (editing_) {
+    case kNewProfile:
+    case kRename:
+      if (text.empty()) { input_->RequestFocus(); return; }
+      Run(editing_ == kNewProfile ? "profile.create" : "profile.rename", Param("name", text));
+      break;
+    case kDelete: Run("profile.delete", Param("confirmedId", connection->profile)); break;
+    case kClear: Run("history.clear", Object()); break;
+    case kExitConfirm:
+    case kPermission: if (auto answer = std::exchange(permission_, {})) answer(true); break;
+    default: break;
+  }
+  DismissEdit();
+}
+void Window::DismissEdit() {
+  if (!editing_) return;
+  if (auto answer = std::exchange(permission_, {})) answer(false);
+  editing_ = 0;
+  edit_->SetVisible(false);
+  window_->Layout();
+}
+void Window::Fullscreen(bool enabled) {
+  if (!window_ || closing_) return;
+  if (enabled) DismissEdit();
+  strip_->SetVisible(!enabled);
+  bar_->SetVisible(!enabled);
+  window_->SetFullscreen(enabled);
+  window_->Layout();
+}
+
+void Window::Menu(int command) {
+  if (!state_ || !window_ || closing_) return;
+  menu_ = CefMenuModel::CreateMenuModel(this);
+  commands_.clear();
+  int next = MENU_ID_USER_FIRST;
+  auto add = [&](std::string text, std::function<void()> run = {}) {
+    if (next > MENU_ID_USER_LAST) return;
+    const int index = next++;
+    menu_->AddItem(index, text);
+    if (run) commands_.emplace(index, std::move(run));
+    else menu_->SetEnabled(index, false);
+  };
+  auto action = [&](const std::string& text, int id) {
+    add(text, [this, id] { Action(id); });
+  };
+  Ref<CefView> anchor = menu_button_;
+  if (command == kChoose) {
+    anchor = incoming_;
+    auto request = Text(state_->GetDictionary("pending"), "id");
+    if (request.empty()) return;
+    auto allowed = state_->GetDictionary("pending")->GetList("availableProfileIDs");
+    Each(state_->GetList("profiles"), [&](Dict item) {
+      auto target = Text(item, "id");
+      if (item->GetBool("isEphemeral") || !allowed) return;
+      for (size_t i = 0; i < allowed->GetSize(); ++i) {
+        if (allowed->GetString(i) != target) continue;
+        add(Short(Text(item, "name")), [this, request, target] {
+          auto params = Param("id", request);
+          params->SetString("target", target);
+          Run("route.choose", params);
+        });
+        break;
+      }
+    });
+    menu_->AddSeparator();
+    add("キャンセル", [this, request] { Run("route.cancel", Param("id", request)); });
+  } else if (command == kProfile) {
+    anchor = profile_;
+    size_t regular = 0;
+    Each(state_->GetList("profiles"), [&](Dict item) {
+      const auto id = Text(item, "id");
+      const bool own = id == connection->profile;
+      const bool temporary = item->GetBool("isEphemeral");
+      if (!temporary) ++regular;
+      add((own ? "✓  " : "    ") + Short(Text(item, "name")) + (temporary ? "  ·  非公開" : ""),
+          [this, id] { Run("profile.show", Param("target", id)); });
+    });
+    menu_->AddSeparator();
+    action("プロフィールを作成…", kNewProfile);
+    action("プライベートで開く", kPrivate);
+    action("プロフィール名を変更…", kRename);
+    if (!connection->ephemeral) {
+      const bool active = state_->GetBool("defaultExternal");
+      add(active ? "外部リンクを開くたびに選択" : "外部リンクをこのプロフィールで開く", [this, active] {
+        auto params = Object();
+        params->SetBool("enabled", !active);
+        Run("profile.default", params);
+      });
+    }
+    if (connection->ephemeral || regular > 1) action("このプロフィールを削除…", kDelete);
+  } else if (command == kTabs) {
+    anchor = tabs_;
+    Each(state_->GetList("tabs"), [&](Dict item) {
+      const auto id = Text(item, "id");
+      auto name = Text(item, "title");
+      if (name.empty()) name = Text(item, "url");
+      add((id == selected_ ? "✓  " : "    ") + Short(name), [this, id] { Select(id); });
+    });
+    menu_->AddSeparator();
+    action("新しいタブ    Ctrl+T", kNewTab);
+    action("このタブを閉じる    Ctrl+W", kCloseTab);
+  } else if (command == kFavorites || command == kHistory) {
+    const bool history = command == kHistory;
+    auto links = state_->GetList(history ? "history" : "bookmarks");
+    for (size_t i = 0; i < links->GetSize(); ++i) {
+      auto item = links->GetDictionary(history ? links->GetSize() - i - 1 : i);
+      auto url = Text(item, "url");
+      if (!WebURL(url)) continue;
+      auto name = Text(item, "title");
+      add(Short(name.empty() ? url : name, 55), [this, url] { OpenTab(url); });
+    }
+    if (history && menu_->GetCount()) {
+      menu_->AddSeparator();
+      action("履歴を削除…", kClear);
+    }
+  } else if (command == kDownloads) {
+    auto downloads = state_->GetList("downloads");
+    for (size_t i = downloads->GetSize(); i > 0; --i) {
+      auto item = downloads->GetDictionary(i - 1);
+      const auto state = Text(item, "state");
+      const char* title = state == "completed" ? "完了" : state == "failed" ? "失敗" :
+                          state == "cancelled" ? "中止" : "保存中";
+      add(Short(Text(item, "suggestedFilename")) + "   ·   " + title);
+    }
+  } else if (command == kRules) {
+    auto page = Current();
+    if (page && WebURL(page->url)) action("このホストを現在のプロフィールで開く", kRuleAdd);
+    Each(state_->GetList("urlRules"), [&](Dict item) {
+      auto host = item->GetDictionary("pattern")->GetDictionary("host");
+      if (!host) return;
+      add("削除  ·  " + Text(host, "_0"), [this, id = Text(item, "id")] {
+        Run("rule.delete", Param("id", id));
+      });
+    });
+  } else {
+    action("新しいタブ    Ctrl+T", kNewTab);
+    action("プライベートで開く    Ctrl+Shift+N", kPrivate);
+    action("プロフィール", kProfile);
+    menu_->AddSeparator();
+    action("お気に入り", kFavorites);
+    action("履歴    Ctrl+H", kHistory);
+    action("ダウンロード    Ctrl+J", kDownloads);
+    if (!connection->ephemeral) action("URL の振り分け", kRules);
+    menu_->AddSeparator();
+    action("全画面表示    F11", kFullscreen);
+    action("ウィンドウを閉じる", kQuit);
+  }
+  if (!menu_->GetCount()) add("項目はありません");
+  if (!anchor || !anchor->IsValid()) return;
+  auto bounds = anchor->GetBoundsInScreen();
+  const bool left = command == kProfile || command == kChoose;
+  window_->ShowMenu(menu_, CefPoint(bounds.x + (left ? 0 : bounds.width), bounds.y + bounds.height),
+                    left ? CEF_MENU_ANCHOR_TOPLEFT : CEF_MENU_ANCHOR_TOPRIGHT);
+}
+
+void Window::ExecuteCommand(Ref<CefMenuModel> model, int command, cef_event_flags_t) {
+  auto it = commands_.find(command);
+  // CEF may return a new C++ wrapper for the same native menu.
+  if (it == commands_.end() || !model || model->GetIndexOf(command) < 0) return;
+  // Wait for the native menu's nested loop to exit before opening another view.
+  OnUI([self = Ref<Window>(this), run = it->second] { if (!self->closing_) run(); });
+}
+
+bool Window::CanClose(Ref<CefWindow>) {
+  if (pages_.empty()) return true;
+  if (!closing_) {
+    closing_ = true;
+    DismissEdit();
+    CloseNext();
+  }
+  return false;
+}
+
+void Window::CloseNext() {
+  if (pages_.empty()) { if (window_) window_->Close(); return; }
+  // One unload prompt at a time, preserving the saved tab strip on exit.
+  auto page = Current();
+  if (!page) page = pages_.begin()->second;
+  page->Close(forced_);
+}
+
+void Window::ConfirmExit(std::function<void(bool)> answer) {
+  if (forced_) { answer(true); return; }
+  if (window_->IsFullscreen()) Fullscreen(false);
+  Ask("保存されていない変更が失われる可能性があります。閉じますか？", "", kExitConfirm);
+  permission_ = [self = Ref<Window>(this), answer = std::move(answer)](bool accepted) {
+    if (!accepted && !self->forced_) {
+      self->closing_ = false;
+      self->Refresh();
+    }
+    answer(accepted || self->forced_);
+  };
+}
+
+void Window::RemoveView(const std::string& id) {
+  auto it = pages_.find(id);
+  if (it == pages_.end()) return;
+  auto view = std::exchange(it->second->view, nullptr);
+  if (view && view->IsValid() && view->IsAttached()) panel_->RemoveChildView(view);
+}
+
+void Window::Closed(const std::string& id) {
+  auto it = pages_.find(id);
+  if (it == pages_.end()) return;
+  auto view = it->second->view;
+  pages_.erase(it);
+  const auto tab = id;
+  OnUI([self = Ref<Window>(this), view, tab] {
+    if (!self->window_) return;
+    if (view && view->IsValid() && view->IsAttached()) self->panel_->RemoveChildView(view);
+    if (self->closing_) {
+      self->CloseNext();
+    } else {
+      self->Run("tab.close", Param("tabId", tab));
+    }
+  });
+}
+
+void Window::OnWindowDestroyed(Ref<CefWindow>) {
+  closing_ = true;
+  if (auto answer = std::exchange(permission_, {})) answer(false);
+  for (auto& entry : pages_) entry.second->DisconnectPage();
+  pages_.clear();
+  commands_.clear();
+  connection->Stop();
+  state_ = nullptr;
+  context_ = nullptr;
+  menu_ = nullptr;
+  address_ = nullptr;
+  input_ = nullptr;
+  back_ = forward_ = reload_ = star_ = profile_ = menu_button_ = nullptr;
+  tabs_ = status_ = incoming_ = edit_title_ = confirm_ = nullptr;
+  strip_ = bar_ = panel_ = home_ = edit_ = nullptr;
+  window_ = nullptr;
+  CefQuitMessageLoop();
+}
+}  // namespace gargantua

@@ -1,0 +1,294 @@
+package org.gargantua.browser
+
+import android.content.ComponentCallbacks2
+import android.net.Uri
+import android.os.SystemClock
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class BrowserTests {
+    @Test
+    fun nativeBridgeRetainsOnlyOrdinaryProfiles() = runBlocking {
+        val home = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, uuid())
+        val database = File(home, "test.sqlite3")
+        val instance = CoreBridge(database)
+        try {
+            instance.start()
+            instance.command("engine.register", "value" to fields(
+                "id" to ENGINE_ID, "displayName" to "GeckoView", "version" to BuildConfig.GECKO_VERSION,
+                "capabilities" to JSONArray(listOf("storage.profile-persistent", "storage.ephemeral", "surface.native"))
+            ))
+            val key = uuid()
+            val params = fields("name" to "通常", "engineId" to ENGINE_ID)
+            val persistent = instance.call("profile.create", params, key)
+            assertEquals(persistent.toString(), instance.call("profile.create", params, key).toString())
+            val sensitive = "private-" + uuid()
+            instance.call("profile.create", fields("name" to sensitive, "engineId" to ENGINE_ID,
+                "isEphemeral" to true), uuid())
+            val owner = Snapshot.parse(instance.command("state.snapshot")).profiles.first { !it.privateMode }
+            val stamp = System.currentTimeMillis()
+            val download = fields("id" to uuid(), "profileID" to owner.id, "state" to "downloading",
+                "receivedBytes" to 0, "createdAt" to stamp, "updatedAt" to stamp)
+            instance.command("download.save", "value" to download)
+            assertEquals(2, Snapshot.parse(instance.command("state.snapshot")).profiles.size)
+            instance.shutdown()
+            assertFalse(database.readBytes().toString(Charsets.UTF_8).contains(sensitive))
+            instance.start()
+            instance.command("runtime.recover")
+            val restored = Snapshot.parse(instance.command("state.snapshot"))
+            assertEquals("failed", restored.downloads.single().getString("state"))
+            assertEquals(listOf("通常"), restored.profiles.map { it.name })
+            assertFalse(restored.profiles.any { it.privateMode })
+            assertEquals(persistent.toString(), instance.call("profile.create", params, key).toString())
+            Unit
+        } finally {
+            instance.shutdown()
+            home.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun externalIntentsRejectPrivilegedURLs() {
+        for (blocked in listOf("javascript:alert(1)", "file:///data/", "content://local/id", "https://user@host/",
+                      "data:text/html,test", "intent://test", "https://a\\@b/", "https://a/\n")) {
+            assertFalse(blocked, webUrl(blocked))
+        }
+        assertTrue(webUrl("https://example.org/"))
+    }
+
+    @Test
+    fun stagedTransferSurvivesRotationAndRejectsDeletionUntilCommitted() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val destination = File(context.cacheDir, uuid())
+        val packet = ByteArray(83_201) { it.toByte() }
+        val gate = CountDownLatch(1)
+        val body = object : java.io.ByteArrayInputStream(packet) {
+            override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                check(gate.await(15, TimeUnit.SECONDS))
+                return super.read(bytes, offset, length)
+            }
+        }
+        try {
+            ActivityScenario.launch(BrowserActivity::class.java).use { screen ->
+                screen.awaitModel("core ready") { ready }
+                val original = screen.perform { profileId }
+                val id = uuid()
+                val owner = screen.perform {
+                    createProfile("保存テスト")
+                    val stamp = System.currentTimeMillis()
+                    val record = fields("id" to id, "profileID" to profileId, "state" to "downloading",
+                        "receivedBytes" to 0, "createdAt" to stamp, "updatedAt" to stamp,
+                        "sourceURL" to "https://example.invalid/file", "suggestedFilename" to "file")
+                    transfer(record, checkNotNull(active), body, Uri.fromFile(destination), context.contentResolver)
+                    check(runCatching { deleteProfile(profileId) }.isFailure)
+                    profileId
+                }
+                screen.recreate()
+                screen.awaitModel("transfer still active") { transferringProfile == owner }
+                assertFalse(destination.exists())
+                gate.countDown()
+                screen.awaitModel("transfer finished") {
+                    transferringProfile == null && state.downloads.any {
+                        it.text("id") == id && it.text("state") == "completed" && it.getInt("receivedBytes") == packet.size
+                    }
+                }
+                assertArrayEquals(packet, destination.readBytes())
+                screen.perform { activate(original); deleteProfile(owner) }
+            }
+        } finally {
+            gate.countDown()
+            destination.delete()
+        }
+    }
+
+    @Test
+    fun backgroundPressureRecreatesOnlySafeInactivePages() {
+        Site().use { site ->
+            ActivityScenario.launch(BrowserActivity::class.java).use { screen ->
+                screen.awaitModel("core ready") { ready }
+                val original = screen.perform { profileId }
+                val owner = screen.perform { createProfile("省メモリ"); profileId }
+                val saved = screen.perform { address(site.url("write")); active!! }
+                screen.awaitModel("committed GET") {
+                    history.singleOrNull()?.title == "stored" && tabs.single().replay
+                }
+                val form = screen.perform { newTab(site.url("form")); active!! }
+                screen.awaitModel("form submission") {
+                    form.committed == site.url("submitted") && history.firstOrNull()?.title == "submitted" &&
+                        tabs.any { it.id == form.tab.id && !it.replay }
+                }
+                val visits = screen.perform { history.map { it.id } }
+                val selected = screen.perform { newTab(); active!! }
+                screen.onActivity { it.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) }
+                screen.awaitModel("release safe inactive view") {
+                    !current(saved) && !saved.session.isOpen && active === selected && current(form)
+                }
+                screen.perform { selectTab(saved.tab.id) }
+                screen.awaitModel("restore without a duplicate visit") {
+                    active !== saved && active?.committed == site.url("write") &&
+                        active?.loading == false && history.map { it.id } == visits
+                }
+                screen.perform { selectTab(form.tab.id) }
+                screen.awaitModel("retain original POST result") {
+                    active === form && form.committed == site.url("submitted")
+                }
+                assertEquals(1, site.posts.get())
+                assertEquals(0, site.repeatedAsGet.get())
+                screen.perform { activate(original); deleteProfile(owner) }
+            }
+        }
+    }
+
+    @Test
+    fun realGeckoNavigationSurvivesRecreationAndIsolatesProfiles() {
+        Site().use { site ->
+            ActivityScenario.launch(BrowserActivity::class.java).use { screen ->
+                screen.awaitModel("core ready") { ready }
+                val original = screen.perform { profileId }
+                val first = screen.perform { createProfile("テスト A"); profileId }
+                val session = screen.perform { address(site.url("write")); active!!.session }
+                screen.awaitModel("first visit") {
+                    history.singleOrNull()?.title == "stored" && active?.committed == site.url("write")
+                }
+                screen.perform { toggleBookmark() }
+                screen.recreate()
+                screen.awaitModel("reattachment") {
+                    active?.session === session && bookmarks.singleOrNull()?.url == site.url("write")
+                }
+                screen.perform { address(site.url("read")) }
+                screen.awaitModel("profile cookie") { history.size == 2 && history.first().title == "present" }
+                screen.perform { check(active!!.canGoBack); active!!.session.goBack() }
+                screen.awaitModel("go back") { active?.committed == site.url("write") && active?.canGoForward == true }
+                val second = screen.perform { createProfile("テスト B"); profileId }
+                screen.perform { check(bookmarks.isEmpty()); address(site.url("read")) }
+                screen.awaitModel("separate cookie jar") { history.singleOrNull()?.title == "empty" }
+                val privateId = screen.perform { createProfile("テスト 非公開", true); profileId }
+                screen.perform { address(site.url("read")) }
+                screen.awaitModel("private cookie jar") { history.singleOrNull()?.title == "empty" && profile.privateMode }
+                val pending = screen.perform {
+                    receive(site.url("pending-first"))
+                    val choice = checkNotNull(incoming)
+                    check(privateId !in choice.profiles)
+                    check(!choice.origin.contains("pending-first"))
+                    receive(site.url("pending-second"))
+                    check(incoming == choice)
+                    choice
+                }
+                screen.recreate()
+                screen.awaitModel("pending choice restored") { incoming == pending && profile.privateMode }
+                screen.perform {
+                    try {
+                        resolveIncoming(pending.id, privateId)
+                        error("Private profile was offered an external address")
+                    } catch (_: CoreFailure) { check(incoming == pending) }
+                    resolveIncoming(pending.id, null)
+                    val next = checkNotNull(incoming)
+                    check(next.id != pending.id)
+                    resolveIncoming(pending.id, second)
+                    check(incoming == next)
+                    resolveIncoming(next.id, second)
+                }
+                screen.awaitModel("only chosen address opened") {
+                    profileId == second && incoming == null &&
+                        history.size == 2 && history.first().url == site.url("pending-second")
+                }
+                screen.perform { activate(privateId); closeTab(active!!.tab.id) }
+                screen.awaitModel("private tab cleanup") {
+                    state.profiles.none { it.id == privateId } && state.history[privateId] == null
+                }
+                screen.perform { activate(first); check(bookmarks.size == 1); clearHistory() }
+                screen.awaitModel("history removed") { history.isEmpty() }
+                screen.perform { activate(original); deleteProfile(first); deleteProfile(second) }
+                screen.awaitModel("test cleanup") { profileId == original && state.profiles.none { it.id == first || it.id == second } }
+            }
+        }
+    }
+
+    private fun <T> ActivityScenario<BrowserActivity>.perform(block: suspend BrowserModel.() -> T): T {
+        val value = CompletableFuture<T>()
+        onActivity { activity ->
+            activity.model.submit {
+                try { value.complete(block()) }
+                catch (e: Throwable) { value.completeExceptionally(e) }
+            }
+        }
+        return value.get(20, TimeUnit.SECONDS)
+    }
+
+    private fun ActivityScenario<BrowserActivity>.awaitModel(description: String, condition: BrowserModel.() -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + 20_000
+        var observed = ""
+        while (SystemClock.elapsedRealtime() < end) {
+            var success = false
+            onActivity { activity ->
+                val m = activity.model
+                success = m.condition()
+                if (m.ready) observed = "loading=" + m.active?.loading + " title=" + m.active?.title +
+                    " history=" + m.history.map { it.title } + " failure=" + m.active?.failure +
+                    " replay=" + m.tabs.map { it.replay }
+            }
+            if (success) return
+            SystemClock.sleep(90)
+        }
+        fail("Timed out waiting for $description. $observed")
+    }
+
+    /** Loopback-only origin exercises real engine network and cookie storage. */
+    private class Site : AutoCloseable {
+        val posts = AtomicInteger()
+        val repeatedAsGet = AtomicInteger()
+        private val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        private val worker = thread(isDaemon = true, name = "gargantua-test-server") {
+            while (!server.isClosed) {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 4000
+                        val reader = socket.getInputStream().bufferedReader()
+                        val request = reader.readLine() ?: return@use
+                        var hasCookie = false
+                        while (true) {
+                            val header = reader.readLine()
+                            if (header.isNullOrEmpty()) break
+                            if (header.startsWith("Cookie:", true) && header.contains("isolated=yes")) hasCookie = true
+                        }
+                        val write = request.startsWith("GET /write ")
+                        val title = when {
+                            request.startsWith("POST /submitted ") -> { posts.incrementAndGet(); "submitted" }
+                            request.startsWith("GET /submitted ") -> { repeatedAsGet.incrementAndGet(); "unexpected" }
+                            write -> "stored"
+                            hasCookie -> "present"
+                            else -> "empty"
+                        }
+                        val body = if (request.startsWith("GET /form ")) {
+                            "<form method=post action=/submitted></form><script>document.forms[0].submit()</script>"
+                        } else "<html><title>$title</title><body>$title</body></html>"
+                        val cookie = if (write) "Set-Cookie: isolated=yes; Path=/; SameSite=Lax\r\n" else ""
+                        socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n" + cookie +
+                            "Cache-Control: no-store\r\nContent-Length: " + body.length +
+                            "\r\nConnection: close\r\n\r\n$body").toByteArray())
+                    }
+                } catch (_: SocketException) {
+                    if (server.isClosed) break
+                } catch (_: java.net.SocketTimeoutException) { /* Browser preconnect. */ }
+            }
+        }
+        fun url(path: String) = "http://127.0.0.1:" + server.localPort + "/" + path
+        override fun close() { server.close(); worker.join(5000) }
+    }
+}

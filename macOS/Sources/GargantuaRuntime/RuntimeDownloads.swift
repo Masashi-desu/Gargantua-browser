@@ -14,9 +14,7 @@ extension GargantuaRuntime {
         securityScopedBookmarkData: Data? = nil,
         parentSecurityScopedBookmarkData: Data? = nil
     ) async throws -> EngineDownloadLease {
-        guard await core.profile(id: request.profileID) != nil else {
-            throw BrowserCoreError.missingProfile(request.profileID)
-        }
+        try await requirePersistentProfile(request.profileID)
         guard let tab = await core.tab(id: request.tabID) else { throw BrowserCoreError.missingTab(request.tabID) }
         guard tab.profileID == request.profileID, tab.engineID == request.engineID else {
             throw GargantuaRuntimeError.boundaryViolation("download came from a stale or cross-profile engine session")

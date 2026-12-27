@@ -1,0 +1,9 @@
+# Install this profile only alongside a root-owned /opt/gargantua installation.
+# Chromium's renderer sandbox needs a user namespace on Ubuntu 24.04+.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile gargantua-cef /opt/gargantua/gargantua-host flags=(unconfined) {
+  userns,
+  include if exists <local/gargantua-cef>
+}

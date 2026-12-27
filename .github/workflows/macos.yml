@@ -4,11 +4,17 @@ on:
   push:
     paths:
       - "macOS/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".gitattributes"
       - ".github/workflows/macos.yml"
   pull_request:
     paths:
       - "macOS/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".gitattributes"
       - ".github/workflows/macos.yml"
 
@@ -18,7 +24,7 @@ permissions:
 jobs:
   build-test-package:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: macOS
@@ -46,13 +52,28 @@ jobs:
             echo "GargantuaCore imported an OS, UI, engine, database, or transport framework" >&2
             exit 1
           fi
+      - name: Build Rust core for SwiftPM tests
+        run: make rust
       - name: Build with warnings as errors
         run: swift build -Xswiftc -warnings-as-errors
       - name: Test with warnings as errors
         run: swift test -Xswiftc -warnings-as-errors
+      - name: Verify the CEF renderer, site isolation and native view lifetime
+        run: make cef-lifecycle
+      - name: Switch real WebKit and CEF tabs through the Rust service
+        run: make native-probe
       - name: Build signed preview app
         run: make app
       - name: Verify bundle signature and metadata
         run: |
           codesign --verify --deep --strict --verbose=2 .build/app/Gargantua.app
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' .build/app/Gargantua.app/Contents/Info.plist)" = Gargantua
+          ./scripts/verify-xcode-app.sh .build/app/Gargantua.app preview
+      - name: Verify the packaged service, CLI and read-only MCP across restarts
+        run: python3 -B scripts/test-packaged-services.py .build/app/Gargantua.app
+      - name: Combine both architectures and exercise the packaged engine and core
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          make universal-preview
+          ditto -x -k .build/universal/Gargantua-macOS-universal-preview.zip "$RUNNER_TEMP/Universal"
+          python3 -B scripts/test-apple-engines.py --app "$RUNNER_TEMP/Universal/Gargantua.app"

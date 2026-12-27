@@ -1,0 +1,4 @@
+<resources>
+    <string name="tab_count">%1$d</string>
+    <string name="load_failed">%1$s\nタップして再試行</string>
+</resources>

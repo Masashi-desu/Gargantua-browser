@@ -2,6 +2,11 @@
 set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+ARCH=${GARGANTUA_ARCH:-$(uname -m)}
+case "$ARCH" in
+  arm64|x86_64) ;;
+  *) echo "Unsupported macOS architecture: $ARCH" >&2; exit 64 ;;
+esac
 CONFIGURATION=${CONFIGURATION:-release}
 OUTPUT=${OUTPUT:-"$ROOT/.build/app"}
 APP="$OUTPUT/Gargantua.app"
@@ -10,14 +15,17 @@ CONTENTS="$APP/Contents"
 echo "building Gargantua with embedded CEF" >&2
 
 cd "$ROOT"
-swift build -c "$CONFIGURATION" --product GargantuaBrowser
-swift build -c "$CONFIGURATION" --product gargantua-agent-server
-swift build -c "$CONFIGURATION" --product gargantua
-swift build -c "$CONFIGURATION" --product gargantua-mcp
+set -- -c "$CONFIGURATION"
+if [ "$ARCH" != "$(uname -m)" ]; then set -- "$@" --arch "$ARCH"; fi
+for PRODUCT in GargantuaBrowser gargantua-agent-server gargantua gargantua-mcp; do
+  swift build "$@" --product "$PRODUCT"
+done
 
-BIN=$(swift build -c "$CONFIGURATION" --show-bin-path)
+BIN=$(swift build "$@" --show-bin-path)
 rm -rf "$APP"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Helpers" "$CONTENTS/Resources" "$CONTENTS/SharedSupport/bin"
+CODE_SIGN_IDENTITY=${CODE_SIGN_IDENTITY:--} \
+  "$ROOT/scripts/build-rust.sh" "$APP" "$CONFIGURATION" "$ARCH"
 cp "$ROOT/Packaging/Gargantua-Info.plist" "$CONTENTS/Info.plist"
 cp "$BIN/GargantuaBrowser" "$CONTENTS/MacOS/Gargantua"
 cp "$BIN/gargantua-agent-server" "$CONTENTS/Helpers/gargantua-agent-server"
@@ -25,17 +33,13 @@ cp "$BIN/gargantua" "$CONTENTS/SharedSupport/bin/gargantua"
 cp "$BIN/gargantua-mcp" "$CONTENTS/SharedSupport/bin/gargantua-mcp"
 cp "$ROOT/Documentation/ImplementationStatus.md" "$CONTENTS/SharedSupport/IMPLEMENTATION-STATUS.md"
 
-RESOURCE_BUNDLE="$BIN/Gargantua_GargantuaApp.bundle"
-if [ ! -d "$RESOURCE_BUNDLE" ]; then
-  echo "missing SwiftPM resource bundle: $RESOURCE_BUNDLE" >&2
-  exit 1
-fi
-# Keep non-code resources in the canonical macOS bundle location. GargantuaApp resolves this
-# packaged path explicitly and falls back to SwiftPM's Bundle.module only for `swift run`.
-cp -R "$RESOURCE_BUNDLE" "$CONTENTS/Resources/"
+# Use the same bundle layout as Xcode. SwiftPM's processed bundle may be
+# either flat or versioned depending on the build backend.
+RESOURCES="$ROOT/Sources/GargantuaApp/Resources"
+cp -R "$RESOURCES/DefaultDashboard" "$RESOURCES/Gargantua.icns" "$CONTENTS/Resources/"
 
 CODE_SIGN_IDENTITY=${CODE_SIGN_IDENTITY:--} \
-  "$ROOT/scripts/embed-cef.sh" "$APP" "$(uname -m)" Release
+  "$ROOT/scripts/embed-cef.sh" "$APP" "$ARCH" Release
 
 if [ "${SKIP_CODESIGN:-0}" != "1" ]; then
   IDENTITY=${CODE_SIGN_IDENTITY:--}

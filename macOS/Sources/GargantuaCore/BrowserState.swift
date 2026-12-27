@@ -1,4 +1,5 @@
 import Foundation
+import GargantuaBridge
 
 public enum BrowserCoreError: Error, Equatable, Sendable, LocalizedError {
     case duplicateEntity(kind: String, id: String)
@@ -9,6 +10,7 @@ public enum BrowserCoreError: Error, Equatable, Sendable, LocalizedError {
     case invalidReference(description: String)
     case tabHasNoURL(TabID)
     case engineAlreadyActive(RenderingEngineID)
+    case revisionConflict(current: UInt64)
     case staleEngineSwitch(EngineSwitchID)
     case unsafeNavigationReplay(TabID, NavigationReplaySafety)
 
@@ -22,9 +24,12 @@ public enum BrowserCoreError: Error, Equatable, Sendable, LocalizedError {
         case .invalidReference(let description): "Invalid reference: \(description)"
         case .tabHasNoURL(let id): "Tab has no URL: \(id)"
         case .engineAlreadyActive(let id): "Engine is already active: \(id)"
-        case .staleEngineSwitch(let id): "Engine switch is stale or unknown: \(id)"
-        case .unsafeNavigationReplay(let id, let safety):
-            "Engine switch for tab \(id) is blocked because replay safety is \(safety.rawValue)."
+        case .revisionConflict:
+            "操作中に内容が更新されました。現在の状態を確認してから、もう一度お試しください。"
+        case .staleEngineSwitch:
+            "元のタブが更新されたため、ブラウザの切替を中止しました。"
+        case .unsafeNavigationReplay:
+            "データを再送するおそれがあるため、このページではブラウザを切り替えられません。"
         }
     }
 }
@@ -40,6 +45,7 @@ public struct EngineSwitchPlan: Hashable, Codable, Sendable, Identifiable {
     /// Resources are cache keys served by the shared local Network Service.
     public var sharedResources: [SharedResourceReference]
     public var replaySafety: NavigationReplaySafety
+    public var expectedRevision: UInt64
     public var tabRevision: Date
     public var createdAt: Date
 
@@ -53,6 +59,7 @@ public struct EngineSwitchPlan: Hashable, Codable, Sendable, Identifiable {
         sharedResources: [SharedResourceReference],
         replaySafety: NavigationReplaySafety = .safeGET,
         tabRevision: Date,
+        expectedRevision: UInt64 = 0,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -63,6 +70,7 @@ public struct EngineSwitchPlan: Hashable, Codable, Sendable, Identifiable {
         self.url = url
         self.sharedResources = sharedResources
         self.replaySafety = replaySafety
+        self.expectedRevision = expectedRevision
         self.tabRevision = tabRevision
         self.createdAt = createdAt
     }
@@ -126,121 +134,152 @@ public struct BrowserStateSnapshot: Hashable, Codable, Sendable {
     }
 }
 
-/// The engine-independent source of truth for active browser state.
-///
-/// UI and engine processes communicate with this actor through higher-level IPC services;
-/// no WebKit or Chromium type is allowed into this module.
+/// Typed shell adapter. Rust owns all mutable browser state and the database transaction.
+/// The last successful snapshot is a read-only fallback for a temporarily disconnected UI.
 public actor EngineIndependentBrowserState {
-    private var engines: [RenderingEngineID: EngineDescriptor]
-    private var profiles: [ProfileID: BrowserProfile]
-    private var windows: [WindowID: BrowserWindow]
-    private var tabs: [TabID: BrowserTab]
-    private var history: [HistoryEntryID: HistoryEntry]
-    private var bookmarks: [BookmarkID: Bookmark]
-    private var downloads: [DownloadID: BrowserDownload]
-    private var permissions: [PermissionGrantID: PermissionGrant]
-    private var urlRules: [URLRuleID: URLRoutingRule]
-    private var dashboards: [DashboardID: DashboardDefinition]
-    private var extensions: [ExtensionID: BrowserExtensionMetadata]
-    private var externalOpenPolicy: ExternalOpenPolicy
-    private var pendingEngineSwitches: [EngineSwitchID: EngineSwitchPlan] = [:]
+    private let source: Result<RustCoreConnection, any Error>
+    private var lastSnapshot = BrowserStateSnapshot()
+    public private(set) var connectionError: String?
+
+    public init(connection: RustCoreConnection) {
+        source = .success(connection)
+    }
 
     public init(externalOpenPolicy: ExternalOpenPolicy = ExternalOpenPolicy()) {
-        self.engines = [:]
-        self.profiles = [:]
-        self.windows = [:]
-        self.tabs = [:]
-        self.history = [:]
-        self.bookmarks = [:]
-        self.downloads = [:]
-        self.permissions = [:]
-        self.urlRules = [:]
-        self.dashboards = [:]
-        self.extensions = [:]
-        self.externalOpenPolicy = externalOpenPolicy
+        source = Result {
+            let connection = try RustCoreConnection()
+            if externalOpenPolicy != ExternalOpenPolicy() {
+                try connection.initialize("policy.save", ["value": .init(externalOpenPolicy)])
+            }
+            return connection
+        }
     }
 
     public init(snapshot: BrowserStateSnapshot) throws {
-        try Self.validate(snapshot)
-        self.engines = Dictionary(uniqueKeysWithValues: snapshot.engines.map { ($0.id, $0) })
-        self.profiles = Dictionary(uniqueKeysWithValues: snapshot.profiles.map { ($0.id, $0) })
-        self.windows = Dictionary(uniqueKeysWithValues: snapshot.windows.map { ($0.id, $0) })
-        self.tabs = Dictionary(uniqueKeysWithValues: snapshot.tabs.map { ($0.id, $0) })
-        self.history = Dictionary(uniqueKeysWithValues: snapshot.history.map { ($0.id, $0) })
-        self.bookmarks = Dictionary(uniqueKeysWithValues: snapshot.bookmarks.map { ($0.id, $0) })
-        self.downloads = Dictionary(uniqueKeysWithValues: snapshot.downloads.map { ($0.id, $0) })
-        self.permissions = Dictionary(uniqueKeysWithValues: snapshot.permissions.map { ($0.id, $0) })
-        self.urlRules = Dictionary(uniqueKeysWithValues: snapshot.urlRules.map { ($0.id, $0) })
-        self.dashboards = Dictionary(uniqueKeysWithValues: snapshot.dashboards.map { ($0.id, $0) })
-        self.extensions = Dictionary(uniqueKeysWithValues: snapshot.extensions.map { ($0.id, $0) })
-        self.externalOpenPolicy = snapshot.externalOpenPolicy
+        let connection = try RustCoreConnection()
+        do { try connection.initialize("state.seed", ["value": .init(snapshot)]) }
+        catch let fault as CoreFault { throw Self.translate(fault) }
+        source = .success(connection)
     }
 
-    public func snapshot() -> BrowserStateSnapshot {
-        BrowserStateSnapshot(
-            engines: engines.values.sorted { $0.id.rawValue < $1.id.rawValue },
-            profiles: profiles.values.sorted { $0.createdAt < $1.createdAt },
-            windows: windows.values.sorted { $0.createdAt < $1.createdAt },
-            tabs: tabs.values.sorted { $0.createdAt < $1.createdAt },
-            history: history.values.sorted { $0.visitedAt < $1.visitedAt },
-            bookmarks: bookmarks.values.sorted {
-                if $0.sortOrder == $1.sortOrder { return $0.createdAt < $1.createdAt }
-                return $0.sortOrder < $1.sortOrder
-            },
-            downloads: downloads.values.sorted { $0.createdAt < $1.createdAt },
-            permissions: permissions.values.sorted { $0.createdAt < $1.createdAt },
-            urlRules: urlRules.values.sorted { $0.priority > $1.priority },
-            dashboards: dashboards.values.sorted { $0.createdAt < $1.createdAt },
-            extensions: extensions.values.sorted { $0.id.rawValue < $1.id.rawValue },
-            externalOpenPolicy: externalOpenPolicy
-        )
-    }
-
-    public func registerEngine(_ descriptor: EngineDescriptor) {
-        engines[descriptor.id] = descriptor
-    }
-
-    public func engineDescriptor(for id: RenderingEngineID) -> EngineDescriptor? { engines[id] }
-
-    public func addProfile(_ profile: BrowserProfile) throws {
-        guard profiles[profile.id] == nil else {
-            throw BrowserCoreError.duplicateEntity(kind: "profile", id: profile.id.description)
+    private static func translate(_ fault: CoreFault) -> any Error {
+        if fault.kind == "Conflict", let current = fault.currentRevision {
+            return BrowserCoreError.revisionConflict(current: current)
         }
-        profiles[profile.id] = profile
+        if fault.kind == "InvalidReference" {
+            return BrowserCoreError.invalidReference(description: fault.message)
+        }
+        guard let entity = fault.entity else { return fault }
+        if fault.kind == "EngineAlreadyActive" { return BrowserCoreError.engineAlreadyActive(.init(rawValue: entity)) }
+        if fault.kind == "DuplicateEntity" { return BrowserCoreError.duplicateEntity(kind: fault.message, id: entity) }
+        if fault.kind == "MissingEntity" { return BrowserCoreError.missingEntity(kind: fault.message, id: entity) }
+        guard let uuid = UUID(uuidString: entity) else { return fault }
+        switch fault.kind {
+        case "UnknownProfile": return BrowserCoreError.missingProfile(.init(rawValue: uuid))
+        case "UnknownWindow": return BrowserCoreError.missingWindow(.init(rawValue: uuid))
+        case "UnknownTab": return BrowserCoreError.missingTab(.init(rawValue: uuid))
+        case "TabHasNoURL": return BrowserCoreError.tabHasNoURL(.init(rawValue: uuid))
+        case "StaleEngineSwitch": return BrowserCoreError.staleEngineSwitch(.init(rawValue: uuid))
+        case "UnsafeNavigationReplay":
+            return BrowserCoreError.unsafeNavigationReplay(
+                .init(rawValue: uuid), NavigationReplaySafety(rawValue: fault.message) ?? .prohibited
+            )
+        default: return fault
+        }
     }
 
-    public func updateProfile(_ profile: BrowserProfile) throws {
-        guard profiles[profile.id] != nil else { throw BrowserCoreError.missingProfile(profile.id) }
-        profiles[profile.id] = profile
+    private func request<T: Decodable & Sendable>(
+        _ method: String, _ params: CoreParameters = [:], operation: UUID? = nil
+    ) async throws -> T {
+        do {
+            let value: T = try await source.get().request(method, params, operation: operation)
+            connectionError = nil
+            return value
+        } catch let fault as CoreFault {
+            throw Self.translate(fault)
+        } catch {
+            connectionError = error.localizedDescription
+            throw error
+        }
     }
 
-    public func profile(id: ProfileID) -> BrowserProfile? { profiles[id] }
-    public func allProfiles() -> [BrowserProfile] { profiles.values.sorted { $0.createdAt < $1.createdAt } }
+    private struct Acknowledgement: Decodable, Sendable {}
+    private func perform(_ method: String, _ params: CoreParameters, operation: UUID? = nil) async throws {
+        let _: Acknowledgement = try await request(method, params, operation: operation)
+    }
 
-    public func removeProfile(id: ProfileID) throws {
-        guard profiles.removeValue(forKey: id) != nil else { throw BrowserCoreError.missingProfile(id) }
-        let removedWindowIDs = Set(windows.values.filter { $0.profileID == id }.map(\.id))
-        windows = windows.filter { !removedWindowIDs.contains($0.key) }
-        tabs = tabs.filter { $0.value.profileID != id }
-        history = history.filter { $0.value.profileID != id }
-        bookmarks = bookmarks.filter { $0.value.profileID != id }
-        downloads = downloads.filter { $0.value.profileID != id }
-        permissions = permissions.filter { $0.value.profileID != id }
-        dashboards = dashboards.filter { $0.value.profileID != id }
-        urlRules = urlRules.filter { $0.value.profileID != id }
-        extensions = extensions.mapValues { metadata in
-            var metadata = metadata
-            metadata.profileBindings.removeAll { $0.profileID == id }
-            return metadata
-        }
-        permissions = permissions.filter { _, grant in
-            if case .profile(let resourceProfileID) = grant.resource, resourceProfileID == id { return false }
-            return true
-        }
-        pendingEngineSwitches = pendingEngineSwitches.filter { $0.value.profileID != id }
-        if case .explicitlySelected(id) = externalOpenPolicy.defaultProfile {
-            externalOpenPolicy.defaultProfile = .alwaysAsk
-        }
+    public func checkedSnapshot() async throws -> BrowserStateSnapshot {
+        let snapshot: BrowserStateSnapshot = try await request("state.snapshot", ["limit": .init(10_000)])
+        lastSnapshot = snapshot
+        return snapshot
+    }
+
+    public func snapshot() async -> BrowserStateSnapshot {
+        do { return try await checkedSnapshot() } catch { return lastSnapshot }
+    }
+
+    public func openTab(
+        profileID: ProfileID, url: URL?, engineID: RenderingEngineID?
+    ) async throws -> BrowserTab {
+        try await request("tab.open", [
+            "profileId": .init(profileID), "url": .init(url), "engineId": .init(engineID)
+        ], operation: UUID())
+    }
+
+    public func recordNavigation(
+        tabID: TabID, url: URL, title: String, loadingState: TabLoadingState,
+        sharedResources: [SharedResourceReference]?, transition: HistoryTransition?,
+        navigationID: UUID?, replaySafety: NavigationReplaySafety?
+    ) async throws {
+        try await perform("navigation.apply", [
+            "tabId": .init(tabID), "url": .init(url), "title": .init(title), "loadingState": .init(loadingState),
+            "sharedResources": .init(sharedResources), "transition": .init(transition),
+            "navigationId": .init(navigationID), "replaySafety": .init(replaySafety)
+        ])
+    }
+
+    public func bindSession(for tab: BrowserTab) async throws -> BrowserSessionBridge {
+        try await BrowserSessionBridge.attach(tab: tab, connection: source.get())
+    }
+
+    public func commitLiveSwitch(
+        _ plan: EngineSwitchPlan, expectedDashboard: DashboardRevisionExpectation?,
+        document: UUID, url: URL, title: String, replaySafety: NavigationReplaySafety
+    ) async throws -> BrowserSessionBridge {
+        let surface: BrowserSessionBinding = try await request("switch.commitLive", [
+            "plan": .init(plan), "expectedDashboard": .init(expectedDashboard),
+            "navigationId": .init(document.uuidString.lowercased()),
+            "url": .init(url), "title": .init(title), "replaySafety": .init(replaySafety)
+        ])
+        return .init(connection: try source.get(), binding: surface)
+    }
+
+    public func registerEngines(_ engines: [EngineDescriptor]) async throws {
+        try await perform("engine.registerAll", ["values": .init(engines)])
+    }
+
+    public func engineDescriptor(for id: RenderingEngineID) async -> EngineDescriptor? {
+        try? await request("engine.get", ["id": .init(id)])
+    }
+
+    public func addProfile(_ profile: BrowserProfile) async throws {
+        try await perform("profile.add", ["value": .init(profile)])
+    }
+
+    public func updateProfile(_ profile: BrowserProfile) async throws {
+        try await perform("profile.update", ["value": .init(profile)])
+    }
+
+    public func profile(id: ProfileID) async -> BrowserProfile? {
+        try? await request("profile.get", ["id": .init(id)])
+    }
+
+    public func allProfiles() async -> [BrowserProfile] {
+        (try? await request("profile.list")) ?? []
+    }
+
+    public func removeProfile(id: ProfileID) async throws {
+        try await perform("profile.delete", ["id": .init(id)])
     }
 
     @discardableResult
@@ -248,42 +287,24 @@ public actor EngineIndependentBrowserState {
         profileID: ProfileID,
         placement: WindowPlacement? = nil,
         at date: Date = Date()
-    ) throws -> BrowserWindow {
-        guard profiles[profileID] != nil else { throw BrowserCoreError.missingProfile(profileID) }
-        let window = BrowserWindow(
-            profileID: profileID,
-            placement: placement,
-            createdAt: date,
-            updatedAt: date
-        )
-        windows[window.id] = window
-        return window
+    ) async throws -> BrowserWindow {
+        try await request("window.create", [
+            "profileId": .init(profileID),
+            "placement": .init(placement),
+            "at": .init(date)
+        ])
     }
 
-    public func upsertWindow(_ window: BrowserWindow) throws {
-        guard profiles[window.profileID] != nil else { throw BrowserCoreError.missingProfile(window.profileID) }
-        for tabID in window.tabIDs {
-            guard let tab = tabs[tabID], tab.windowID == window.id, tab.profileID == window.profileID else {
-                throw BrowserCoreError.invalidReference(description: "window contains an unrelated tab")
-            }
-        }
-        if let selected = window.selectedTabID, !window.tabIDs.contains(selected) {
-            throw BrowserCoreError.invalidReference(description: "selected tab is not in the window")
-        }
-        windows[window.id] = window
+    public func upsertWindow(_ window: BrowserWindow) async throws {
+        try await perform("window.update", ["value": .init(window)])
     }
 
-    public func window(id: WindowID) -> BrowserWindow? { windows[id] }
+    public func window(id: WindowID) async -> BrowserWindow? {
+        try? await request("window.get", ["id": .init(id)])
+    }
 
-    /// Removes an empty window. This is primarily used to roll back a newly-created window when
-    /// the atomic window/tab persistence transaction cannot be committed.
-    public func removeWindow(id: WindowID) throws {
-        guard let window = windows[id] else { throw BrowserCoreError.missingWindow(id) }
-        guard window.tabIDs.isEmpty,
-              !tabs.values.contains(where: { $0.windowID == id }) else {
-            throw BrowserCoreError.invalidReference(description: "cannot remove a window that still owns tabs")
-        }
-        windows.removeValue(forKey: id)
+    public func removeWindow(id: WindowID) async throws {
+        try await perform("window.remove", ["id": .init(id)])
     }
 
     @discardableResult
@@ -293,43 +314,26 @@ public actor EngineIndependentBrowserState {
         engineID: RenderingEngineID? = nil,
         select: Bool = true,
         at date: Date = Date()
-    ) throws -> BrowserTab {
-        guard var window = windows[windowID] else { throw BrowserCoreError.missingWindow(windowID) }
-        guard let profile = profiles[window.profileID] else { throw BrowserCoreError.missingProfile(window.profileID) }
-        let tab = BrowserTab(
-            windowID: windowID,
-            profileID: profile.id,
-            engineID: engineID ?? profile.preferredEngine,
-            url: url,
-            createdAt: date,
-            updatedAt: date
-        )
-        tabs[tab.id] = tab
-        window.tabIDs.append(tab.id)
-        if select || window.selectedTabID == nil { window.selectedTabID = tab.id }
-        window.updatedAt = date
-        windows[windowID] = window
-        return tab
+    ) async throws -> BrowserTab {
+        try await request("tab.open", [
+            "windowId": .init(windowID),
+            "url": .init(url),
+            "engineId": .init(engineID),
+            "select": .init(select),
+            "at": .init(date)
+        ], operation: UUID())
     }
 
-    public func tab(id: TabID) -> BrowserTab? { tabs[id] }
-
-    public func selectTab(_ tabID: TabID, at date: Date = Date()) throws {
-        guard let tab = tabs[tabID] else { throw BrowserCoreError.missingTab(tabID) }
-        guard var window = windows[tab.windowID] else { throw BrowserCoreError.missingWindow(tab.windowID) }
-        window.selectedTabID = tabID
-        window.updatedAt = date
-        windows[window.id] = window
+    public func tab(id: TabID) async -> BrowserTab? {
+        try? await request("tab.get", ["id": .init(id)])
     }
 
-    public func closeTab(_ tabID: TabID, at date: Date = Date()) throws {
-        guard let tab = tabs.removeValue(forKey: tabID) else { throw BrowserCoreError.missingTab(tabID) }
-        guard var window = windows[tab.windowID] else { throw BrowserCoreError.missingWindow(tab.windowID) }
-        window.tabIDs.removeAll { $0 == tabID }
-        if window.selectedTabID == tabID { window.selectedTabID = window.tabIDs.last }
-        window.updatedAt = date
-        windows[window.id] = window
-        pendingEngineSwitches = pendingEngineSwitches.filter { $0.value.tabID != tabID }
+    public func selectTab(_ tabID: TabID, at date: Date = Date()) async throws {
+        try await perform("tab.select", ["tabId": .init(tabID), "at": .init(date)])
+    }
+
+    public func closeTab(_ tabID: TabID, at date: Date = Date()) async throws {
+        try await perform("tab.close", ["tabId": .init(tabID), "at": .init(date)], operation: UUID())
     }
 
     public func updateNavigation(
@@ -340,21 +344,18 @@ public actor EngineIndependentBrowserState {
         sharedResources: [SharedResourceReference],
         replaySafety: NavigationReplaySafety? = nil,
         at date: Date = Date()
-    ) throws {
-        try applyNavigation(
-            tabID: tabID,
-            url: url,
-            title: title,
-            loadingState: loadingState,
-            sharedResources: sharedResources,
-            replaySafety: replaySafety,
-            historyEntry: nil,
-            at: date
-        )
+    ) async throws {
+        try await perform("navigation.apply", [
+            "tabId": .init(tabID),
+            "url": .init(url),
+            "title": .init(title),
+            "loadingState": .init(loadingState),
+            "sharedResources": .init(sharedResources),
+            "replaySafety": .init(replaySafety),
+            "at": .init(date)
+        ])
     }
 
-    /// Applies tab and history state inside one Core actor turn after the repository transaction
-    /// succeeds. All validation happens before either in-memory collection is changed.
     public func applyNavigation(
         tabID: TabID,
         url: URL,
@@ -364,341 +365,250 @@ public actor EngineIndependentBrowserState {
         replaySafety: NavigationReplaySafety?,
         historyEntry: HistoryEntry?,
         at date: Date = Date()
-    ) throws {
-        guard var tab = tabs[tabID] else { throw BrowserCoreError.missingTab(tabID) }
-        if let historyEntry {
-            try requireProfile(historyEntry.profileID)
-            guard historyEntry.profileID == tab.profileID,
-                  historyEntry.tabID == nil || historyEntry.tabID == tabID else {
-                throw BrowserCoreError.invalidReference(description: "History entry crosses the tab's profile boundary")
-            }
-        }
-        tab.url = url
-        tab.title = title
-        tab.loadingState = loadingState
-        tab.sharedResources = sharedResources
-        if let replaySafety { tab.replaySafety = replaySafety }
-        tab.updatedAt = date
-        tabs[tabID] = tab
-        if let historyEntry { history[historyEntry.id] = historyEntry }
-        pendingEngineSwitches = pendingEngineSwitches.filter { $0.value.tabID != tabID }
+    ) async throws {
+        try await perform("navigation.apply", [
+            "tabId": .init(tabID),
+            "url": .init(url),
+            "title": .init(title),
+            "loadingState": .init(loadingState),
+            "sharedResources": .init(sharedResources),
+            "replaySafety": .init(replaySafety),
+            "historyEntry": .init(historyEntry),
+            "at": .init(date)
+        ])
     }
 
     public func prepareEngineSwitch(
         tabID: TabID,
         to targetEngineID: RenderingEngineID,
+        expectedRevision: UInt64? = nil,
+        sharedResources: [SharedResourceReference] = [],
         at date: Date = Date()
-    ) throws -> EngineSwitchPlan {
-        guard let tab = tabs[tabID] else { throw BrowserCoreError.missingTab(tabID) }
-        guard tab.engineID != targetEngineID else { throw BrowserCoreError.engineAlreadyActive(targetEngineID) }
-        guard let url = tab.url else { throw BrowserCoreError.tabHasNoURL(tabID) }
-        let replaySafety = tab.replaySafety ?? .requiresUserConfirmation
-        guard replaySafety == .safeGET else {
-            throw BrowserCoreError.unsafeNavigationReplay(tabID, replaySafety)
+    ) async throws -> EngineSwitchPlan {
+        var revision = expectedRevision
+        if !sharedResources.isEmpty {
+            let tab: BrowserTab = try await request("tab.get", ["id": .init(tabID)])
+            // Cache references are best-effort metadata. A stale collection must
+            // never restore the URL or title from before a user navigation.
+            if tab.sharedResources != sharedResources, let url = tab.url {
+                let updated: BrowserTab = try await request("navigation.apply", [
+                    "tabId": .init(tabID), "expectedRevision": .init(revision ?? tab.revision),
+                    "url": .init(url), "title": .init(tab.title), "loadingState": .init(tab.loadingState),
+                    "sharedResources": .init(sharedResources)
+                ])
+                revision = updated.revision
+            }
         }
-        let plan = EngineSwitchPlan(
-            tabID: tabID,
-            profileID: tab.profileID,
-            sourceEngineID: tab.engineID,
-            targetEngineID: targetEngineID,
-            url: url,
-            sharedResources: tab.sharedResources,
-            replaySafety: replaySafety,
-            tabRevision: tab.updatedAt,
-            createdAt: date
-        )
-        pendingEngineSwitches[plan.id] = plan
-        return plan
+        return try await request("switch.prepare", [
+            "tabId": .init(tabID), "expectedRevision": .init(revision),
+            "targetEngineId": .init(targetEngineID),
+            "at": .init(date)
+        ])
     }
 
-    /// Commits only after the target engine process has reconstructed the page.
     public func commitEngineSwitch(
         _ plan: EngineSwitchPlan,
         expectedDashboard: DashboardRevisionExpectation? = nil,
         at date: Date = Date()
-    ) throws {
-        let dashboardIsCurrent: Bool
-        if let expectedDashboard {
-            let dashboard = dashboards[expectedDashboard.dashboardID]
-            dashboardIsCurrent = expectedDashboard.profileID == plan.profileID
-                && dashboard?.profileID == expectedDashboard.profileID
-                && dashboard?.assetRevision == expectedDashboard.assetRevision
-        } else {
-            dashboardIsCurrent = true
+    ) async throws {
+        try await perform("switch.commit", [
+            "plan": .init(plan),
+            "expectedDashboard": .init(expectedDashboard),
+            "at": .init(date)
+        ], operation: UUID())
+    }
+
+    public func cancelEngineSwitch(id: EngineSwitchID) async {
+        try? await perform("switch.cancel", ["id": .init(id)])
+    }
+
+    public func addHistoryEntry(_ entry: HistoryEntry) async throws {
+        try await perform("history.save", ["value": .init(entry)])
+    }
+
+    public func historyEntry(id: HistoryEntryID) async -> HistoryEntry? {
+        try? await request("history.get", ["id": .init(id)])
+    }
+
+    public func historyEntries(profileID: ProfileID, limit: Int = 1_000) async throws -> [HistoryEntry] {
+        try await request("history.list", ["profileId": .init(profileID), "limit": .init(limit)])
+    }
+
+    public func clearHistory(profileID: ProfileID) async throws {
+        try await perform("history.clear", ["profileId": .init(profileID)])
+    }
+
+    public func upsertBookmark(_ bookmark: Bookmark) async throws {
+        try await perform("bookmark.save", ["value": .init(bookmark)])
+    }
+
+    public func upsertBookmarks(_ values: [Bookmark]) async throws {
+        try await perform("bookmark.saveAll", ["values": .init(values)])
+    }
+
+    public func bookmarks(profileID: ProfileID) async throws -> [Bookmark] {
+        try await request("bookmark.list", ["profileId": .init(profileID)])
+    }
+
+    public func removeBookmark(id: BookmarkID) async throws {
+        try await perform("bookmark.delete", ["id": .init(id)])
+    }
+
+    public func recoverInterruptedTransfers() async throws {
+        try await perform("runtime.recover", [:])
+    }
+
+    public func upsertDownload(_ download: BrowserDownload) async throws {
+        try await perform("download.save", ["value": .init(download)])
+    }
+
+    public func downloads(profileID: ProfileID) async throws -> [BrowserDownload] {
+        try await request("download.list", ["profileId": .init(profileID)])
+    }
+
+    public func upsertPermission(_ grant: PermissionGrant) async throws {
+        try await perform("permission.save", ["value": .init(grant)])
+    }
+
+    public func upsertPermissions(_ grants: [PermissionGrant]) async throws {
+        try await perform("permission.saveAll", ["values": .init(grants)])
+    }
+
+    public func permissionGrants(subject: ActorIdentity, profileID: ProfileID?) async -> [PermissionGrant] {
+        (try? await request("permission.list", ["subject": .init(subject), "profileId": .init(profileID)])) ?? []
+    }
+
+    public func upsertURLRule(_ rule: URLRoutingRule, enableRouting: Bool = false) async throws {
+        try await perform("rule.save", ["value": .init(rule), "enableRouting": .init(enableRouting)])
+    }
+
+    public func allURLRules() async -> [URLRoutingRule] {
+        (try? await request("rule.list")) ?? []
+    }
+
+    public func removeURLRule(id: URLRuleID) async throws {
+        try await perform("rule.delete", ["id": .init(id)])
+    }
+
+    public func upsertDashboard(_ dashboard: DashboardDefinition) async throws {
+        try await perform("dashboard.save", ["value": .init(dashboard)])
+    }
+
+    public func dashboard(profileID: ProfileID) async -> DashboardDefinition? {
+        try? await request("dashboard.get", ["profileId": .init(profileID)])
+    }
+
+    public func upsertExtension(_ metadata: BrowserExtensionMetadata) async throws {
+        try await perform("extension.save", ["value": .init(metadata)])
+    }
+
+    public func allExtensions() async -> [BrowserExtensionMetadata] {
+        (try? await request("extension.list")) ?? []
+    }
+
+    public func removeExtension(id: ExtensionID) async throws {
+        try await perform("extension.delete", ["id": .init(id)])
+    }
+
+    public func setExternalOpenPolicy(_ policy: ExternalOpenPolicy) async throws {
+        try await perform("policy.save", ["value": .init(policy)])
+    }
+
+    public func authorize(
+        subject: ActorIdentity, profileID: ProfileID?, scope: PermissionScope, resource: PermissionResource
+    ) async throws -> AuthorizationResult {
+        try await request("policy.evaluate", [
+            "subject": .init(subject), "profileId": .init(profileID), "scope": .init(scope), "resource": .init(resource)
+        ])
+    }
+
+    public func parseAddress(_ text: String) async throws -> URL {
+        try await request("address.parse", ["text": .init(text)])
+    }
+
+    public func resolveEngine(
+        ruledEngineID: RenderingEngineID?, currentProfileID: ProfileID, currentEngineID: RenderingEngineID,
+        targetProfileID: ProfileID, targetPreferredEngineID: RenderingEngineID
+    ) async throws -> RenderingEngineID {
+        try await request("route.engine", [
+            "rule": .init(ruledEngineID), "currentProfileId": .init(currentProfileID), "current": .init(currentEngineID),
+            "targetProfileId": .init(targetProfileID), "preferred": .init(targetPreferredEngineID)
+        ])
+    }
+
+    /// A pending URL belongs to the Rust queue. UI receives only its origin,
+    /// stable choice ID and eligible destinations.
+    public struct AddressChoice: Decodable, Sendable, Identifiable, Equatable {
+        public let id: UUID
+        public let origin: String
+        public let availableProfileIDs: [ProfileID]
+    }
+    public enum AddressResult: Sendable {
+        case opened(BrowserTab)
+        case pending(AddressChoice)
+    }
+    private struct AddressReply: Decodable, Sendable {
+        let tab: BrowserTab?
+        let pending: AddressChoice?
+    }
+
+    public func openAddress(_ url: URL, receiver: ProfileID) async throws -> AddressResult {
+        let reply: AddressReply = try await request("route.open", [
+            "receiverId": .init(receiver), "url": .init(url)
+        ])
+        if let tab = reply.tab { return .opened(tab) }
+        if let choice = reply.pending { return .pending(choice) }
+        throw CoreTransportError.invalidResponse
+    }
+
+    public func pendingAddress(receiver: ProfileID) async throws -> AddressChoice? {
+        struct Head: Decodable, Sendable {
+            let id: UUID?
+            let origin: String?
+            let availableProfileIDs: [ProfileID]?
         }
-        guard dashboardIsCurrent,
-              pendingEngineSwitches.removeValue(forKey: plan.id) == plan,
-              var tab = tabs[plan.tabID],
-              tab.engineID == plan.sourceEngineID,
-              tab.url == plan.url,
-              tab.updatedAt == plan.tabRevision else {
-            throw BrowserCoreError.staleEngineSwitch(plan.id)
+        let head: Head = try await request("route.pending", ["receiverId": .init(receiver)])
+        guard let id = head.id else { return nil }
+        guard let origin = head.origin, let targets = head.availableProfileIDs else {
+            throw CoreTransportError.invalidResponse
         }
-        tab.engineID = plan.targetEngineID
-        tab.loadingState = .complete
-        tab.updatedAt = date
-        tabs[tab.id] = tab
+        return .init(id: id, origin: origin, availableProfileIDs: targets)
     }
 
-    public func cancelEngineSwitch(id: EngineSwitchID) {
-        pendingEngineSwitches.removeValue(forKey: id)
+    public func chooseAddress(
+        _ id: UUID, receiver: ProfileID, target: ProfileID, engine: RenderingEngineID? = nil
+    ) async throws -> BrowserTab {
+        let reply: AddressReply = try await request("route.choose", [
+            "id": .init(id.uuidString.lowercased()), "receiverId": .init(receiver),
+            "profileId": .init(target), "engineId": .init(engine)
+        ])
+        guard let tab = reply.tab else { throw CoreTransportError.invalidResponse }
+        return tab
     }
 
-    public func addHistoryEntry(_ entry: HistoryEntry) throws {
-        try requireProfile(entry.profileID)
-        history[entry.id] = entry
+    public func cancelAddress(_ id: UUID, receiver: ProfileID) async throws {
+        try await perform("route.cancel", [
+            "id": .init(id.uuidString.lowercased()), "receiverId": .init(receiver)
+        ])
     }
 
-    public func historyEntry(id: HistoryEntryID) -> HistoryEntry? { history[id] }
-
-    public func historyEntries(profileID: ProfileID, limit: Int = 1_000) throws -> [HistoryEntry] {
-        try requireProfile(profileID)
-        return history.values
-            .filter { $0.profileID == profileID }
-            .sorted { $0.visitedAt > $1.visitedAt }
-            .prefix(min(max(limit, 0), 10_000))
-            .map { $0 }
+    @discardableResult
+    public func toggleBookmark(profileID: ProfileID, url: URL, title: String) async throws -> Bool {
+        struct Result: Decodable, Sendable { let saved: Bool }
+        let reply: Result = try await request("bookmark.toggle", [
+            "profileId": .init(profileID), "url": .init(url), "title": .init(title)
+        ], operation: UUID())
+        return reply.saved
     }
 
-    public func clearHistory(profileID: ProfileID) throws {
-        try requireProfile(profileID)
-        history = history.filter { $0.value.profileID != profileID }
+    public func resolveExternalOpen(_ request: ExternalOpenRequest) async -> ProfileSelectionDecision {
+        (try? await self.request("route.resolve", ["url": .init(request.url)])) ?? .requiresUserSelection(availableProfileIDs: [], suggestedEngineID: nil, matchedRuleID: nil)
     }
 
-    public func upsertBookmark(_ bookmark: Bookmark) throws {
-        try requireProfile(bookmark.profileID)
-        var proposed = bookmarks
-        proposed[bookmark.id] = bookmark
-        try Self.validateBookmarkTree(proposed, profileIDs: Set(profiles.keys))
-        bookmarks = proposed
-    }
-
-    public func upsertBookmarks(_ values: [Bookmark]) throws {
-        var proposed = bookmarks
-        for bookmark in values {
-            try requireProfile(bookmark.profileID)
-            proposed[bookmark.id] = bookmark
-        }
-        try Self.validateBookmarkTree(proposed, profileIDs: Set(profiles.keys))
-        bookmarks = proposed
-    }
-
-    public func bookmarks(profileID: ProfileID) throws -> [Bookmark] {
-        try requireProfile(profileID)
-        return bookmarks.values.filter { $0.profileID == profileID }.sorted {
-            if $0.sortOrder == $1.sortOrder { return $0.createdAt < $1.createdAt }
-            return $0.sortOrder < $1.sortOrder
-        }
-    }
-
-    public func removeBookmark(id: BookmarkID) throws {
-        guard let removed = bookmarks.removeValue(forKey: id) else {
-            throw BrowserCoreError.missingEntity(kind: "bookmark", id: id.description)
-        }
-        let childIDs = bookmarks.values.filter { $0.parentID == removed.id }.map(\.id)
-        for childID in childIDs {
-            guard var child = bookmarks[childID] else { continue }
-            child.parentID = nil
-            bookmarks[childID] = child
-        }
-    }
-
-    public func upsertDownload(_ download: BrowserDownload) throws {
-        try requireProfile(download.profileID)
-        downloads[download.id] = download
-    }
-
-    public func downloads(profileID: ProfileID) throws -> [BrowserDownload] {
-        try requireProfile(profileID)
-        return downloads.values.filter { $0.profileID == profileID }.sorted { $0.updatedAt > $1.updatedAt }
-    }
-
-    public func upsertPermission(_ grant: PermissionGrant) throws {
-        if let profileID = grant.profileID { try requireProfile(profileID) }
-        permissions[grant.id] = grant
-    }
-
-    /// Validates the complete batch before mutating Core state.
-    public func upsertPermissions(_ grants: [PermissionGrant]) throws {
-        for profileID in Set(grants.compactMap(\.profileID)) {
-            try requireProfile(profileID)
-        }
-        for grant in grants { permissions[grant.id] = grant }
-    }
-
-    public func permissionGrants(subject: ActorIdentity, profileID: ProfileID?) -> [PermissionGrant] {
-        permissions.values.filter {
-            $0.subject == subject && ($0.profileID == nil || $0.profileID == profileID)
-        }.sorted { $0.createdAt < $1.createdAt }
-    }
-
-    public func upsertURLRule(_ rule: URLRoutingRule) throws {
-        if let profileID = rule.profileID { try requireProfile(profileID) }
-        urlRules[rule.id] = rule
-    }
-
-    public func allURLRules() -> [URLRoutingRule] {
-        urlRules.values.sorted {
-            if $0.priority == $1.priority { return $0.createdAt < $1.createdAt }
-            return $0.priority > $1.priority
-        }
-    }
-
-    public func removeURLRule(id: URLRuleID) {
-        urlRules.removeValue(forKey: id)
-    }
-
-    public func upsertDashboard(_ dashboard: DashboardDefinition) throws {
-        try requireProfile(dashboard.profileID)
-        dashboards = dashboards.filter { $0.value.profileID != dashboard.profileID || $0.key == dashboard.id }
-        dashboards[dashboard.id] = dashboard
-    }
-
-    public func dashboard(profileID: ProfileID) -> DashboardDefinition? {
-        dashboards.values.first { $0.profileID == profileID }
-    }
-
-    public func upsertExtension(_ metadata: BrowserExtensionMetadata) throws {
-        for binding in metadata.profileBindings { try requireProfile(binding.profileID) }
-        extensions[metadata.id] = metadata
-    }
-
-    public func allExtensions() -> [BrowserExtensionMetadata] {
-        extensions.values.sorted { $0.id.rawValue < $1.id.rawValue }
-    }
-
-    public func removeExtension(id: ExtensionID) {
-        extensions.removeValue(forKey: id)
-    }
-
-    public func setExternalOpenPolicy(_ policy: ExternalOpenPolicy) throws {
-        if case .explicitlySelected(let id) = policy.defaultProfile { try requireProfile(id) }
-        externalOpenPolicy = policy
-    }
-
-    public func resolveExternalOpen(_ request: ExternalOpenRequest) -> ProfileSelectionDecision {
-        ExternalOpenResolver.resolve(
-            request: request,
-            profiles: profiles.values,
-            rules: urlRules.values,
-            policy: externalOpenPolicy
-        )
-    }
-
-    public func resolveAddressNavigation(url: URL, currentProfileID: ProfileID) -> AddressNavigationDecision {
-        AddressNavigationResolver.resolve(
-            url: url,
-            currentProfileID: currentProfileID,
-            profiles: profiles.values,
-            rules: urlRules.values,
-            ruleHandling: externalOpenPolicy.urlRuleHandling
-        )
-    }
-
-    private func requireProfile(_ id: ProfileID) throws {
-        guard profiles[id] != nil else { throw BrowserCoreError.missingProfile(id) }
-    }
-
-    private static func validate(_ snapshot: BrowserStateSnapshot) throws {
-        try rejectDuplicates(snapshot.engines.map { $0.id.rawValue }, kind: "engine")
-        try rejectDuplicates(snapshot.profiles.map { $0.id.description }, kind: "profile")
-        try rejectDuplicates(snapshot.windows.map { $0.id.description }, kind: "window")
-        try rejectDuplicates(snapshot.tabs.map { $0.id.description }, kind: "tab")
-        try rejectDuplicates(snapshot.history.map { $0.id.description }, kind: "history entry")
-        try rejectDuplicates(snapshot.bookmarks.map { $0.id.description }, kind: "bookmark")
-        try rejectDuplicates(snapshot.downloads.map { $0.id.description }, kind: "download")
-        try rejectDuplicates(snapshot.permissions.map { $0.id.description }, kind: "permission grant")
-        try rejectDuplicates(snapshot.urlRules.map { $0.id.description }, kind: "URL rule")
-        try rejectDuplicates(snapshot.dashboards.map { $0.id.description }, kind: "dashboard")
-        try rejectDuplicates(snapshot.extensions.map { $0.id.rawValue }, kind: "extension")
-
-        let profileIDs = Set(snapshot.profiles.map(\.id))
-        let windowsByID = Dictionary(uniqueKeysWithValues: snapshot.windows.map { ($0.id, $0) })
-        let tabsByID = Dictionary(uniqueKeysWithValues: snapshot.tabs.map { ($0.id, $0) })
-        for window in snapshot.windows {
-            guard profileIDs.contains(window.profileID) else { throw BrowserCoreError.missingProfile(window.profileID) }
-            guard Set(window.tabIDs).count == window.tabIDs.count else {
-                throw BrowserCoreError.invalidReference(description: "window has duplicate tab IDs")
-            }
-            if let selected = window.selectedTabID, !window.tabIDs.contains(selected) {
-                throw BrowserCoreError.invalidReference(description: "selected tab is not in its window")
-            }
-            for tabID in window.tabIDs {
-                guard let tab = tabsByID[tabID], tab.windowID == window.id, tab.profileID == window.profileID else {
-                    throw BrowserCoreError.invalidReference(description: "window contains a missing or unrelated tab")
-                }
-            }
-        }
-        for tab in snapshot.tabs {
-            guard let window = windowsByID[tab.windowID] else { throw BrowserCoreError.missingWindow(tab.windowID) }
-            guard window.profileID == tab.profileID, window.tabIDs.contains(tab.id), profileIDs.contains(tab.profileID) else {
-                throw BrowserCoreError.invalidReference(description: "tab/window/profile ownership mismatch")
-            }
-            guard tabsByID[tab.id] != nil else { throw BrowserCoreError.missingTab(tab.id) }
-        }
-        if case .explicitlySelected(let defaultID) = snapshot.externalOpenPolicy.defaultProfile,
-           !profileIDs.contains(defaultID) {
-            throw BrowserCoreError.missingProfile(defaultID)
-        }
-        for rule in snapshot.urlRules where rule.profileID != nil && !profileIDs.contains(rule.profileID!) {
-            throw BrowserCoreError.missingProfile(rule.profileID!)
-        }
-        for entry in snapshot.history where !profileIDs.contains(entry.profileID) {
-            throw BrowserCoreError.missingProfile(entry.profileID)
-        }
-        let bookmarksByID = Dictionary(uniqueKeysWithValues: snapshot.bookmarks.map { ($0.id, $0) })
-        try validateBookmarkTree(bookmarksByID, profileIDs: profileIDs)
-        for download in snapshot.downloads where !profileIDs.contains(download.profileID) {
-            throw BrowserCoreError.missingProfile(download.profileID)
-        }
-        for grant in snapshot.permissions where grant.profileID != nil && !profileIDs.contains(grant.profileID!) {
-            throw BrowserCoreError.missingProfile(grant.profileID!)
-        }
-        var dashboardProfiles: Set<ProfileID> = []
-        for dashboard in snapshot.dashboards {
-            guard profileIDs.contains(dashboard.profileID) else { throw BrowserCoreError.missingProfile(dashboard.profileID) }
-            guard dashboardProfiles.insert(dashboard.profileID).inserted else {
-                throw BrowserCoreError.invalidReference(description: "profile has more than one dashboard")
-            }
-        }
-        for metadata in snapshot.extensions {
-            for binding in metadata.profileBindings where !profileIDs.contains(binding.profileID) {
-                throw BrowserCoreError.missingProfile(binding.profileID)
-            }
-        }
-    }
-
-    private static func rejectDuplicates(_ values: [String], kind: String) throws {
-        var seen: Set<String> = []
-        for value in values where !seen.insert(value).inserted {
-            throw BrowserCoreError.duplicateEntity(kind: kind, id: value)
-        }
-    }
-
-    private static func validateBookmarkTree(
-        _ bookmarks: [BookmarkID: Bookmark],
-        profileIDs: Set<ProfileID>
-    ) throws {
-        for bookmark in bookmarks.values {
-            guard profileIDs.contains(bookmark.profileID) else {
-                throw BrowserCoreError.missingProfile(bookmark.profileID)
-            }
-            var ancestors: Set<BookmarkID> = [bookmark.id]
-            var parentID = bookmark.parentID
-            while let currentParentID = parentID {
-                guard ancestors.insert(currentParentID).inserted else {
-                    throw BrowserCoreError.invalidReference(description: "bookmark folders cannot contain a cycle")
-                }
-                guard let parent = bookmarks[currentParentID],
-                      parent.profileID == bookmark.profileID,
-                      parent.url == nil,
-                      parent.root == bookmark.root else {
-                    throw BrowserCoreError.invalidReference(
-                        description: "bookmark parent must be a folder in the same profile and root collection"
-                    )
-                }
-                parentID = parent.parentID
-            }
-        }
+    public func resolveAddressNavigation(url: URL, currentProfileID: ProfileID) async -> AddressNavigationDecision {
+        (try? await self.request("route.resolve", [
+            "url": .init(url),
+            "currentProfileId": .init(currentProfileID)
+        ])) ?? .conflictingRules(availableProfileIDs: [], suggestedEngineID: nil)
     }
 }

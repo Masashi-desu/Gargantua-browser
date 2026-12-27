@@ -84,10 +84,7 @@ public struct ProfileDashboardSource: Hashable, Sendable, Identifiable {
 
 extension GargantuaRuntime {
     public func dashboardSources(profileID: ProfileID) async throws -> [ProfileDashboardSource] {
-        try ensureProfileIsActive(profileID)
-        guard await core.profile(id: profileID) != nil else {
-            throw BrowserCoreError.missingProfile(profileID)
-        }
+        try await requirePersistentProfile(profileID)
         let profileRoot = profileStorageRoot(profileID)
         let dashboardsRoot = profileRoot.appendingPathComponent("Dashboards", isDirectory: true)
         try FileManager.default.createDirectory(at: dashboardsRoot, withIntermediateDirectories: true)
@@ -157,10 +154,7 @@ extension GargantuaRuntime {
 
     @discardableResult
     public func createDashboardSource(profileID: ProfileID, name input: String) async throws -> ProfileDashboardSource {
-        try ensureProfileIsActive(profileID)
-        guard await core.profile(id: profileID) != nil else {
-            throw BrowserCoreError.missingProfile(profileID)
-        }
+        try await requirePersistentProfile(profileID)
         let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
             .precomposedStringWithCanonicalMapping
         guard ProfileDashboardSource.isSafeDirectoryName(name) else {
@@ -243,9 +237,7 @@ extension GargantuaRuntime {
             .agentOperate,
         ]
     ) async throws -> DashboardDefinition {
-        guard await core.profile(id: profileID) != nil else {
-            throw BrowserCoreError.missingProfile(profileID)
-        }
+        try await requirePersistentProfile(profileID)
         let selected = sourceRoot.standardizedFileURL
         let selectedValues = try selected.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard selectedValues.isDirectory == true, selectedValues.isSymbolicLink != true else {

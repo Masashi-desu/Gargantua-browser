@@ -106,6 +106,59 @@ struct GargantuaRuntimeTests {
         }
     }
 
+    @Test("private tabs cannot reach external automation, persistent settings or shared folders")
+    func privateProfileBoundary() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try await GargantuaRuntime.open(at: root)
+        try await runtime.ensureLocalOwnerAutomationGrant()
+        let normal = try await runtime.createProfile(name: "Regular")
+        let group = try await runtime.createProfile(name: "Private", isEphemeral: true)
+        let marker = UUID().uuidString
+        let url = try #require(URL(string: "https://example.org/\(marker)"))
+        let tab = try await runtime.openTab(profileID: group.id, url: url)
+        let folder = await runtime.profileStorageRoot(group.id)
+        let context = AutomationRequestContext(
+            principal: .init(id: "local-owner", kind: .commandLine, displayName: "Owner",
+                             scopes: [.profileRead, .tabRead, .tabWrite], boundary: .init()),
+            transport: .commandLine, remoteAddress: "local"
+        )
+        let profiles = try await runtime.handle(.init(name: AutomationCommandName.profileList), context: context)
+        guard case let .array(items) = profiles else {
+            Issue.record("Missing public profile list")
+            return
+        }
+        #expect(items.count == 1)
+        #expect(items.first?.objectValue?["id"] == .string(normal.id.description))
+        let tabs = try await runtime.handle(.init(name: AutomationCommandName.tabList), context: context)
+        #expect(tabs == .array([]))
+        await #expect(throws: AutomationCommandError.self) {
+            try await runtime.handle(.init(
+                name: AutomationCommandName.tabGet,
+                arguments: .object(["tabID": .string(tab.id.description)])
+            ), context: context)
+        }
+        await #expect(throws: AutomationCommandError.self) {
+            try await runtime.handle(.init(
+                name: AutomationCommandName.tabOpen,
+                arguments: .object(["profileID": .string(group.id.description), "url": .string(url.absoluteString)])
+            ), context: context)
+        }
+        await #expect(throws: GargantuaRuntimeError.self) {
+            try await runtime.setExplicitDefaultProfile(group.id)
+        }
+        await #expect(throws: GargantuaRuntimeError.self) {
+            try await runtime.dashboardSources(profileID: group.id)
+        }
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        try await runtime.deleteProfile(group.id)
+        let state = await runtime.snapshot()
+        #expect(state.profiles.map(\.id) == [normal.id])
+        #expect(state.tabs.isEmpty)
+        let disk = try Data(contentsOf: root.appendingPathComponent("Gargantua.sqlite3"))
+        #expect(disk.range(of: Data(marker.utf8)) == nil)
+    }
+
     @Test("launcher items normalize URLs and remain isolated to their profile")
     func launcherItemPersistenceAndValidation() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -328,6 +381,17 @@ struct GargantuaRuntimeTests {
         )
         #expect(result.arrayValue?.count == 1)
         #expect(result.arrayValue?.first?.objectValue?["action"]?.stringValue == "tab.navigate")
+        try await runtime.core.upsertPermission(.init(
+            subject: .cli(clientID: "local-owner"), profileID: profile.id, scope: .auditRead,
+            resource: .profile(profile.id), decision: .deny, grantedBy: .user("local-owner")
+        ))
+        await #expect(throws: AutomationCommandError.self) {
+            try await runtime.handle(
+                .init(name: AutomationCommandName.auditList,
+                      arguments: .object(["profileID": .string(profile.id.description)])),
+                context: .init(principal: principal, transport: .commandLine, remoteAddress: "local")
+            )
+        }
     }
 
     @Test("server stop returns a response before lifecycle owners close the transport")

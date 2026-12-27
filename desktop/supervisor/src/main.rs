@@ -1,0 +1,259 @@
+#![forbid(unsafe_code)]
+#![cfg_attr(windows, windows_subsystem = "windows")]
+mod activation;
+mod core;
+mod process;
+#[cfg(windows)]
+mod registration;
+mod storage;
+
+use crate::{
+    core::{Browser, Effect},
+    process::{Event, Host},
+    storage::Storage,
+};
+use gargantua_contracts::{Fault, Request, Result as CoreResult, failure, success};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    env,
+    error::Error,
+    io,
+    path::PathBuf,
+    process::ExitCode,
+    sync::mpsc::{self, SyncSender},
+    time::Duration,
+};
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+struct Supervisor {
+    browser: Browser,
+    home: PathBuf,
+    executable: PathBuf,
+    hosts: BTreeMap<Uuid, Host>,
+    events: SyncSender<Event>,
+    failed: bool,
+}
+
+impl Supervisor {
+    fn show(&mut self, owner: Uuid, restart_allowed: bool) -> Result<()> {
+        self.browser.ensure_tab(owner)?;
+        if let Some(host) = self.hosts.get_mut(&owner) {
+            if host.closing {
+                return Err(Fault::stale().into());
+            }
+            host.notify("window.focus", json!({}));
+            return Ok(());
+        }
+        let profile = self.browser.profile(owner)?;
+        let host = Host::spawn(
+            &self.executable,
+            &self.home,
+            &profile,
+            self.events.clone(),
+            restart_allowed,
+        )?;
+        self.hosts.insert(owner, host);
+        self.refresh_profiles();
+        Ok(())
+    }
+    fn refresh_profiles(&mut self) {
+        for host in self.hosts.values_mut() {
+            host.notify("window.changed", json!({}));
+        }
+    }
+    fn handle(&mut self, owner: Uuid, request: Request) -> CoreResult<Value> {
+        let host = self.hosts.get_mut(&owner).ok_or_else(Fault::stale)?;
+        if !host.ready {
+            return host.hello(&request);
+        }
+        if host.closing {
+            return Err(Fault::stale());
+        }
+        let mut reply = self.browser.dispatch(owner, request)?;
+        match reply.effect {
+            Effect::None => (),
+            Effect::Show(target) => {
+                self.show(target, true).map_err(|_| Fault::unavailable())?;
+                reply.data["activated"] = json!(target);
+            }
+            Effect::RefreshProfiles => self.refresh_profiles(),
+            Effect::Close | Effect::Delete => {
+                host.closing(matches!(reply.effect, Effect::Delete));
+                reply.data = json!({"close":true});
+            }
+        }
+        Ok(reply.data)
+    }
+    fn event(&mut self, event: Event) {
+        let (owner, instance, request) = match event {
+            Event::Activate(open, ack) => {
+                let result = self
+                    .browser
+                    .activate(open)
+                    .map_err(Into::into)
+                    .and_then(|owner| self.show(owner, true));
+                let _ = ack.send(result.is_ok());
+                return;
+            }
+            Event::Request(owner, instance, request) => (owner, instance, Some(request)),
+            Event::Disconnected(owner, instance) => (owner, instance, None),
+        };
+        let Some(host) = self
+            .hosts
+            .get_mut(&owner)
+            .filter(|h| h.instance == instance)
+        else {
+            return;
+        };
+        let Some(request) = request else {
+            host.disconnected();
+            return;
+        };
+        let id = request.id;
+        let response = match self.handle(owner, request) {
+            Ok(data) => success(id, data),
+            Err(error) => failure(Some(id), &error),
+        };
+        if let Some(host) = self.hosts.get_mut(&owner) {
+            host.send(response);
+        }
+    }
+    fn reap(&mut self) -> Result<()> {
+        let mut finished = Vec::new();
+        for (&owner, host) in &mut self.hosts {
+            if let Some(status) = host.exited()? {
+                finished.push((owner, status));
+            }
+        }
+        for (owner, status) in finished {
+            let Some(host) = self.hosts.remove(&owner) else {
+                continue;
+            };
+            self.browser.release_host(owner)?;
+            if host.private || host.delete {
+                // CEF and its helpers release the data directory before cleanup.
+                let deleting = host.delete;
+                if !host.private {
+                    Storage::erase(&self.home, owner)?;
+                }
+                drop(host);
+                self.browser.delete(owner)?;
+                self.refresh_profiles();
+                if deleting && self.hosts.is_empty() {
+                    let target = self.browser.first()?;
+                    self.show(target, true)?;
+                }
+            } else if !status.success() || !host.ready {
+                eprintln!("Gargantua engine host exited: {status}");
+                if host.ready && !host.closing && host.restart_allowed {
+                    drop(host);
+                    self.show(owner, false)?;
+                } else {
+                    self.failed = true;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn run() -> Result<ExitCode> {
+    let mut args = env::args_os().skip(1).peekable();
+    #[cfg(windows)]
+    if args.len() == 1
+        && let Some(mode @ ("--register-browser" | "--unregister-browser")) =
+            args.peek().and_then(|s| s.to_str())
+    {
+        registration::update(&env::current_exe()?, mode == "--register-browser")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let from_shell = args.peek().is_some_and(|arg| arg == "--open-url");
+    if from_shell {
+        args.next();
+        if args.len() != 1 {
+            return Err("Expected one HTTP(S) URL.".into());
+        }
+    }
+    let explicit = if !from_shell && args.peek().is_some_and(|arg| arg == "--profile") {
+        args.next();
+        Some(
+            args.next()
+                .and_then(|v| v.into_string().ok())
+                .and_then(|s| Uuid::parse_str(&s).ok())
+                .ok_or_else(|| io::Error::other("Expected a profile UUID."))?,
+        )
+    } else {
+        None
+    };
+    let url = args
+        .next()
+        .map(|v| {
+            v.into_string()
+                .map_err(|_| io::Error::other("The URL must be UTF-8."))
+        })
+        .transpose()?;
+    if args.next().is_some() {
+        return Err("Usage: gargantua [--profile UUID] [https://example.org/]".into());
+    }
+    if let Some(url) = url.as_deref() {
+        gargantua_domain::web_url(url)?;
+    }
+    let executable = env::current_exe()?.with_file_name(if cfg!(windows) {
+        "gargantua-host.exe"
+    } else {
+        "gargantua-host"
+    });
+    if !executable.is_file() || executable.is_symlink() {
+        return Err("Missing Gargantua browser host.".into());
+    }
+    let home = storage::home()?;
+    let open = activation::Open {
+        profile: explicit,
+        url,
+    };
+    let mut browser = match Browser::open(Some(&home.join("Browser.sqlite3"))) {
+        Ok(browser) => browser,
+        Err(error) if error.kind == "RootBusy" => {
+            activation::forward(&home, open)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    Storage::reap(&home)?;
+    let profile = browser.activate(open)?;
+    let (events, rx) = mpsc::sync_channel(128);
+    let mut service = Supervisor {
+        browser,
+        home,
+        executable,
+        events,
+        hosts: BTreeMap::new(),
+        failed: false,
+    };
+    let _activation = activation::listen(&service.home, service.events.clone())?;
+    service.show(profile, true)?;
+    while !service.hosts.is_empty() {
+        if let Ok(event) = rx.recv_timeout(Duration::from_millis(100)) {
+            service.event(event);
+        }
+        service.reap()?;
+    }
+    Ok(if service.failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("Gargantua: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

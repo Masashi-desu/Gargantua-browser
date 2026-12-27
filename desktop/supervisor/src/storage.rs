@@ -1,0 +1,182 @@
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+/// Only storage previously marked by this supervisor is eligible for cleanup.
+const MARK: &str = ".gargantua-profile";
+pub struct Storage {
+    pub path: PathBuf,
+    _private: Option<TempDir>,
+}
+
+pub fn home() -> io::Result<PathBuf> {
+    let path = if let Some(root) = env::var_os("GARGANTUA_HOME") {
+        PathBuf::from(root)
+    } else {
+        #[cfg(windows)]
+        let base = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let base = env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| env::var_os("HOME").map(|d| PathBuf::from(d).join(".local/share")));
+        base.ok_or_else(|| io::Error::other("No data directory."))?
+            .join("Gargantua/Browser-v2")
+    };
+    if !path.is_absolute() || path.parent().is_none() || path.is_symlink() {
+        return Err(io::Error::other("Invalid data directory."));
+    }
+    secure_dir(&path)?;
+    // std::fs::canonicalize adds the verbatim \\?\ prefix on Windows.
+    // Chromium expects an absolute, normalized DOS path, not a device path.
+    #[cfg(windows)]
+    return std::path::absolute(path);
+    #[cfg(not(windows))]
+    fs::canonicalize(path)
+}
+fn secure_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(path)?;
+    if path.is_symlink() || !path.is_dir() {
+        return Err(io::Error::other("Invalid storage path."));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let info = fs::symlink_metadata(path)?;
+        if info.mode() & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Browser storage must be private to the current user (0700).",
+            ));
+        }
+    }
+    Ok(())
+}
+fn managed(path: &Path, id: Uuid) -> bool {
+    let marker = path.join(MARK);
+    !path.is_symlink()
+        && !marker.is_symlink()
+        && fs::read_to_string(marker).is_ok_and(|s| s == id.to_string())
+}
+impl Storage {
+    pub fn open(home: &Path, id: Uuid, private: bool) -> io::Result<Self> {
+        let base = home.join(if private { "Transient" } else { "Chromium" });
+        secure_dir(&base)?;
+        let temp = if private {
+            let mut builder = tempfile::Builder::new();
+            let prefix = format!("private-{id}-");
+            builder.prefix(&prefix);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(fs::Permissions::from_mode(0o700));
+            }
+            Some(builder.tempdir_in(&base)?)
+        } else {
+            None
+        };
+        let path = temp
+            .as_ref()
+            .map(|t| t.path().to_owned())
+            .unwrap_or_else(|| base.join(id.to_string()));
+        secure_dir(&path)?;
+        if !managed(&path, id) {
+            if fs::read_dir(&path)?.next().is_some() {
+                return Err(io::Error::other("Unrecognized engine data directory."));
+            }
+            use std::io::Write;
+            fs::File::create_new(path.join(MARK))?.write_all(id.to_string().as_bytes())?;
+        }
+        Ok(Self {
+            path,
+            _private: temp,
+        })
+    }
+
+    pub fn erase(home: &Path, id: Uuid) -> io::Result<()> {
+        let base = home.join("Chromium");
+        let root = base.join(id.to_string());
+        if !root.try_exists()? {
+            return Ok(());
+        }
+        if base.is_symlink() || !managed(&root, id) {
+            return Err(io::Error::other("Refusing to delete unrecognized data."));
+        }
+        fs::remove_dir_all(root)
+    }
+
+    /// Called only after acquiring the database's single-writer lease.
+    pub fn reap(home: &Path) -> io::Result<()> {
+        let base = home.join("Transient");
+        secure_dir(&base)?;
+        for entry in fs::read_dir(base)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("private-"))
+                .and_then(|s| s.get(..36))
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                continue;
+            };
+            if managed(&entry.path(), id) {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn does_not_reuse_world_readable_profile_directories() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("Chromium");
+        fs::create_dir(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Storage::open(root.path(), Uuid::new_v4(), false).is_err());
+        assert!(fs::read_dir(base).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn profiles_only_delete_their_own_engine_state() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let first = Storage::open(root.path(), owner, false).unwrap();
+        let protected = root.path().join("Chromium").join(other.to_string());
+        fs::create_dir(&protected).unwrap();
+        fs::write(protected.join("keep"), "user data").unwrap();
+        assert!(Storage::erase(root.path(), other).is_err());
+        assert!(Storage::open(root.path(), other, false).is_err());
+        Storage::erase(root.path(), owner).unwrap();
+        assert!(!first.path.exists());
+        assert!(protected.join("keep").exists());
+        let temporary = Storage::open(root.path(), owner, true).unwrap();
+        let path = temporary.path.clone();
+        drop(temporary);
+        assert!(!path.exists());
+        let abandoned = Storage::open(root.path(), owner, true).unwrap();
+        let abandoned_path = abandoned.path.clone();
+        std::mem::forget(abandoned);
+        Storage::reap(root.path()).unwrap();
+        assert!(!abandoned_path.exists());
+    }
+}

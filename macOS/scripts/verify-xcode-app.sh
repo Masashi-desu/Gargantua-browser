@@ -21,17 +21,18 @@ esac
 
 test -d "$APP"
 test -x "$EXECUTABLE"
+test -x "$APP/Contents/Helpers/gargantua-core"
+codesign --verify --strict "$APP/Contents/Helpers/gargantua-core"
+codesign -d --verbose=4 "$APP/Contents/Helpers/gargantua-core" 2>&1 | grep -q '^Identifier=org.gargantua.browser.core$'
 test -f "$INFO_PLIST"
-if [ ! -f "$APP/Contents/Resources/DefaultDashboard/index.html" ] \
-  && [ ! -f "$APP/Contents/Resources/Gargantua_GargantuaApp.bundle/index.html" ]; then
-  echo "missing bundled dashboard index.html" >&2
-  exit 1
-fi
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$INFO_PLIST")" = Gargantua.icns
+test -s "$APP/Contents/Resources/Gargantua.icns"
+for ASSET in index.html dashboard.css dashboard.js; do
+  test -s "$APP/Contents/Resources/DefaultDashboard/$ASSET"
+done
 test -x "$APP/Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"
 test -f "$APP/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/Current/Resources/Info.plist"
 CEF_BINARY="$APP/Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"
-test "$(LC_ALL=C grep -a -o 'Gargantua Browser Key' "$CEF_BINARY" | wc -l | tr -d ' ')" = 1
-test "$(LC_ALL=C grep -a -o 'Chromium Safe Storage' "$CEF_BINARY" | wc -l | tr -d ' ')" = 0
 test -x "$APP/Contents/Frameworks/Gargantua Helper.app/Contents/MacOS/Gargantua Helper"
 test -x "$APP/Contents/Frameworks/Gargantua Helper (Alerts).app/Contents/MacOS/Gargantua Helper (Alerts)"
 test -x "$APP/Contents/Frameworks/Gargantua Helper (GPU).app/Contents/MacOS/Gargantua Helper (GPU)"
@@ -40,6 +41,36 @@ test -x "$APP/Contents/Frameworks/Gargantua Helper (Renderer).app/Contents/MacOS
 test -f "$APP/Contents/Frameworks/libGargantuaCEFBridge.dylib"
 test -f "$APP/Contents/SharedSupport/CEF/cef.version.json"
 test -f "$APP/Contents/SharedSupport/CEF/LICENSE-CEF.txt"
+
+architectures() {
+  lipo -archs "$1" | tr ' ' '\n' | LC_ALL=C sort | paste -sd ' ' -
+}
+
+ARCH=$(architectures "$EXECUTABLE")
+case "$ARCH" in
+  arm64|x86_64) SLICES=1 ;;
+  'arm64 x86_64') SLICES=2 ;;
+  *) echo "unsupported macOS architectures: $ARCH" >&2; exit 1 ;;
+esac
+test "$(LC_ALL=C grep -a -o 'Gargantua Browser Key' "$CEF_BINARY" | wc -l | tr -d ' ')" = "$SLICES"
+test "$(LC_ALL=C grep -a -o 'Chromium Safe Storage' "$CEF_BINARY" | wc -l | tr -d ' ')" = 0
+CEF_RESOURCES="$APP/Contents/Frameworks/Chromium Embedded Framework.framework/Resources"
+for CPU in $ARCH; do
+  test -s "$CEF_RESOURCES/v8_context_snapshot.$CPU.bin"
+  test -s "$CEF_RESOURCES/webui_code_cache.$CPU.pak"
+done
+for COMPONENT in \
+  "$APP/Contents/Helpers/gargantua-core" "$CEF_BINARY" \
+  "$APP/Contents/Frameworks/Chromium Embedded Framework.framework"/Libraries/*.dylib \
+  "$APP/Contents/Frameworks/libGargantuaCEFBridge.dylib" \
+  "$APP"/Contents/Frameworks/Gargantua\ Helper*.app/Contents/MacOS/Gargantua\ Helper* \
+  "$APP"/Contents/Helpers/gargantua-agent-server "$APP"/Contents/SharedSupport/bin/gargantua*
+do
+  [ -e "$COMPONENT" ] || continue
+  if [ "$(architectures "$COMPONENT")" != "$ARCH" ]; then
+    echo "expected $ARCH for $COMPONENT" >&2; exit 1
+  fi
+done
 
 HELPER_ENTITLEMENTS=$(mktemp \
   "${TMPDIR:-/tmp}/gargantua-cef-helper-entitlements.XXXXXX")
@@ -50,7 +81,7 @@ SIGNED_COMPONENTS=$(mktemp \
 trap 'rm -f "$ENTITLEMENTS" "$HELPER_ENTITLEMENTS" "$SIGNED_COMPONENTS"' \
   EXIT HUP INT TERM
 
-codesign --verify --deep --strict --verbose=2 "$APP"
+codesign --verify --all-architectures --deep --strict --verbose=2 "$APP"
 SIGNATURE_INFO=$(codesign -d --verbose=4 "$APP" 2>&1)
 printf '%s\n' "$SIGNATURE_INFO" | grep -Eq 'flags=.*runtime'
 TEAM_ID=$(printf '%s\n' "$SIGNATURE_INFO" \
@@ -127,12 +158,8 @@ else
       "$APP/Contents/Frameworks/Chromium Embedded Framework.framework"
     printf '%s\n' \
       "$APP/Contents/Frameworks/libGargantuaCEFBridge.dylib"
-    find \
-      "$APP/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries" \
-      -maxdepth 1 \
-      -type f \
-      -name '*.dylib' \
-      -print
+    printf '%s\n' "$APP/Contents/Helpers/gargantua-core" \
+      "$APP/Contents/Frameworks/Chromium Embedded Framework.framework"/Libraries/*.dylib
     find "$APP/Contents/Frameworks" \
       -maxdepth 1 \
       -type d \

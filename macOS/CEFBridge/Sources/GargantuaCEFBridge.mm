@@ -2,10 +2,12 @@
 #import <objc/runtime.h>
 
 #include "GargantuaCEFBridge.h"
+#include "GargantuaCEFPlatform.h"
 
 #include <algorithm>
 #include <atomic>
 #include <crt_externs.h>
+#include <cstring>
 #include <dlfcn.h>
 #include <functional>
 #include <map>
@@ -16,6 +18,7 @@
 #include <vector>
 
 #include "include/base/cef_callback.h"
+#include "include/cef_api_hash.h"
 #include "include/cef_app.h"
 #include "include/cef_browser.h"
 #include "include/cef_command_line.h"
@@ -27,6 +30,7 @@
 #include "include/cef_request_context_handler.h"
 #include "include/cef_request_handler.h"
 #include "include/cef_version.h"
+#include "include/wrapper/cef_closure_task.h"
 #include "include/wrapper/cef_helpers.h"
 #include "include/wrapper/cef_library_loader.h"
 #include "include/wrapper/cef_message_router.h"
@@ -241,7 +245,8 @@ struct GargantuaCEFRequestContextState {
 class GargantuaCEFBrowserApp final : public CefApp,
                                      public CefBrowserProcessHandler {
  public:
-  explicit GargantuaCEFBrowserApp(GargantuaCEFHost* host) : host_(host) {}
+  GargantuaCEFBrowserApp(GargantuaCEFHost* host, std::string helper_directory)
+      : host_(host), helper_directory_(std::move(helper_directory)) {}
 
   CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override {
     return this;
@@ -255,13 +260,24 @@ class GargantuaCEFBrowserApp final : public CefApp,
     command_line->AppendSwitch("disable-chrome-login-prompt");
     // The isolated conformance host has no stable Keychain identity. Keep its
     // test-only OSCrypt fallback out of the shipping Gargantua process.
-    if (command_line->HasSwitch("gargantua-cef-conformance")) {
+    if (command_line->HasSwitch("gargantua-cef-conformance") &&
+        [NSBundle.mainBundle.executablePath.lastPathComponent
+            isEqualToString:@"Gargantua CEF Conformance"]) {
       command_line->AppendSwitch("use-mock-keychain");
     }
   }
 
   void OnBeforeChildProcessLaunch(
       CefRefPtr<CefCommandLine> command_line) override {
+    // Setting browser_subprocess_path pins every process to the generic
+    // helper. Only the signed Renderer helper has the JIT entitlement.
+    const auto type = command_line->GetSwitchValue("type").ToString();
+    if (type == "renderer" || type == "gpu-process") {
+      const std::string name = type == "renderer" ? "Gargantua Helper (Renderer)"
+                                                  : "Gargantua Helper (GPU)";
+      command_line->SetProgram(helper_directory_ + "/" + name +
+                               ".app/Contents/MacOS/" + name);
+    }
     // The network service owns proxy authentication. CEF does not propagate
     // arbitrary browser switches to utility subprocesses, so forward this
     // switch explicitly or the 407 challenge never reaches GetAuthCredentials.
@@ -273,6 +289,7 @@ class GargantuaCEFBrowserApp final : public CefApp,
 
  private:
   GargantuaCEFHost* host_;
+  const std::string helper_directory_;
 
   IMPLEMENT_REFCOUNTING(GargantuaCEFBrowserApp);
   DISALLOW_COPY_AND_ASSIGN(GargantuaCEFBrowserApp);
@@ -432,16 +449,15 @@ struct GargantuaCEFHost {
         });
   }
 
+  GargantuaCEFRequestContextState OpenPrivateContext(
+      const GargantuaCEFSessionConfiguration& configuration);
+
   GargantuaCEFRequestContextState RequestContext(
       const GargantuaCEFSessionConfiguration& configuration) {
+    if (configuration.ephemeral) return OpenPrivateContext(configuration);
     const std::string proxy_url = configuration.proxy_url ?: "";
     CefRefPtr<GargantuaCEFRequestContextHandler> handler(
         new GargantuaCEFRequestContextHandler(proxy_url));
-    if (configuration.ephemeral || !configuration.cache_path ||
-        configuration.cache_path[0] == '\0') {
-      CefRequestContextSettings settings;
-      return {CefRequestContext::CreateContext(settings, handler), handler};
-    }
     const std::string cache_path(configuration.cache_path);
     auto found = persistent_contexts.find(cache_path);
     if (found != persistent_contexts.end()) {
@@ -484,6 +500,7 @@ struct GargantuaCEFSession final
   bool closing = false;
   GargantuaCEFContainerView* container;
   CefRefPtr<CefBrowser> browser;
+  CefRefPtr<GargantuaCEFPlatform> platform;
   CefRefPtr<CefRequestContext> request_context;
   CefRefPtr<GargantuaCEFRequestContextHandler> request_context_handler;
   CefRefPtr<CefMessageRouterBrowserSide> router;
@@ -511,6 +528,10 @@ struct GargantuaCEFSession final
         request_context_handler(context_state.handler),
         router(CefMessageRouterBrowserSide::Create(RouterConfiguration())),
         pending_commands([[NSMutableArray alloc] init]) {
+    if (dashboard_transport_prefix.empty()) {
+      platform = new GargantuaCEFPlatform(!configuration.ephemeral,
+          [this](NSDictionary* event) { host->Emit(session_id, event); });
+    }
     container.session = this;
     container.wantsLayer = YES;
     router->AddHandler(this, false);
@@ -524,12 +545,13 @@ struct GargantuaCEFSession final
     }
     CefRefPtr<GargantuaCEFSession> keep_alive(this);
     request_context_handler->WhenReady([keep_alive](bool configured) {
+      if (keep_alive->closed || keep_alive->closing) return;
       if (!configured) {
         keep_alive->host->Emit(
             keep_alive->session_id,
             @{ @"type" : @"processTerminated",
                @"errorCode" : @(-1),
-               @"message" : @"Chrome network settings could not be applied" });
+               @"message" : @"Chromium のネットワーク設定を適用できませんでした。" });
         return;
       }
       keep_alive->request_context_ready = true;
@@ -537,6 +559,8 @@ struct GargantuaCEFSession final
     });
   }
 
+  CefRefPtr<CefPermissionHandler> GetPermissionHandler() override { return platform; }
+  CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return platform; }
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
   CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
@@ -575,13 +599,17 @@ struct GargantuaCEFSession final
     browser_settings.image_loading = images_enabled ? STATE_ENABLED : STATE_DISABLED;
     browser_settings.local_storage =
         local_storage_enabled ? STATE_ENABLED : STATE_DISABLED;
-    CefBrowserHost::CreateBrowser(window_info, this, "about:blank", browser_settings,
-                                  nullptr, request_context);
+    if (!CefBrowserHost::CreateBrowser(window_info, this, "about:blank",
+                                       browser_settings, nullptr, request_context)) {
+      creation_requested = false;
+      host->Emit(session_id, @{ @"type" : @"processTerminated",
+                                @"message" : @"Chromium のタブを作成できませんでした。" });
+    }
   }
 
   void MaybeFlushPendingCommands() {
     CEF_REQUIRE_UI_THREAD();
-    if (!browser || !blank_document_loaded || pending_commands_flushed) {
+    if (!browser || closing || !blank_document_loaded || pending_commands_flushed) {
       return;
     }
     pending_commands_flushed = true;
@@ -595,7 +623,12 @@ struct GargantuaCEFSession final
 
   void OnAfterCreated(CefRefPtr<CefBrowser> browser_value) override {
     CEF_REQUIRE_UI_THREAD();
+    if (browser || closed || browser_value->IsPopup()) return;
     browser = browser_value;
+    if (closing) {
+      browser->GetHost()->CloseBrowser(true);
+      return;
+    }
     NSView* browser_view = CAST_CEF_WINDOW_HANDLE_TO_NSVIEW(
         browser->GetHost()->GetWindowHandle());
     browser_view.frame = container.bounds;
@@ -613,7 +646,8 @@ struct GargantuaCEFSession final
     CEF_REQUIRE_UI_THREAD();
     NSView* browser_view = CAST_CEF_WINDOW_HANDLE_TO_NSVIEW(
         browser_value->GetHost()->GetWindowHandle());
-    if (!browser_view || browser_view.superview != container) {
+    if (!browser || !browser->IsSame(browser_value) ||
+        ![browser_view isDescendantOf:container]) {
       // Popups such as DevTools own their top-level window and retain CEF's
       // standard close behavior.
       return false;
@@ -624,9 +658,10 @@ struct GargantuaCEFSession final
     // macOS, which would close the whole browser window when only this engine
     // session is being replaced. Tear down CEF's internal child view instead;
     // its deallocation completes WindowDestroyed() and the asynchronous close.
-    dispatch_async(dispatch_get_main_queue(), ^{
-      [browser_view removeFromSuperview];
-    });
+    // A synchronous application shutdown still services CEF's UI queue.
+    CefPostTask(TID_UI, base::BindOnce([](NSView* child) {
+      [child removeFromSuperview];
+    }, browser_view));
     return true;
   }
 
@@ -636,13 +671,14 @@ struct GargantuaCEFSession final
                      const CefString& target_url,
                      const CefString&,
                      WindowOpenDisposition,
-                     bool,
+                     bool user_gesture,
                      const CefPopupFeatures&,
                      CefWindowInfo&,
                      CefRefPtr<CefClient>&,
                      CefBrowserSettings&,
                      CefRefPtr<CefDictionaryValue>&,
                      bool*) override {
+    if (!user_gesture || closing || closed) return true;
     host->Emit(session_id,
                @{ @"type" : @"popupRequested", @"url" : ToNSString(target_url) });
     return true;
@@ -651,6 +687,8 @@ struct GargantuaCEFSession final
   void OnBeforeClose(CefRefPtr<CefBrowser> browser_value) override {
     CEF_REQUIRE_UI_THREAD();
     router->OnBeforeClose(browser_value);
+    if (!browser || !browser->IsSame(browser_value)) return;
+    if (platform) platform->Close();
     router->RemoveHandler(this);
     dashboard_callbacks.clear();
     browser = nullptr;
@@ -674,11 +712,13 @@ struct GargantuaCEFSession final
     }
     router->OnBeforeBrowse(browser_value, frame);
     if (frame->IsMain() && url != "about:blank") {
+      if (platform) platform->InvalidateDocument();
       host->Emit(session_id,
                  @{ @"type" : @"navigationStarted",
                     @"url" : ToNSString(request->GetURL()),
                     @"userGesture" : @(user_gesture),
-                    @"isRedirect" : @(is_redirect) });
+                    @"isRedirect" : @(is_redirect),
+                    @"safeGET" : @(request->GetMethod() == "GET" && !request->GetPostData()) });
     }
     return false;
   }
@@ -687,6 +727,7 @@ struct GargantuaCEFSession final
                                  TerminationStatus,
                                  int error_code,
                                  const CefString& error_string) override {
+    if (platform) platform->InvalidateDocument();
     router->OnRenderProcessTerminated(browser_value);
     host->Emit(session_id,
                @{ @"type" : @"processTerminated",
@@ -870,7 +911,7 @@ struct GargantuaCEFSession final
                        int64_t) override {}
 
   void HandleCommand(NSDictionary* command) {
-    if (closed) {
+    if (closed || closing) {
       return;
     }
     if (!browser || !pending_commands_flushed) {
@@ -878,6 +919,7 @@ struct GargantuaCEFSession final
       MaybeCreateBrowser();
       return;
     }
+    if (platform && platform->Handle(command)) return;
     NSString* name = command[@"command"];
     if ([name isEqualToString:@"initialize"]) {
       host->ScheduleMessagePump(0);
@@ -967,7 +1009,7 @@ struct GargantuaCEFSession final
           dispatch_after(
               dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
               dispatch_get_main_queue(), ^{
-                if (!keep_alive->closed) {
+                if (!keep_alive->closed && !keep_alive->closing) {
                   keep_alive->HandleCommand(retry_command);
                 }
               });
@@ -1010,11 +1052,13 @@ struct GargantuaCEFSession final
       return;
     }
     closing = true;
+    if (platform) platform->Close();
     [pending_commands removeAllObjects];
     dashboard_callbacks.clear();
     if (browser) {
+      browser->GetHost()->CloseDevTools();
       browser->GetHost()->CloseBrowser(true);
-    } else {
+    } else if (!creation_requested) {
       closed = true;
       container.session = nullptr;
       auto& sessions = host->sessions;
@@ -1025,6 +1069,28 @@ struct GargantuaCEFSession final
   IMPLEMENT_REFCOUNTING(GargantuaCEFSession);
   DISALLOW_COPY_AND_ASSIGN(GargantuaCEFSession);
 };
+
+GargantuaCEFRequestContextState GargantuaCEFHost::OpenPrivateContext(
+    const GargantuaCEFSessionConfiguration& configuration) {
+  // Share site data only while the same private profile has a live tab. A
+  // dashboard is a distinct trust boundary even within its owning profile.
+  std::string proxy_url = configuration.proxy_url ?: "";
+  if (!configuration.dashboard_transport_prefix ||
+      !configuration.dashboard_transport_prefix[0]) {
+    for (auto* session : sessions) {
+      if (!session->closing && !session->closed &&
+          session->profile_id == configuration.profile_id &&
+          session->dashboard_transport_prefix.empty() &&
+          session->cache_path.empty() && session->proxy_url == proxy_url) {
+        return {session->request_context, session->request_context_handler};
+      }
+    }
+  }
+  CefRefPtr<GargantuaCEFRequestContextHandler> handler(
+      new GargantuaCEFRequestContextHandler(std::move(proxy_url)));
+  CefRequestContextSettings settings;
+  return {CefRequestContext::CreateContext(settings, handler), handler};
+}
 
 @implementation GargantuaCEFContainerView
 
@@ -1113,6 +1179,15 @@ int32_t gargantua_cef_create_host(
   if (!cef_load_library(framework_binary.c_str())) {
     return kFrameworkLoadFailed;
   }
+  // Check the ABI and exact revision before opening any data directory or
+  // resolving distribution-specific extension entry points.
+  const char* api_hash = cef_api_hash(CEF_API_VERSION, 0);
+  const char* commit = cef_api_hash(CEF_API_VERSION, 2);
+  if (!api_hash || !commit || std::strcmp(api_hash, CEF_API_HASH_PLATFORM) ||
+      std::strcmp(commit, CEF_COMMIT_HASH)) {
+    cef_unload_library();
+    return kABIMismatch;
+  }
   host->library_loaded = true;
   host->ResolveExtensionAPI(framework_binary);
 
@@ -1120,7 +1195,7 @@ int32_t gargantua_cef_create_host(
   CefSettings settings;
   settings.external_message_pump = true;
   settings.no_sandbox = false;
-  settings.log_severity = LOGSEVERITY_WARNING;
+  settings.log_severity = host->log_file.empty() ? LOGSEVERITY_DISABLE : LOGSEVERITY_WARNING;
   CefString(&settings.framework_dir_path) = host->framework_path;
   CefString(&settings.browser_subprocess_path) = host->subprocess_path;
   CefString(&settings.root_cache_path) = host->root_cache_path;
@@ -1128,7 +1203,8 @@ int32_t gargantua_cef_create_host(
   if (!host->log_file.empty()) {
     CefString(&settings.log_file) = host->log_file;
   }
-  host->app = new GargantuaCEFBrowserApp(host.get());
+  host->app = new GargantuaCEFBrowserApp(
+      host.get(), host->framework_path.substr(0, host->framework_path.rfind('/')));
   InstallGargantuaCEFApplicationHook();
   if (!CefInitialize(main_args, settings, host->app.get(), nullptr)) {
     host->set_unpacked_extension_enabled = nullptr;
@@ -1153,7 +1229,11 @@ int32_t gargantua_cef_create_session(
     GargantuaCEFSession** out_session) {
   if (!host || !configuration || !out_session || !host->initialized ||
       configuration->size < sizeof(GargantuaCEFSessionConfiguration) ||
-      !configuration->session_id || !configuration->profile_id) {
+      !configuration->session_id || !*configuration->session_id ||
+      !configuration->profile_id || !*configuration->profile_id ||
+      (configuration->ephemeral
+           ? configuration->cache_path && *configuration->cache_path
+           : !configuration->cache_path || !*configuration->cache_path)) {
     return kInvalidArgument;
   }
   CefRefPtr<GargantuaCEFSession> session(
@@ -1166,7 +1246,7 @@ int32_t gargantua_cef_create_session(
 }
 
 void* gargantua_cef_native_view(GargantuaCEFSession* session) {
-  if (!session || session->closed) {
+  if (!session || session->closed || session->closing) {
     return nullptr;
   }
   return (__bridge void*)session->container;
@@ -1175,7 +1255,7 @@ void* gargantua_cef_native_view(GargantuaCEFSession* session) {
 int32_t gargantua_cef_send_json(GargantuaCEFSession* session,
                                 const uint8_t* json,
                                 uint64_t length) {
-  if (!session || session->closed) {
+  if (!session || session->closed || session->closing) {
     return kSessionClosed;
   }
   NSDictionary* command = ParseJSON(json, length);

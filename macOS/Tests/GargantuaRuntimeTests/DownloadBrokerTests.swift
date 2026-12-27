@@ -184,7 +184,7 @@ struct DownloadBrokerTests {
         do {
             let runtime = try await GargantuaRuntime.open(at: root)
             let profile = try await runtime.createProfile(name: "Download")
-            await runtime.registerEngines([
+            try await runtime.registerEngines([
                 .init(id: .webkit, displayName: "WebKit", version: "test"),
                 .init(id: .chromium, displayName: "Chromium", version: "test"),
             ])

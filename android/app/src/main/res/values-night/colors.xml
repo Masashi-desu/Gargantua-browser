@@ -1,0 +1,8 @@
+<resources>
+    <color name="page">#12141E</color>
+    <color name="surface">#212536</color>
+    <color name="text">#F2F4FF</color>
+    <color name="muted">#C2C6D7</color>
+    <color name="accent">#9EB5FF</color>
+    <color name="private_accent">#D7AEFF</color>
+</resources>

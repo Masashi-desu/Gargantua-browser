@@ -1,0 +1,4 @@
+module GargantuaCoreFFI [system] {
+    header "../../../core/bridge/include/gargantua_core.h"
+    export *
+}

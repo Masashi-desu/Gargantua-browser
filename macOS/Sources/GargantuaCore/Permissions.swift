@@ -8,6 +8,7 @@ public struct PermissionScope: RawRepresentable, Hashable, Codable, Sendable, Cu
     public var description: String { rawValue }
 
     public static let all = Self(rawValue: "*")
+    public static let auditRead = Self(rawValue: "audit.read")
     public static let tabsRead = Self(rawValue: "tabs.read")
     public static let tabsControl = Self(rawValue: "tabs.control")
     public static let pageRead = Self(rawValue: "page.read")
@@ -130,46 +131,5 @@ public enum AuthorizationResult: Hashable, Codable, Sendable {
     public var isAllowed: Bool {
         if case .allowed = self { return true }
         return false
-    }
-}
-
-public enum PermissionEvaluator {
-    /// Evaluates least privilege. An applicable deny always wins over allows.
-    public static func evaluate(
-        subject: ActorIdentity,
-        profileID: ProfileID?,
-        scope: PermissionScope,
-        resource: PermissionResource,
-        grants: some Sequence<PermissionGrant>,
-        at date: Date = Date()
-    ) -> AuthorizationResult {
-        let applicable = grants.filter { grant in
-            grant.subject == subject
-                && (grant.profileID == nil || grant.profileID == profileID)
-                && (grant.scope == .all || grant.scope == scope)
-                && (grant.expiresAt == nil || grant.expiresAt! > date)
-                && resourceMatches(grant.resource, request: resource, profileID: profileID)
-        }
-
-        if let denial = applicable.first(where: { $0.decision == .deny }) {
-            return .denied(.explicitlyDenied(denial.id))
-        }
-        let allowed = applicable.filter { $0.decision == .allow }.map(\.id)
-        return allowed.isEmpty ? .denied(.noMatchingGrant) : .allowed(matchingGrantIDs: allowed)
-    }
-
-    private static func resourceMatches(
-        _ grant: PermissionResource,
-        request: PermissionResource,
-        profileID: ProfileID?
-    ) -> Bool {
-        switch grant {
-        case .application:
-            true
-        case .profile(let grantedProfile):
-            grantedProfile == profileID
-        default:
-            grant == request
-        }
     }
 }

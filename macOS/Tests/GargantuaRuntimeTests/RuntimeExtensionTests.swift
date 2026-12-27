@@ -27,7 +27,7 @@ struct RuntimeExtensionTests {
             let first = try await runtime.createProfile(name: "First")
             let second = try await runtime.createProfile(name: "Second")
             firstProfileID = first.id
-            await runtime.registerEngines([
+            try await runtime.registerEngines([
                 .init(
                     id: .webkit,
                     displayName: "WebKit",
@@ -92,7 +92,7 @@ struct RuntimeExtensionTests {
         }
 
         let reopened = try await GargantuaRuntime.open(at: root)
-        await reopened.registerEngines([
+        try await reopened.registerEngines([
             .init(id: .webkit, displayName: "WebKit", version: "test", capabilities: [.extensions]),
         ])
         let inventory = try await reopened.extensionInventory(profileID: firstProfileID)
@@ -151,7 +151,7 @@ struct RuntimeExtensionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let runtime = try await GargantuaRuntime.open(at: root)
         let profile = try await runtime.createProfile(name: "Chromium")
-        await runtime.registerEngines([
+        try await runtime.registerEngines([
             .init(id: .chromium, displayName: "Chromium test adapter", version: "test", capabilities: [.pageAutomation]),
         ])
         let package = root.appendingPathComponent("ChromiumExtension", isDirectory: true)
@@ -186,7 +186,7 @@ struct RuntimeExtensionTests {
         var profile = try await runtime.createProfile(name: "Extension gate", preferredEngine: .chromium)
         profile.browserSettings.chrome.extensionsEnabled = false
         try await runtime.updateProfile(profile)
-        await runtime.registerEngines([
+        try await runtime.registerEngines([
             .init(
                 id: .chromium,
                 displayName: "Chrome",

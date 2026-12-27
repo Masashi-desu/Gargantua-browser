@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 883" width="880" height="883" role="img" aria-labelledby="title desc" xml:lang="ja">
+  <title id="title">プロフィールの削除を完了させる</title>
+  <desc id="desc">1. 画面から削除の制御への要求（対象プロフィールを削除）。2. 削除の制御から保存への要求（削除 ID と対象を記録）。3. 保存から削除の制御への応答・通知（削除開始の記録完了）。4. 削除の制御の内部処理（新規受付と関連処理を停止）。5. 削除の制御からOS 接続への要求（対象へのアクセスを失効）。6. OS 接続から削除の制御への応答・通知（ハンドルを解放）。7. 削除の制御からエンジンへの要求（セッションを閉じてデータを消去）。8. エンジンから削除の制御への応答・通知（対象ストアの消去結果）。9. 削除の制御の内部処理（全所有者の完了を照合）。10. 削除の制御から保存への要求（プロフィール本体を削除）。11. 保存から削除の制御への応答・通知（削除確定）。12. 削除の制御から画面への応答・通知（完了を通知）。</desc>
+  <defs>
+    <style>text{font-family:"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif}path{stroke-linecap:round;stroke-linejoin:round}</style>
+    <marker id="send" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto"><path d="M1 1 13 7 1 13Z" fill="#5947bd"/></marker>
+    <marker id="reply" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto"><path d="M1 1 11 7 1 13" fill="none" stroke="#117366" stroke-width="2.3"/></marker>
+  </defs>
+  <rect x="0" y="0" width="880" height="883" rx="14" fill="#f8f9fd" stroke="none"/>
+
+  <g id="legend">
+    <text id="t37" x="28" y="40" font-size="22" font-weight="600" fill="#202745" text-anchor="start">プロフィールの削除を完了させる</text>
+    <path d="M502 32H550" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
+    <text id="t35" x="583" y="38" font-size="16" font-weight="500" fill="#5947bd" text-anchor="middle">要求</text>
+    <path d="M672 32H622" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#reply)"/>
+    <text id="t36" x="730" y="38" font-size="16" font-weight="500" fill="#117366" text-anchor="middle">応答・通知</text>
+  </g>
+  <g id="actor-1">
+    <path d="M140 130V860" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="65" y="62" width="150" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
+    <text id="t1" x="140" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">画面</text>
+    <text id="t2" x="140" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">UI ブリッジ</text>
+    <rect x="136" y="857" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+  </g>
+  <g id="actor-2">
+    <path d="M300 130V860" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="225" y="62" width="150" height="68" rx="11" fill="#5947bd" stroke="#5947bd" stroke-width="1.5"/>
+    <text id="t3" x="300" y="91" font-size="18.5" font-weight="600" fill="#ffffff" text-anchor="middle">削除の制御</text>
+    <text id="t4" x="300" y="114" font-size="15.5" font-weight="400" fill="#f1efff" text-anchor="middle">runtime</text>
+    <rect x="296" y="857" width="8" height="8" rx="4" fill="#5947bd" stroke="none"/>
+  </g>
+  <g id="actor-3">
+    <path d="M460 130V860" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="385" y="62" width="150" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
+    <text id="t5" x="460" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">保存</text>
+    <text id="t6" x="460" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">profile-store</text>
+    <rect x="456" y="857" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+  </g>
+  <g id="actor-4">
+    <path d="M620 130V860" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="545" y="62" width="150" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
+    <text id="t7" x="620" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">エンジン</text>
+    <text id="t8" x="620" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">engine-port</text>
+    <rect x="616" y="857" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+  </g>
+  <g id="actor-5">
+    <path d="M780 130V860" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="705" y="62" width="150" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
+    <text id="t9" x="780" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">OS 接続</text>
+    <text id="t10" x="780" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">権限の管理</text>
+    <rect x="776" y="857" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+  </g>
+  <g id="step-1">
+    <text id="t11" x="29" y="173" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">01</text>
+    <rect x="106" y="145" width="228" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t12" x="220" y="167" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">対象プロフィールを削除</text>
+    <path d="M144 179H296" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="136.5" y="175.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+  </g>
+  <g id="step-2">
+    <text id="t13" x="29" y="233" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">02</text>
+    <rect x="277.5" y="205" width="205" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t14" x="380" y="227" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">削除 ID と対象を記録</text>
+    <path d="M304 239H456" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="296.5" y="235.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+  </g>
+  <g id="step-3">
+    <text id="t15" x="29" y="293" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">03</text>
+    <rect x="284.5" y="265" width="191" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t16" x="380" y="287" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">削除開始の記録完了</text>
+    <path d="M456 299H304" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="456.5" y="295.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+  </g>
+  <g id="step-4">
+    <text id="t17" x="29" y="353" font-size="15" font-weight="600" fill="#505d79" text-anchor="middle">04</text>
+    <rect x="177" y="327" width="246" height="37" rx="9" fill="#e9edf6" stroke="#d5dcec"/>
+    <text id="t18" x="300" y="352" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">新規受付と関連処理を停止</text>
+  </g>
+  <g id="step-5">
+    <text id="t19" x="29" y="413" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">05</text>
+    <rect x="426" y="385" width="228" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t20" x="540" y="407" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">対象へのアクセスを失効</text>
+    <path d="M304 419H776" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="296.5" y="415.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+  </g>
+  <g id="step-6">
+    <text id="t21" x="29" y="473" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">06</text>
+    <rect x="463" y="445" width="154" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t22" x="540" y="467" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">ハンドルを解放</text>
+    <path d="M776 479H304" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="776.5" y="475.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+  </g>
+  <g id="step-7">
+    <text id="t23" x="29" y="533" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">07</text>
+    <rect x="309" y="505" width="302" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t24" x="460" y="527" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">セッションを閉じてデータを消去</text>
+    <path d="M304 539H616" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="296.5" y="535.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+  </g>
+  <g id="step-8">
+    <text id="t25" x="29" y="593" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">08</text>
+    <rect x="355.5" y="565" width="209" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t26" x="460" y="587" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">対象ストアの消去結果</text>
+    <path d="M616 599H304" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="616.5" y="595.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+  </g>
+  <g id="step-9">
+    <text id="t27" x="29" y="653" font-size="15" font-weight="600" fill="#505d79" text-anchor="middle">09</text>
+    <rect x="195.5" y="627" width="209" height="37" rx="9" fill="#e9edf6" stroke="#d5dcec"/>
+    <text id="t28" x="300" y="652" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">全所有者の完了を照合</text>
+  </g>
+  <g id="step-10">
+    <text id="t29" x="29" y="713" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">10</text>
+    <rect x="266" y="685" width="228" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t30" x="380" y="707" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">プロフィール本体を削除</text>
+    <path d="M304 719H456" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="296.5" y="715.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+  </g>
+  <g id="step-11">
+    <text id="t31" x="29" y="773" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">11</text>
+    <rect x="331" y="745" width="98" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t32" x="380" y="767" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">削除確定</text>
+    <path d="M456 779H304" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="456.5" y="775.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+  </g>
+  <g id="step-12">
+    <text id="t33" x="29" y="833" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">12</text>
+    <rect x="161.5" y="805" width="117" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
+    <text id="t34" x="220" y="827" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">完了を通知</text>
+    <path d="M296 839H144" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="296.5" y="835.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+  </g>
+</svg>

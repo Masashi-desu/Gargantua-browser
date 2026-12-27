@@ -1,0 +1,26 @@
+{
+  "cefVersion": "158.0.7+g8900448+chromium-158.0.8127.108",
+  "chromiumVersion": "158.0.8127.108",
+  "platforms": {
+    "windows64": {
+      "archive": "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_windows64_minimal.tar.bz2",
+      "sha256": "023833365c59078555fc083642083dfdd047213bc91f2fbf54074089bfc3e9af",
+      "url": "https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_windows64_minimal.tar.bz2"
+    },
+    "windowsarm64": {
+      "archive": "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_windowsarm64_minimal.tar.bz2",
+      "sha256": "ef8965a84d83c93cd8199dfab6e74f53e461695b4f5ec255dc02c99846988bbf",
+      "url": "https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_windowsarm64_minimal.tar.bz2"
+    },
+    "linux64": {
+      "archive": "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal.tar.bz2",
+      "sha256": "c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085",
+      "url": "https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_linux64_minimal.tar.bz2"
+    },
+    "linuxarm64": {
+      "archive": "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linuxarm64_minimal.tar.bz2",
+      "sha256": "db98ffce22dc76d5cadc4a5ca3df0b861a17515d597d05112c7966511352e405",
+      "url": "https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_linuxarm64_minimal.tar.bz2"
+    }
+  }
+}
