@@ -117,6 +117,12 @@ impl Host {
             "root":self.storage.path,"maxFrameBytes":MAX_FRAME}),
         )
     }
+    pub fn home_cache(&mut self) -> Result<Value> {
+        self.storage
+            .home_cache(self.owner)
+            .map(|path| json!(path))
+            .map_err(|_| Fault::unavailable())
+    }
     pub fn send(&mut self, value: Value) {
         let bytes = value.to_string().into_bytes();
         if bytes.len() > MAX_FRAME || self.output.try_send(bytes).is_err() {

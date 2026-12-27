@@ -6,6 +6,7 @@ mod library;
 mod media;
 mod sessions;
 mod state;
+mod sync;
 
 use gargantua_contracts::*;
 use gargantua_domain as domain;
@@ -35,6 +36,7 @@ const FEATURES: &[&str] = &[
     "route.choices",
     "route.open",
     "recovery.v1",
+    "sync.v1",
 ];
 const MIN_FRAME: usize = 1024;
 const MAX_CHANGES: usize = 128;
@@ -169,6 +171,11 @@ impl Runtime {
         if req.method == "system.status" {
             return Ok(json!({"connectionId":connection,"revision":self.active.revision}));
         }
+        // A sync response can contain a recovery key, plaintext home, or ciphertext.
+        // Neither the response nor a digest of the input belongs in the operation log.
+        if req.method.starts_with("sync.") && req.meta.idempotency_key.is_some() {
+            return Err(Fault::denied());
+        }
         let expected_revision = decode::<Option<u64>>(&req.params["expectedStateRevision"])?;
         if expected_revision.is_some_and(|r| r != self.active.revision)
             && req.meta.idempotency_key.is_none()
@@ -277,6 +284,7 @@ impl Context<'_> {
             | "policy.get" | "policy.save" => self.policy(method, p),
             _ => match method.split('.').next().unwrap_or_default() {
                 "profile" | "window" | "tab" | "navigation" | "switch" => self.browser(method, p),
+                "sync" => self.sync(method, p),
                 "session" | "surface" => self.session(method, p),
                 _ => self.library(method, p),
             },

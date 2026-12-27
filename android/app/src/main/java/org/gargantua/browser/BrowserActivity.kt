@@ -29,6 +29,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -41,6 +42,12 @@ class BrowserActivity : ComponentActivity() {
     internal val model: BrowserModel by viewModels()
     internal lateinit var broker: PlatformBroker
         private set
+    internal val cloudPanel by lazy { CloudPanel(this, model) }
+    private val cloudFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) model.submit { cloud.addTree(uri); screen?.cloudPanel?.show() }
+    }
+    internal fun chooseCloudFolder() { cloudFolder.launch(null) }
+    private var localHome: android.webkit.WebView? = null
     private val panels by lazy { BrowserPanels(this, model) }
     private val wide get() = resources.configuration.screenWidthDp >= 720
     private val ink get() = getColor(R.color.text)
@@ -148,7 +155,7 @@ class BrowserActivity : ComponentActivity() {
         reload = tool("再読み込み", R.drawable.ic_reload) { model.active?.reload() }
         field.addView(reload)
         bar.addView(field, LayoutParams(0, WRAP_CONTENT, 1f))
-        bookmark = tool("お気に入りに追加", R.drawable.ic_star) { model.submit { toggleBookmark() } }
+        bookmark = tool("お気に入りに追加", R.drawable.ic_star) { model.submit { toggleFavorite() } }
         bar.addView(bookmark)
         body.addView(bar)
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
@@ -235,11 +242,12 @@ class BrowserActivity : ComponentActivity() {
         val current = model.active ?: return
         val privateMode = current.profile.privateMode
         if (lastProfile != model.profileId) {
+            if (privateMode) cloudPanel.close()
             if (privateMode) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             profile.setImageResource(if (privateMode) R.drawable.ic_lock else R.drawable.ic_profile)
             profile.imageTintList = ColorStateList.valueOf(accent)
-            profile.contentDescription = "プロフィール " + model.profile.name
+            profile.contentDescription = "プロフィール " + model.state.displayName(model.profile)
             lastProfile = model.profileId
         }
         if (lastTab != current.tab.id) {
@@ -260,7 +268,7 @@ class BrowserActivity : ComponentActivity() {
         reload.isVisible = current.loading || visibleURL.isNotBlank()
         reload.setImageResource(if (current.loading) R.drawable.ic_stop else R.drawable.ic_reload)
         reload.contentDescription = if (current.loading) "停止" else "再読み込み"
-        val saved = model.bookmarks.any { it.url == current.committed }
+        val saved = model.favorites.any { it.url == current.committed }
         bookmark.isEnabled = current.committed != null && !model.profile.privateMode
         bookmark.alpha = if (bookmark.isEnabled) 1f else 0.35f
         bookmark.contentDescription = if (saved) "お気に入りから削除" else "お気に入りに追加"
@@ -311,10 +319,12 @@ class BrowserActivity : ComponentActivity() {
     private fun buildHome() {
         val p = model.profile
         home.removeAllViews()
+        localHome?.destroy()
+        localHome = null
         home.addView(ImageView(this).apply { setImageResource(R.drawable.orbit) },
             LayoutParams(dp(124), dp(124)))
         home.addView(label("Gargantua", 32f, ink, true).apply { gravity = Gravity.CENTER })
-        home.addView(label(if (p.privateMode) "プライベートブラウズ" else p.name, 16f, accent, true).apply {
+        home.addView(label(if (p.privateMode) "プライベートブラウズ" else model.state.displayName(p), 16f, accent, true).apply {
             gravity = Gravity.CENTER
             padded(this, 14, 10)
             setOnClickListener { profiles() }
@@ -339,13 +349,20 @@ class BrowserActivity : ComponentActivity() {
                 home.addView(item(link.title, link.url) { model.submit { address(link.url) } })
             }
         }
-        links("お気に入り", model.bookmarks)
+        if (!p.privateMode) model.approvedHome?.let { packageData ->
+            val local = approvedHomeView(this, packageData) { url -> model.submit { openInProfile(p.id, url) } }
+            localHome = local
+            home.addView(local, LayoutParams(MATCH_PARENT, dp(360)))
+            home.addView(item("標準のホームに戻す", null) { model.submit { applyHome(p.id, null) } })
+        }
+        links("お気に入り", model.favorites)
+        links("ブックマーク", model.bookmarks)
         if (!p.privateMode) links("最近見たページ", model.history)
     }
 
     private fun buildSidebar() {
         side.removeAllViews()
-        side.addView(item(model.profile.name, "プロフィール", true) { profiles() })
+        side.addView(item(model.state.displayName(model.profile), "プロフィール", true) { profiles() })
         side.addView(item("＋  新しいタブ", null) { model.submit { newTab() } })
         side.addView(label("タブ", 14f, muted, true).apply { padded(this, 8, 12) })
         for (tab in model.tabs) {
@@ -361,6 +378,7 @@ class BrowserActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        cloudPanel.close()
         model.visibility(this, false)
         super.onStop()
     }
@@ -368,6 +386,9 @@ class BrowserActivity : ComponentActivity() {
     override fun onDestroy() {
         model.detach(this)
         panels.close()
+        cloudPanel.close()
+        localHome?.let { home.removeView(it); it.destroy() }
+        localHome = null
         broker.close()
         detachPage()
         super.onDestroy()

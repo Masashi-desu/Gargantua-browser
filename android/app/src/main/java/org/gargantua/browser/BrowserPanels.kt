@@ -51,7 +51,12 @@ internal class BrowserPanels(private val owner: BrowserActivity, private val mod
             add(Action("プロフィール") { profiles() })
             if (!profile.privateMode) add(Action("プライベートで開く") { model.submit { createProfile("プライベート", true) } })
             if (url != null && !profile.privateMode) add(Action("リンクを共有") { share(url) })
+            if (url != null && !profile.privateMode) {
+                val saved = model.bookmarks.any { it.url == url }
+                add(Action(if (saved) "ブックマークを外す" else "ブックマークに追加") { model.submit { toggleBookmark() } })
+            }
             add(Action("お気に入り") { library(false) })
+            add(Action("ブックマーク") { library(false, bookmarks = true) })
             add(Action("履歴") { library(true) })
             add(Action("ダウンロード") { downloads() })
             add(Action("設定") { settings() })
@@ -61,7 +66,7 @@ internal class BrowserPanels(private val owner: BrowserActivity, private val mod
     fun profiles() {
         choose("プロフィール", buildList {
             model.state.profiles.forEach { p ->
-                add(Action((if (p.id == model.profileId) "✓  " else "") + p.name +
+                add(Action((if (p.id == model.profileId) "✓  " else "") + model.state.displayName(p) +
                     (if (p.privateMode) "  •  非公開" else "")) {
                     model.submit { activate(p.id) }
                 })
@@ -83,7 +88,7 @@ internal class BrowserPanels(private val owner: BrowserActivity, private val mod
         val targets = model.state.profiles.filter { it.id in choice.profiles && !it.privateMode }
         current?.dismiss()
         choiceDialog = AlertDialog.Builder(owner).setTitle("開くプロフィールを選択\n" + choice.origin)
-            .setItems(targets.map { it.name }.toTypedArray()) { _, index ->
+            .setItems(targets.map { model.state.displayName(it) }.toTypedArray()) { _, index ->
                 model.submit { resolveIncoming(choice.id, targets[index].id) }
             }
             .setOnCancelListener { model.submit { resolveIncoming(choice.id, null) } }
@@ -100,14 +105,18 @@ internal class BrowserPanels(private val owner: BrowserActivity, private val mod
                     tab.url ?: "新しいタブ"
                 }.take(96)) { model.submit { selectTab(tab.id) } })
             }
+            if (!model.profile.privateMode && model.cloud.options.enabled) {
+                add(Action("ほかの端末のタブ") { owner.cloudPanel.show() })
+            }
             add(Action("現在のタブを閉じる") { model.submit { closeTab(active.id) } })
         })
     }
 
-    fun library(visits: Boolean) {
+    fun library(visits: Boolean, bookmarks: Boolean = false) {
         val profile = model.profile
-        val links = if (visits) model.history else model.bookmarks
-        choose(if (visits) "履歴" else "お気に入り", buildList {
+        val links = if (visits) model.history else if (bookmarks) model.bookmarks else model.favorites
+        val label = if (visits) "履歴" else if (bookmarks) "ブックマーク" else "お気に入り"
+        choose(label, buildList {
             if (visits && links.isNotEmpty()) add(Action("履歴を削除") {
                 confirm("履歴を削除しますか？", profile.name + " の閲覧履歴をすべて削除します。") {
                     model.submit { if (profile.id == profileId) clearHistory() }
@@ -120,7 +129,9 @@ internal class BrowserPanels(private val owner: BrowserActivity, private val mod
                         add(Action("開く") { model.submit { if (profileId == profile.id) address(entry.url) } })
                         add(Action("新しいタブで開く") { model.submit { openInProfile(profile.id, entry.url) } })
                         add(Action("リンクを共有") { share(entry.url) })
-                        if (!visits) add(Action("お気に入りから削除") { model.submit { remove("bookmark", entry.id) } })
+                        if (!visits) add(Action(label + "から削除") {
+                            model.submit { remove(if (bookmarks) "bookmark" else "launcher", entry.id) }
+                        })
                     })
                 })
             }
@@ -161,6 +172,7 @@ internal class BrowserPanels(private val owner: BrowserActivity, private val mod
             add(Action(if (js) "JavaScript を無効にする" else "JavaScript を有効にする") {
                 model.submit { updateProfile(p.id, javascript = !js) }
             })
+            if (!p.privateMode) add(Action("クラウド同期") { owner.cloudPanel.show() })
             if (!p.privateMode) add(Action("URL の振り分け") { rules(p) })
             if (p.privateMode || model.state.profiles.count { !it.privateMode } > 1) {
                 add(Action("このプロフィールを削除") {

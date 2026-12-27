@@ -20,6 +20,7 @@ public enum InternalSettingsPage: String, CaseIterable, Codable, Hashable, Senda
     case extensions
     case routing
     case automation
+    case sync
 }
 
 public enum GargantuaInternalURL {

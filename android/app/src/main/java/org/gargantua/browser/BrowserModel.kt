@@ -29,6 +29,21 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
     private var attached = WeakReference<BrowserActivity>(null)
     internal val screen get() = attached.get()
     internal val bridge = CoreBridge(File(application.noBackupFilesDir, "Gargantua/Browser.sqlite3"))
+    internal val cloud: CloudManager = CloudManager(application, bridge, viewModelScope) {
+        submit {
+            refresh(syncChanges = false)
+            for (session in sessions.values) {
+                val profile = state.profiles.firstOrNull { it.id == session.profile.id } ?: continue
+                val scripts = profile.settings.optJSONObject("settings")?.optBoolean("javascript", true) ?: true
+                session.session.settings.setAllowJavascript(scripts)
+            }
+            screen?.render()
+            cloud.onStatus?.invoke()
+        }
+    }
+    internal var approvedHome: JSONObject? = null
+        private set
+    private var homeOwner: String? = null
     internal val runtime by lazy { GeckoRuntime.getDefault(application) }
     private val selection = application.getSharedPreferences("browser.window", Context.MODE_PRIVATE)
     private val mailbox = Mutex()
@@ -52,6 +67,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
     private var choiceExpiry: Job? = null
     internal val profile get() = state.profiles.first { it.id == profileId }
     internal val tabs get() = state.tabs.filter { it.profile == profileId }
+    internal val favorites get() = state.favorites[profileId].orEmpty()
     internal val bookmarks get() = state.bookmarks[profileId].orEmpty()
     internal val history get() = state.history[profileId].orEmpty().asReversed()
 
@@ -75,6 +91,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
             if (!ready) {
                 bridge.start()
                 bridge.command("runtime.recover")
+                cloud.start()
                 withContext(Dispatchers.IO) { staging.listFiles()?.forEach { it.delete() } }
                 bridge.command("engine.register", "value" to fields(
                     "id" to ENGINE_ID, "displayName" to "GeckoView",
@@ -95,9 +112,11 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
     }
 
     internal fun visibility(activity: BrowserActivity, visible: Boolean) {
+        if (!visible && screen === activity) cloud.visibility(false)
         if (!visible) active?.let { activity.broker.invalidate(it) }
         submit {
             if (screen !== activity || !ready) return@submit
+            cloud.visibility(visible)
             active?.renewSurface(visible)
             if (visible && receiver != null) checkIncoming()
         }
@@ -107,9 +126,10 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
         if (screen === activity) attached.clear()
     }
 
-    internal suspend fun refresh() {
+    internal suspend fun refresh(syncChanges: Boolean = true) {
         val value = bridge.command("state.snapshot", "limit" to 2000)
         state = withContext(Dispatchers.Default) { Snapshot.parse(value) }
+        if (syncChanges) cloud.localChange()
     }
 
     private suspend fun addProfile(name: String, privateMode: Boolean): String {
@@ -141,6 +161,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
         }
         state.tabs.filter { it.profile == id }.forEach { sessions.remove(it.id)?.dispose() }
         runtime.storageController.clearDataForSessionContext(id)
+        cloud.resetHome(id)
         bridge.call("profile.delete", fields("id" to id), uuid())
         if (receiver == id) {
             incoming = null
@@ -195,7 +216,22 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    internal suspend fun applyHome(id: String, home: JSONObject?) {
+        if (state.profiles.none { it.id == id && !it.privateMode }) return
+        if (home == null) cloud.resetHome(id) else cloud.install(home)
+        if (profileId == id) {
+            approvedHome = cloud.home(id)
+            refresh(syncChanges = false)
+            screen?.render()
+        }
+        screen?.notice(if (home == null) "標準のホームに戻しました。" else "ホームを適用しました。")
+    }
+
     private suspend fun present(transition: String? = null) {
+        if (homeOwner != profileId) {
+            homeOwner = profileId
+            approvedHome = if (profile.privateMode) null else runCatching { cloud.home(profileId) }.getOrNull()
+        }
         val tab = tabs.first { it.id == state.selected[profileId] }
         check(tab.engine == ENGINE_ID) { "指定されたエンジンをこの端末で開けません。" }
         if (active?.tab?.id != tab.id) {
@@ -288,6 +324,15 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
         showOpened(tab, transition)
     }
 
+    internal suspend fun toggleFavorite() {
+        val current = active ?: return
+        if (current.profile.privateMode) return
+        val url = current.committed ?: return
+        bridge.call("launcher.toggle", fields("profileId" to profileId, "url" to url, "title" to current.title), uuid())
+        refresh()
+        screen?.render()
+    }
+
     internal suspend fun toggleBookmark() {
         val current = active ?: return
         if (current.profile.privateMode) return
@@ -317,7 +362,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
     }
 
     internal suspend fun remove(collection: String, id: String) {
-        require(collection == "rule" || collection == "bookmark")
+        require(collection in setOf("rule", "bookmark", "launcher"))
         bridge.command("$collection.delete", "id" to id)
         refresh()
         screen?.render()
@@ -325,13 +370,14 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
 
     internal suspend fun updateProfile(id: String, name: String? = null, javascript: Boolean? = null) {
         if (profileId != id) return
-        val value = JSONObject(profile.settings.toString()).put("updatedAt", System.currentTimeMillis())
+        val original = profile.settings
+        val value = JSONObject(original.toString()).put("updatedAt", System.currentTimeMillis())
         if (name != null) value.put("name", name.trim())
         if (javascript != null) {
             val settings = value.optJSONObject("settings") ?: JSONObject()
             value.put("settings", settings.put("javascript", javascript))
         }
-        bridge.command("profile.update", "value" to value)
+        bridge.command("profile.update", "value" to value, "original" to original)
         if (javascript != null) {
             sessions.values.filter { it.profile.id == id }.forEach { it.session.settings.setAllowJavascript(javascript) }
             screen?.notice("次の読み込みから設定が反映されます。")
@@ -391,6 +437,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
     internal fun current(page: EngineSession) = sessions[page.tab.id] === page
 
     override fun onCleared() {
+        cloud.visibility(false)
         attached.clear()
         sessions.values.forEach { it.dispose() }
         sessions.clear()

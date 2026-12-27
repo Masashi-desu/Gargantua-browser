@@ -44,7 +44,7 @@
 | iPhone・iPad | Swift から静的リンクした Rust へ C ABI | WKWebView |
 | Android | Kotlin から JNI と C ABI を経由 | GeckoView |
 
-全端末がオフラインで起動し、閲覧記録を各自で所有します。[端末間の引き継ぎ](04-data/04-handoff/README.md)は独立した任意機能です。
+全端末がオフラインで起動し、閲覧記録を各自で所有します。[クラウド同期](04-data/04-handoff/README.md)をオンにすると、iCloud Drive など複数の同期先に選んだ項目を暗号化して保存します。
 
 ## 実装の読み方
 

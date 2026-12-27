@@ -40,7 +40,7 @@ internal class CoreBridge(private val database: File) {
                 val hello = send("system.hello", fields(
                     "nonce" to nonce, "minVersion" to 1, "maxVersion" to 1,
                     "requiredFeatures" to JSONArray(listOf("browser.v1", "surface.generations", "operations",
-                        "route.choices", "route.open", "media.one-use", "profiles.private", "recovery.v1"))
+                        "route.choices", "route.open", "media.one-use", "profiles.private", "recovery.v1", "sync.v1"))
                 )) as JSONObject
                 check(hello.getString("nonce") == nonce && hello.getInt("version") == 1)
                 Unit
@@ -89,9 +89,16 @@ internal data class Tab(val id: String, val profile: String, val engine: String,
 internal data class Entry(val id: String, val title: String, val url: String)
 internal data class Snapshot(
     val profiles: List<Profile>, val tabs: List<Tab>, val selected: Map<String, String>,
-    val bookmarks: Map<String, List<Entry>>, val history: Map<String, List<Entry>>,
+    val favorites: Map<String, List<Entry>>, val bookmarks: Map<String, List<Entry>>, val history: Map<String, List<Entry>>,
     val rules: List<JSONObject>, val downloads: List<JSONObject>
 ) {
+    fun displayName(profile: Profile): String {
+        val duplicate = profiles.any {
+            it.id != profile.id && it.privateMode == profile.privateMode && it.name == profile.name
+        }
+        return if (duplicate) profile.name + " · " + profile.id.take(8).uppercase() else profile.name
+    }
+
     companion object {
         fun parse(value: JSONObject): Snapshot {
             fun records(key: String) = value.getJSONArray(key).objects()
@@ -109,7 +116,7 @@ internal data class Snapshot(
                 },
                 records("windows").filterNot { it.isNull("selectedTabID") }.associate {
                     it.getString("profileID") to it.getString("selectedTabID")
-                }, entries("bookmarks"), entries("history"), records("urlRules"), records("downloads")
+                }, entries("launcherItems"), entries("bookmarks"), entries("history"), records("urlRules"), records("downloads")
             )
         }
     }

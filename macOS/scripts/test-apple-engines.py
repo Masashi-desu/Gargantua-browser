@@ -13,7 +13,7 @@ import cef_lifecycle as lifecycle
 from cef_conformance_bundle import ROOT, SIGNING_IDENTITY, assemble_app, ditto, fail, run, sign
 
 MODULES = ("Automation", "Bridge", "Core", "Dashboard", "Data", "Engine", "Extensions",
-           "NetworkService", "Runtime", "WebKit", "Workspace")
+           "NetworkService", "Runtime", "Sync", "WebKit", "Workspace")
 
 
 class ProbeSite(lifecycle.Site):

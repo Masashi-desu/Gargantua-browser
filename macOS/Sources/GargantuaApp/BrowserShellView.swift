@@ -317,7 +317,7 @@ struct BrowserShellView: View {
 
             if let profile = model.activeProfile {
                 ProfileAvatarBadge(profile: profile, size: 24)
-                Text(profile.name)
+                Text(profile.displayName(in: model.profiles))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

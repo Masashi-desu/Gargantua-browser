@@ -1,6 +1,7 @@
 import Foundation
 import GargantuaBridge
 import GargantuaCore
+import GargantuaSync
 import Network
 import WebKit
 import XCTest
@@ -8,6 +9,92 @@ import XCTest
 
 @MainActor
 final class MobileTests: XCTestCase {
+    func testEncryptedReplicaThroughMobileFFIDoesNotReplaceTheActiveTab() async throws {
+        struct Key: Decodable, Sendable { let key: String }
+        struct File: Decodable, Sendable { let fileName: String; let payload: String }
+        let a = try RustCoreConnection()
+        let b = try RustCoreConnection()
+        let profile = BrowserProfile(name: "Mac", preferredEngine: .webkit)
+        let first = EngineIndependentBrowserState(connection: a)
+        try await first.addProfile(profile)
+        let url = try XCTUnwrap(URL(string: "https://example.org/mobile"))
+        _ = try await first.openTab(profileID: profile.id, url: url, engineID: .webkit)
+        try await a.perform("launcher.toggle", ["profileId": .init(profile.id), "url": .init(url)])
+        let phone = EngineIndependentBrowserState(connection: b)
+        let local = BrowserProfile(name: profile.name, preferredEngine: .webkit)
+        try await phone.addProfile(local)
+        let existing = try await phone.openTab(profileID: local.id, url: nil, engineID: .webkit)
+        let key: Key = try await a.request("sync.key")
+        var parameters: CoreParameters = [
+            "key": .init(key.key), "sections": .init(["tabs", "favorites"]), "deviceName": .init("Mac")
+        ]
+        let file: File = try await a.request("sync.export", parameters)
+        XCTAssertFalse(file.payload.contains("example.org"))
+        parameters["fileName"] = .init(file.fileName)
+        parameters["payload"] = .init(file.payload)
+        parameters["deviceName"] = .init("iOS")
+        for _ in 0..<2 { try await b.perform("sync.import", parameters) }
+        let snapshot = try await phone.checkedSnapshot()
+        XCTAssertEqual(snapshot.profiles.count, 2)
+        XCTAssertEqual(profile.displayName(in: [profile]), "Mac")
+        XCTAssertEqual(Set(snapshot.profiles.map(\.name)), ["Mac"])
+        XCTAssertNotEqual(profile.displayName(in: snapshot.profiles), local.displayName(in: snapshot.profiles))
+        XCTAssertEqual(snapshot.tabs.map(\.id), [existing.id])
+        XCTAssertEqual(snapshot.launcherItems.map(\.url), [url])
+        let library: SyncLibrary = try await b.request("sync.library", parameters)
+        XCTAssertEqual(library.groups.first?.tabs.first?.url, url)
+        XCTAssertEqual(library.groups.first?.profileId, profile.id)
+    }
+
+    func testSavingOneEditedPreferenceKeepsIncomingNameAndUnrelatedOptions() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let store = BrowserStore(root: root, defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+        try await store.start()
+        let original = try XCTUnwrap(store.profile)
+        var incoming = original
+        incoming.name = "Remote"
+        incoming.browserSettings.webKit.linkPreviewsEnabled.toggle()
+        try await store.changeSettings(incoming, original: original)
+        var draft = original
+        draft.browserSettings.webKit.javaScriptEnabled.toggle()
+        try await store.changeSettings(draft, original: original)
+        let saved = try XCTUnwrap(store.profile)
+        XCTAssertEqual(saved.name, incoming.name)
+        XCTAssertEqual(saved.browserSettings.webKit.linkPreviewsEnabled, incoming.browserSettings.webKit.linkPreviewsEnabled)
+        XCTAssertEqual(saved.browserSettings.webKit.javaScriptEnabled, draft.browserSettings.webKit.javaScriptEnabled)
+    }
+
+    func testApprovedHomeIsStaticAndSeparateFromBrowserSessions() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let store = BrowserStore(root: root, defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+        try await store.start()
+        let owner = try XCTUnwrap(store.profileID)
+        let html = """
+        <title>Local home</title><link rel="stylesheet" href="style.css">
+        <script>document.title = 'Ran script'</script><main>Local content</main>
+        """
+        let package = HomePackage(name: "Home", files: [
+            "index.html": Data(html.utf8), "style.css": Data("main { color: rgb(12, 34, 56) }".utf8)
+        ])
+        try store.installHome(package, for: owner)
+        let file = try XCTUnwrap(store.homeFile(owner))
+        let saved = try JSONDecoder().decode(HomePackage.self, from: Data(contentsOf: file))
+        XCTAssertEqual(saved, package)
+        let handler = LocalHomePage.Handler(saved) { _ in XCTFail("No automatic navigation") }
+        let view = handler.makeView()
+        try await eventually { view.url == LocalHomePage.Handler.entry && !view.isLoading && view.title != nil }
+        XCTAssertEqual(view.title, "Local home")
+        XCTAssertFalse(view.configuration.websiteDataStore.isPersistent)
+        XCTAssertFalse(view.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        let color = try await view.evaluateJavaScript("getComputedStyle(document.querySelector('main')).color")
+        XCTAssertEqual(color as? String, "rgb(12, 34, 56)")
+        XCTAssertTrue(store.visits.isEmpty)
+        try store.removeHome(for: owner)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testRealWebKitAndRustHaveOneCommittedVisit() async throws {
         let server = try await TestSite.start()
         defer { server.listener.cancel() }

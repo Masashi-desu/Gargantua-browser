@@ -10,8 +10,11 @@ gargantua-contracts.workspace = true
 gargantua-domain.workspace = true
 gargantua-store.workspace = true
 serde.workspace = true
+base64 = "0.22.1"
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+flate2 = "1.1"
+getrandom = "0.4"
 sha2.workspace = true
-
 serde_json.workspace = true
 uuid.workspace = true
 

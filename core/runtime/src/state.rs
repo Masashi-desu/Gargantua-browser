@@ -68,6 +68,8 @@ impl Context<'_> {
                             .list_limit::<Value>(History, Filter::All, Some(limit(p)))?;
                     history.reverse();
                     snapshot["history"] = Value::Array(history);
+                    snapshot["launcherItems"] =
+                        Value::Array(ordered(self.db, Launcher, "createdAt")?);
                     snapshot["bookmarks"] = Value::Array(ordered(self.db, Bookmarks, "createdAt")?);
                     snapshot["downloads"] = Value::Array(ordered(self.db, Downloads, "createdAt")?);
                     snapshot["permissions"] =
@@ -179,6 +181,7 @@ impl Context<'_> {
         Ok(json!({
             "revision":self.active.revision, "profile":own, "profiles":profiles,
             "windows":windows, "tabs":tabs, "bookmarks":bookmarks, "history":history,
+            "launcherItems":self.db.list::<Value>(Launcher,scoped)?,
             "downloads":downloads, "urlRules":self.db.list::<Rule>(Rules, scoped)?
         }))
     }
@@ -193,12 +196,16 @@ impl Context<'_> {
             ("tabs", "tab", Tabs),
             ("history", "history entry", History),
             ("bookmarks", "bookmark", Bookmarks),
+            ("launcherItems", "favorite", Launcher),
             ("downloads", "download", Downloads),
             ("permissions", "permission grant", Permissions),
             ("urlRules", "URL rule", Rules),
             ("dashboards", "dashboard", Dashboards),
             ("extensions", "extension", Extensions),
         ] {
+            if table == Launcher && s.get(field).is_none() {
+                continue;
+            }
             let mut ids = HashSet::new();
             for v in s[field]
                 .as_array()

@@ -111,6 +111,9 @@ pub struct Visit {
     pub title: String,
     pub visited_at: f64,
     pub transition: String,
+    /// Kept with the visit even after its tab closes or navigates elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_safety: Option<Replay>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

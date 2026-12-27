@@ -52,6 +52,7 @@ struct ProfileChooserView: View {
                                     let profile = model.profiles[cardIndex]
                                     ProfileSelectionCard(
                                         profile: profile,
+                                        label: profile.displayName(in: model.profiles),
                                         isActivating: activatingProfileID == profile.id,
                                         isDisabled: activatingProfileID != nil
                                     ) {
@@ -217,6 +218,7 @@ struct ProfileChooserView: View {
 
 private struct ProfileSelectionCard: View {
     let profile: BrowserProfile
+    let label: String
     let isActivating: Bool
     let isDisabled: Bool
     let action: () -> Void
@@ -238,7 +240,8 @@ private struct ProfileSelectionCard: View {
                     }
                 }
 
-                Text(profile.name)
+                Text(label)
+                    .truncationMode(.middle)
                     .font(.callout.weight(.medium))
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
@@ -375,7 +378,7 @@ struct ExternalOpenChooserView: View {
                 } label: {
                     HStack {
                         ProfileAvatarBadge(profile: profile, size: 22)
-                        Text(profile.name)
+                        Text(profile.displayName(in: model.profiles))
                         Spacer()
                         Text(profile.preferredEngine == .chromium ? "Chromium" : "WebKit")
                             .font(.caption)

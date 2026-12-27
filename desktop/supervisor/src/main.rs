@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod activation;
+mod cloud;
 mod core;
 mod process;
 #[cfg(windows)]
@@ -30,6 +31,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 struct Supervisor {
     browser: Browser,
+    cloud: cloud::Cloud,
     home: PathBuf,
     executable: PathBuf,
     hosts: BTreeMap<Uuid, Host>,
@@ -72,7 +74,41 @@ impl Supervisor {
         if host.closing {
             return Err(Fault::stale());
         }
+        let method = request.method.as_str();
+        let window = method == "window.state";
+        let edit = matches!(
+            method,
+            "profile.create"
+                | "profile.rename"
+                | "launcher.toggle"
+                | "bookmark.toggle"
+                | "tab.close"
+                | "tab.open"
+                | "tab.select"
+                | "history.clear"
+                | "session.event"
+                | "address.open"
+        );
+        if method.starts_with("cloud.") {
+            request.validate(gargantua_runtime::now_ms())?;
+            if host.private || request.params.get("profileId").is_some() {
+                return Err(Fault::denied());
+            }
+            let mut reply = self.cloud.request(owner, method, &request.params)?;
+            if method == "cloud.assets" {
+                reply["cache"] = host.home_cache()?;
+            }
+            return Ok(reply);
+        }
         let mut reply = self.browser.dispatch(owner, request)?;
+        if !host.private {
+            if window {
+                reply.data["cloud"] = self.cloud.window(owner);
+            }
+            if edit {
+                self.cloud.changed();
+            }
+        }
         match reply.effect {
             Effect::None => (),
             Effect::Show(target) => {
@@ -141,6 +177,7 @@ impl Supervisor {
                 }
                 drop(host);
                 self.browser.delete(owner)?;
+                self.cloud.changed();
                 self.refresh_profiles();
                 if deleting && self.hosts.is_empty() {
                     let target = self.browser.first()?;
@@ -227,6 +264,7 @@ fn run() -> Result<ExitCode> {
     let (events, rx) = mpsc::sync_channel(128);
     let mut service = Supervisor {
         browser,
+        cloud: cloud::Cloud::open(&home),
         home,
         executable,
         events,
@@ -238,6 +276,9 @@ fn run() -> Result<ExitCode> {
     while !service.hosts.is_empty() {
         if let Ok(event) = rx.recv_timeout(Duration::from_millis(100)) {
             service.event(event);
+        }
+        if service.cloud.tick(&mut service.browser) {
+            service.refresh_profiles();
         }
         service.reap()?;
     }

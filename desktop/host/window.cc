@@ -4,6 +4,7 @@
 #include "include/views/cef_box_layout.h"
 
 #include <algorithm>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -14,7 +15,7 @@ enum Command {
   kAddress = 1, kBack, kForward, kReload, kNewTab, kCloseTab, kTabs, kNextTab, kPreviousTab,
   kProfile, kStar, kMenu, kPrivate, kFavorites, kHistory, kDownloads, kNewProfile, kRename,
   kDelete, kClear, kOK, kCancel, kPermission, kFullscreen, kQuit, kHome, kRuleAdd, kRules,
-  kChoose, kExitConfirm, kNumber = 60, kFirstTab = 100
+  kChoose, kExitConfirm, kBookmarks, kBookmark, kSync, kRemoteTabs, kSyncCategories, kNumber = 60, kFirstTab = 100
 };
 constexpr auto kCloud = CefColorSetARGB(255, 245, 247, 253);
 constexpr auto kSurface = CefColorSetARGB(255, 255, 255, 255);
@@ -123,7 +124,7 @@ void Window::OnWindowCreated(Ref<CefWindow> window) {
   address_->SetFontList("sans-serif, 15px");
   bar_->AddChildView(address_);
   bar->SetFlexForView(address_, 1);
-  bar_->AddChildView(star_ = Button(kStar, "☆", "お気に入り  Ctrl+D", 44));
+  bar_->AddChildView(star_ = Button(kStar, "☆", "お気に入り  Ctrl+Shift+D", 44));
   bar_->AddChildView(menu_button_ = Button(kMenu, "メニュー", "メニュー", 94));
 
   edit_ = CefPanel::CreatePanel(nullptr);
@@ -196,8 +197,10 @@ void Window::OnWindowCreated(Ref<CefWindow> window) {
   bind(kAddress, 'L');
   bind(kNewTab, 'T');
   bind(kCloseTab, 'W');
-  bind(kStar, 'D');
+  bind(kBookmark, 'D');
+  bind(kStar, 'D', true);
   bind(kHistory, 'H');
+  bind(kSync, 'S', true);
   bind(kDownloads, 'J');
   bind(kPrivate, 'N', true);
   bind(kNewProfile, 'N');
@@ -274,6 +277,7 @@ void Window::Select(const std::string& id) {
 
 void Window::Apply(Dict state) {
   state_ = state;
+  SyncHome(state_->GetDictionary("cloud"));
   auto profile = state_->GetDictionary("profile");
   profile_name_ = Text(profile, "name");
   auto choice = state_->GetDictionary("pending");
@@ -350,7 +354,8 @@ void Window::Attach(Dict tab, Dict binding) {
     url.clear();
   }
   pages_[id] = page;
-  page->Create(url, context_, Text(tab, "loadingState") != "idle");
+  auto prefs = state_->GetDictionary("profile")->GetDictionary("browserSettings");
+  page->Create(url, context_, Text(tab, "loadingState") != "idle", prefs ? prefs->GetDictionary("chrome") : nullptr);
   panel_->AddChildView(page->view);
   ShowContent();
   Update();
@@ -359,7 +364,8 @@ void Window::Attach(Dict tab, Dict binding) {
 void Window::ShowContent() {
   auto page = Current();
   bool at_home = !page || (page->url.empty() && !page->loading);
-  home_->SetVisible(at_home);
+  home_->SetVisible(at_home && !custom_home_);
+  if (custom_home_ && custom_home_->IsValid()) custom_home_->SetVisible(at_home);
   for (auto& [id, p] : pages_) {
     if (p->view && p->view->IsValid()) p->view->SetVisible(!at_home && id == selected_);
   }
@@ -377,7 +383,7 @@ void Window::Update() {
   forward_->SetEnabled(page->forward);
   reload_->SetText(page->loading ? "×" : "↻");
   bool bookmarked = false;
-  Each(state_->GetList("bookmarks"), [&](Dict item) {
+  Each(state_->GetList("launcherItems"), [&](Dict item) {
     if (Text(item, "url") == page->url) bookmarked = true;
   });
   star_->SetEnabled(!page->url.empty());
@@ -470,11 +476,12 @@ void Window::Action(int command) {
       Select(ids[(i + (command == kPreviousTab ? ids.size()-1 : 1)) % ids.size()]);
       break;
     }
+    case kBookmark:
     case kStar:
       if (page && !page->url.empty()) {
         auto p = Param("url", page->url);
         p->SetString("title", page->title);
-        Run("bookmark.toggle", p);
+        Run(command == kStar ? "launcher.toggle" : "bookmark.toggle", p);
       }
       break;
     case kPrivate: {
@@ -483,7 +490,10 @@ void Window::Action(int command) {
       Run("profile.create", p);
       break;
     }
-    case kFavorites: case kHistory: case kDownloads: case kMenu:
+    case kSync: case kRemoteTabs: case kSyncCategories:
+      if (connection->ephemeral) break;
+      [[fallthrough]];
+    case kBookmarks: case kFavorites: case kHistory: case kDownloads: case kMenu:
     case kProfile: case kTabs: case kRules: case kChoose:
       // Wait for the last committed event before populating the menu.
       connection->Call("window.state", Object(), [self = Ref<Window>(this), command](Dict state) {
@@ -597,6 +607,22 @@ void Window::Menu(int command) {
   auto action = [&](const std::string& text, int id) {
     add(text, [this, id] { Action(id); });
   };
+  std::map<std::pair<std::string, bool>, size_t> counts;
+  if (command == kChoose || command == kProfile) {
+    Each(state_->GetList("profiles"), [&](Dict item) {
+      ++counts[{Text(item, "name"), item->GetBool("isEphemeral")}];
+    });
+  }
+  auto profile_label = [&](Dict item) {
+    const auto name = Text(item, "name");
+    auto label = Short(name);
+    if (counts[{name, item->GetBool("isEphemeral")}] > 1) {
+      auto id = Text(item, "id").substr(0, 8);
+      for (auto& c : id) if (c >= 'a' && c <= 'f') c -= 'a' - 'A';
+      label += "  ·  " + id;
+    }
+    return label;
+  };
   Ref<CefView> anchor = menu_button_;
   if (command == kChoose) {
     anchor = incoming_;
@@ -608,7 +634,7 @@ void Window::Menu(int command) {
       if (item->GetBool("isEphemeral") || !allowed) return;
       for (size_t i = 0; i < allowed->GetSize(); ++i) {
         if (allowed->GetString(i) != target) continue;
-        add(Short(Text(item, "name")), [this, request, target] {
+        add(profile_label(item), [this, request, target] {
           auto params = Param("id", request);
           params->SetString("target", target);
           Run("route.choose", params);
@@ -626,7 +652,7 @@ void Window::Menu(int command) {
       const bool own = id == connection->profile;
       const bool temporary = item->GetBool("isEphemeral");
       if (!temporary) ++regular;
-      add((own ? "✓  " : "    ") + Short(Text(item, "name")) + (temporary ? "  ·  非公開" : ""),
+      add((own ? "✓  " : "    ") + profile_label(item) + (temporary ? "  ·  非公開" : ""),
           [this, id] { Run("profile.show", Param("target", id)); });
     });
     menu_->AddSeparator();
@@ -653,9 +679,9 @@ void Window::Menu(int command) {
     menu_->AddSeparator();
     action("新しいタブ    Ctrl+T", kNewTab);
     action("このタブを閉じる    Ctrl+W", kCloseTab);
-  } else if (command == kFavorites || command == kHistory) {
+  } else if (command == kBookmarks || command == kFavorites || command == kHistory) {
     const bool history = command == kHistory;
-    auto links = state_->GetList(history ? "history" : "bookmarks");
+    auto links = state_->GetList(history ? "history" : command == kBookmarks ? "bookmarks" : "launcherItems");
     for (size_t i = 0; i < links->GetSize(); ++i) {
       auto item = links->GetDictionary(history ? links->GetSize() - i - 1 : i);
       auto url = Text(item, "url");
@@ -666,6 +692,58 @@ void Window::Menu(int command) {
     if (history && menu_->GetCount()) {
       menu_->AddSeparator();
       action("履歴を削除…", kClear);
+    }
+  } else if (command == kRemoteTabs) {
+    auto cloud = state_->GetDictionary("cloud");
+    if (!cloud) return;
+    Each(cloud->GetList("groups"), [&](Dict group) {
+      add(Short(Text(group, "deviceName")));
+      Each(group->GetList("tabs"), [&](Dict tab) {
+        const auto url = Text(tab, "url");
+        if (!WebURL(url)) return;
+        auto title = Text(tab, "title");
+        add((tab->GetBool("selected") ? "●  " : "    ") + Short(title.empty() ? url : title, 60),
+            [this, url] { OpenTab(url); });
+      });
+    });
+  } else if (command == kSyncCategories) {
+    auto cloud = state_->GetDictionary("cloud");
+    if (!cloud) return;
+    add("通常のプロフィール名と外観は常に同期します");
+    Each(cloud->GetList("sections"), [&](Dict category) {
+      add((category->GetBool("selected") ? "✓  " : "    ") + Text(category, "name"),
+          [this, id = Text(category, "id")] { Run("cloud.select", Param("id", id)); });
+    });
+  } else if (command == kSync) {
+    auto cloud = state_->GetDictionary("cloud");
+    if (!cloud) return;
+    const bool enabled = cloud->GetBool("enabled");
+    const bool busy = cloud->GetBool("busy");
+    auto folders = cloud->GetList("folders");
+    add("クラウド同期  ·  " + Text(cloud, "status"));
+    if (enabled) action("ほかの端末のタブ", kRemoteTabs);
+    if (!busy) {
+      if (enabled || (folders && folders->GetSize())) {
+        add(enabled ? "同期をオフにする" : "同期をオンにする…",
+            [this, enabled] { Run(enabled ? "cloud.disable" : "cloud.enable", Object()); });
+      }
+      if (enabled) add("今すぐ同期", [this] { Run("cloud.now", Object()); });
+      menu_->AddSeparator();
+      add("同期フォルダを追加…", [this] { Run("cloud.folder", Object()); });
+      Each(folders, [&](Dict folder) {
+        auto issue = Text(folder, "issue");
+        if (!issue.empty()) add(Short(Text(folder, "name")) + "  ·  " + issue);
+        add("同期先から外す  ·  " + Short(Text(folder, "name")),
+            [this, id = Text(folder, "id")] { Run("cloud.remove", Param("id", id)); });
+      });
+      action("同期する項目", kSyncCategories);
+      if (!enabled) add("ほかの端末のキーを入力…", [this] { Run("cloud.pair", Object()); });
+      if (cloud->GetBool("hasKey")) add("同期キーを表示…", [this] { Run("cloud.show", Object()); });
+      if (auto package = cloud->GetDictionary("home")) {
+        if (cloud->GetBool("approved")) add("標準のホームに戻す", [this] { Run("cloud.reset", Object()); });
+        else add("ホームを確認して適用  ·  " + Short(Text(package, "name")),
+                 [this, v = Text(package, "version")] { Run("cloud.approve", Param("version", v)); });
+      }
     }
   } else if (command == kDownloads) {
     auto downloads = state_->GetList("downloads");
@@ -692,6 +770,9 @@ void Window::Menu(int command) {
     action("プロフィール", kProfile);
     menu_->AddSeparator();
     action("お気に入り", kFavorites);
+    action("ブックマーク", kBookmarks);
+    if (auto page = Current(); page && WebURL(page->url)) action("ブックマークに追加・解除    Ctrl+D", kBookmark);
+    if (!connection->ephemeral) action("クラウド同期    Ctrl+Shift+S", kSync);
     action("履歴    Ctrl+H", kHistory);
     action("ダウンロード    Ctrl+J", kDownloads);
     if (!connection->ephemeral) action("URL の振り分け", kRules);
@@ -716,7 +797,10 @@ void Window::ExecuteCommand(Ref<CefMenuModel> model, int command, cef_event_flag
 }
 
 bool Window::CanClose(Ref<CefWindow>) {
-  if (pages_.empty()) return true;
+  if (pages_.empty()) {
+    if (custom_home_) SyncHome(nullptr);
+    return true;
+  }
   if (!closing_) {
     closing_ = true;
     DismissEdit();
@@ -778,6 +862,8 @@ void Window::OnWindowDestroyed(Ref<CefWindow>) {
   commands_.clear();
   connection->Stop();
   state_ = nullptr;
+  custom_home_ = nullptr;
+  home_context_ = nullptr;
   context_ = nullptr;
   menu_ = nullptr;
   address_ = nullptr;

@@ -11,6 +11,7 @@ import GargantuaEngine
 import GargantuaExtensions
 import GargantuaNetworkService
 import GargantuaRuntime
+import GargantuaSync
 import GargantuaWorkspace
 import WebKit
 
@@ -136,6 +137,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         let task: Task<Void, any Error>
     }
 
+    @Published private(set) var cloud: CloudSyncController?
     @Published private(set) var snapshot = BrowserStateSnapshot()
     @Published var activeProfileID: ProfileID?
     @Published var selectedTabID: TabID?
@@ -260,6 +262,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             observeRuntime(runtime)
             try await startAutomationServer(runtime: runtime, root: root)
             monitorService(runtime)
+            await startCloudSync(runtime, root: root)
             showProfileChooser = true
             let deferred = deferredExternalOpenRequests
             deferredExternalOpenRequests.removeAll()
@@ -389,6 +392,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     func shutdown() async {
         guard !isShuttingDown else { return }
         isShuttingDown = true
+        cloud?.suspend()
         runtimeEventsTask?.cancel()
         runtimeEventsTask = nil
         serviceMonitor?.cancel()
@@ -1377,26 +1381,30 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func renameActiveProfile(to name: String) async {
-        guard let runtime, var profile = activeProfile else { return }
+        guard let runtime, let original = activeProfile else { return }
+        var profile = original
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         profile.name = trimmed
         profile.updatedAt = Date()
-        do { try await runtime.updateProfile(profile) }
+        do { try await runtime.updateProfile(profile, original: original) }
         catch { alertMessage = error.localizedDescription }
     }
 
     func setActiveProfileAvatarColor(_ colorHex: String) async {
         guard let normalizedColor = Self.normalizedHexColor(colorHex),
-              var profile = activeProfile else { return }
+              let original = activeProfile else { return }
+        var profile = original
         profile.appearance.avatar.kind = .color
+        profile.appearance.avatar.imageData = nil
         profile.appearance.avatar.colorHex = normalizedColor
         profile.updatedAt = Date()
-        await saveAppearance(profile)
+        await saveAppearance(profile, original: original)
     }
 
     func setActiveProfileAvatarImage(from url: URL) async {
-        guard var profile = activeProfile else { return }
+        guard let original = activeProfile else { return }
+        var profile = original
         do {
             let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
             guard values.isRegularFile == true else {
@@ -1413,14 +1421,15 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             profile.appearance.avatar.kind = .image
             profile.appearance.avatar.imageData = data
             profile.updatedAt = Date()
-            await saveAppearance(profile)
+            await saveAppearance(profile, original: original)
         } catch {
             alertMessage = "アバター画像を設定できませんでした: \(error.localizedDescription)"
         }
     }
 
     func setActiveProfileTheme(identifier: String, colors: [String]) async {
-        guard colors.count == 3, var profile = activeProfile else { return }
+        guard colors.count == 3, let original = activeProfile else { return }
+        var profile = original
         let normalizedColors = colors.compactMap(Self.normalizedHexColor)
         guard normalizedColors.count == 3 else { return }
         profile.appearance.theme = ProfileThemeAppearance(
@@ -1428,13 +1437,13 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             colors: normalizedColors
         )
         profile.updatedAt = Date()
-        await saveAppearance(profile)
+        await saveAppearance(profile, original: original)
     }
 
-    private func saveAppearance(_ profile: BrowserProfile) async {
+    private func saveAppearance(_ profile: BrowserProfile, original: BrowserProfile) async {
         guard let runtime else { return }
         do {
-            try await runtime.updateProfile(profile)
+            try await runtime.updateProfile(profile, original: original)
             snapshot = await runtime.snapshot()
         } catch {
             alertMessage = "外観設定を保存できませんでした: \(error.localizedDescription)"
@@ -1494,15 +1503,17 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func setPreferredEngine(_ engineID: RenderingEngineID) async {
-        guard let runtime, var profile = activeProfile else { return }
+        guard let runtime, let original = activeProfile else { return }
+        var profile = original
         profile.preferredEngine = engineID
         profile.updatedAt = Date()
-        do { try await runtime.updateProfile(profile) }
+        do { try await runtime.updateProfile(profile, original: original) }
         catch { alertMessage = error.localizedDescription }
     }
 
     func setProfileBrowserSetting(_ setting: ProfileBrowserSetting, enabled: Bool) async {
-        guard let runtime, var profile = activeProfile else { return }
+        guard let runtime, let original = activeProfile else { return }
+        var profile = original
         switch setting {
         case .webKitJavaScript:
             profile.browserSettings.webKit.javaScriptEnabled = enabled
@@ -1527,7 +1538,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         }
         profile.updatedAt = Date()
         do {
-            try await runtime.updateProfile(profile)
+            try await runtime.updateProfile(profile, original: original)
             snapshot = await runtime.snapshot()
             try await recreateSessions(profileID: profile.id, engineID: setting.engineID)
             await refreshProfileIntegrations()
@@ -2533,6 +2544,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 guard !Task.isCancelled, let self, !self.recoveringService else { return }
                 switch event {
                 case let .stateChanged(snapshot):
+                    self.cloud?.localChange()
                     self.snapshot = snapshot
                     self.syncAddress()
                     await self.applyRemoteNavigationIfNeeded(snapshot)
@@ -3242,6 +3254,78 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         default:
             break
         }
+    }
+
+    private func startCloudSync(_ runtime: GargantuaRuntime, root: URL) async {
+        guard let repository = await runtime.repository as? SQLiteBrowserRepository else { return }
+        let sync = CloudSyncController(connection: repository.connection, root: root)
+        sync.didReceive = { [weak self] in
+            guard let self else { return }
+            let incoming = try await runtime.refreshSynchronizedProfiles()
+            for profile in incoming.profiles where !profile.isEphemeral {
+                if !incoming.dashboards.contains(where: { $0.profileID == profile.id }) {
+                    try await self.ensureDashboard(for: profile)
+                }
+            }
+            self.snapshot = try await runtime.core.checkedSnapshot()
+            await self.refreshProfileIntegrations()
+        }
+        sync.localHomes = {
+            let state = try await runtime.core.checkedSnapshot()
+            let resources = Self.applicationResourceBundle
+            var homes = [LocalHome]()
+            for profile in state.profiles where !profile.isEphemeral {
+                guard let dashboard = state.dashboards.first(where: { $0.profileID == profile.id }) else { continue }
+                let root = await runtime.profileStorageRoot(profile.id)
+                let assets = ProfileDashboardSource.rootURL(profileRoot: root, assetRevision: dashboard.assetRevision)
+                try Task.checkCancellation()
+                do {
+                    let package = try await Task.detached {
+                        try HomePackage.capture(root: assets, name: dashboard.name, template: resources)
+                    }.value
+                    homes.append(.captured(profile.id, package))
+                } catch {
+                    homes.append(.unavailable)
+                }
+            }
+            return homes
+        }
+        sync.installHome = { [weak self] home, package in
+            guard let self else { throw CancellationError() }
+            try self.requireDashboardUpdateIsAvailable(profileID: home.id)
+            let staging = try await Task.detached { try package.extract() }.value
+            defer { try? FileManager.default.removeItem(at: staging) }
+            _ = try await runtime.importDashboardAssets(profileID: home.id, from: staging, name: package.name)
+            try await self.refreshDashboardSessions(profileID: home.id)
+        }
+        cloud = sync
+        sync.resume()
+    }
+
+    func openSharedTab(_ profileID: ProfileID, url: URL) async {
+        guard let runtime, let profile = snapshot.profiles.first(where: { $0.id == profileID && !$0.isEphemeral }),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.user == nil, url.password == nil else { return }
+        do {
+            let tab = try await runtime.openTab(profileID: profileID, url: url, engineID: profile.preferredEngine)
+            initialNavigationRequests[tab.id] = .init(url: url, transition: .link, historyPolicy: .record)
+            do {
+                try await ensureSession(for: tab.id)
+                try await runtime.selectTab(tab.id)
+            } catch {
+                initialNavigationRequests.removeValue(forKey: tab.id)
+                await sessionBridges.removeValue(forKey: tab.id)?.close()
+                if let session = sessions.removeValue(forKey: tab.id) { await session.close() }
+                try? await runtime.closeTab(tab.id)
+                throw error
+            }
+            snapshot = await runtime.snapshot()
+            activeProfileID = profileID
+            selectBrowserTabInUI(tab.id)
+            showBrowserContent()
+            showProfileChooser = false
+            syncAddress()
+            await refreshProfileIntegrations()
+        } catch { alertMessage = error.localizedDescription }
     }
 
     private func ensureDashboard(for profile: BrowserProfile) async throws {

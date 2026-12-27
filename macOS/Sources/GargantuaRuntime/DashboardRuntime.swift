@@ -230,6 +230,7 @@ extension GargantuaRuntime {
     public func importDashboardAssets(
         profileID: ProfileID,
         from sourceRoot: URL,
+        name: String = "Home",
         requestedPermissions: Set<PermissionScope> = [
             .bookmarksRead, .historyRead, .launcherRead, .launcherWrite,
             .workspaceRead, .workspaceWrite, .tabsRead,
@@ -263,6 +264,7 @@ extension GargantuaRuntime {
             do {
                 return try await configureDashboard(
                     profileID: profileID,
+                    name: name,
                     assetRevision: revision,
                     requestedPermissions: requestedPermissions
                 )

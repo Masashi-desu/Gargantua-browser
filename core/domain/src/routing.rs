@@ -97,6 +97,7 @@ pub fn navigable(s: &str) -> Result<()> {
                     | "extensions"
                     | "routing"
                     | "automation"
+                    | "sync"
             )
         })
     {

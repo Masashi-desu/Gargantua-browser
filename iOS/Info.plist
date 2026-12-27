@@ -2,6 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>GargantuaICloudContainer</key><string>$(GARGANTUA_ICLOUD_CONTAINER)</string>
+  <key>GargantuaSyncGroup</key><string>$(AppIdentifierPrefix)org.gargantua.browser.sync</string>
+  <key>GargantuaSyncTeam</key><string>$(DEVELOPMENT_TEAM)</string>
+  <key>NSUbiquitousContainers</key>
+  <dict>
+    <key>iCloud.org.gargantua.browser</key>
+    <dict>
+      <key>NSUbiquitousContainerIsDocumentScopePublic</key><true/>
+      <key>NSUbiquitousContainerName</key><string>Gargantua</string>
+      <key>NSUbiquitousContainerSupportedFolderLevels</key><string>Any</string>
+    </dict>
+  </dict>
   <key>CFBundleDevelopmentRegion</key><string>ja</string>
   <key>CFBundleDisplayName</key><string>Gargantua</string>
   <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>

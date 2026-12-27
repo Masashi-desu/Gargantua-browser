@@ -98,6 +98,7 @@ public struct BrowserStateSnapshot: Hashable, Codable, Sendable {
     public var tabs: [BrowserTab]
     public var history: [HistoryEntry]
     public var bookmarks: [Bookmark]
+    public var launcherItems: [LauncherItem]
     public var downloads: [BrowserDownload]
     public var permissions: [PermissionGrant]
     public var urlRules: [URLRoutingRule]
@@ -112,6 +113,7 @@ public struct BrowserStateSnapshot: Hashable, Codable, Sendable {
         tabs: [BrowserTab] = [],
         history: [HistoryEntry] = [],
         bookmarks: [Bookmark] = [],
+        launcherItems: [LauncherItem] = [],
         downloads: [BrowserDownload] = [],
         permissions: [PermissionGrant] = [],
         urlRules: [URLRoutingRule] = [],
@@ -125,6 +127,7 @@ public struct BrowserStateSnapshot: Hashable, Codable, Sendable {
         self.tabs = tabs
         self.history = history
         self.bookmarks = bookmarks
+        self.launcherItems = launcherItems
         self.downloads = downloads
         self.permissions = permissions
         self.urlRules = urlRules
@@ -266,8 +269,10 @@ public actor EngineIndependentBrowserState {
         try await perform("profile.add", ["value": .init(profile)])
     }
 
-    public func updateProfile(_ profile: BrowserProfile) async throws {
-        try await perform("profile.update", ["value": .init(profile)])
+    /// Pass the version shown to the user so the core can preserve unrelated
+    /// edits that arrived after the settings view was rendered.
+    public func updateProfile(_ profile: BrowserProfile, original: BrowserProfile? = nil) async throws {
+        try await perform("profile.update", ["value": .init(profile), "original": .init(original)])
     }
 
     public func profile(id: ProfileID) async -> BrowserProfile? {

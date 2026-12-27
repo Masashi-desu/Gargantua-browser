@@ -3,6 +3,7 @@ import SwiftUI
 import WebKit
 import GargantuaBridge
 import GargantuaCore
+import GargantuaSync
 import GargantuaWebKit
 
 enum Panel: String, Identifiable {
@@ -26,6 +27,7 @@ enum ShellIssue: LocalizedError {
 
 @MainActor
 final class BrowserStore: ObservableObject {
+    @Published private(set) var cloud: CloudSyncController?
     @Published private(set) var snapshot = BrowserStateSnapshot()
     @Published private(set) var profileID: ProfileID?
     @Published private(set) var page: WebSession? {
@@ -55,14 +57,16 @@ final class BrowserStore: ObservableObject {
     private var starting = false
     private let defaults: UserDefaults
     private let downloadRoot: URL
-    private var databaseURL: URL?
+    private(set) var databaseURL: URL?
+    @Published var homeRevision = UUID()
     private static let selectedKey = "browser.activeProfile"
     private var selectedID: TabID? { snapshot.windows.last { $0.profileID == profileID }?.selectedTabID }
 
     var profile: BrowserProfile? { snapshot.profiles.first { $0.id == profileID } }
     var tabs: [BrowserTab] { snapshot.tabs.filter { $0.profileID == profileID } }
     var selected: BrowserTab? { tabs.first { $0.id == selectedID } }
-    var favorites: [Bookmark] { snapshot.bookmarks.filter { $0.profileID == profileID && $0.url != nil } }
+    var favorites: [LauncherItem] { snapshot.launcherItems.filter { $0.profileID == profileID } }
+    var bookmarks: [Bookmark] { snapshot.bookmarks.filter { $0.profileID == profileID && $0.url != nil } }
     var visits: [HistoryEntry] { snapshot.history.reversed().filter { $0.profileID == profileID } }
     var downloads: [BrowserDownload] { snapshot.downloads.reversed().filter { $0.profileID == profileID } }
     var isPrivate: Bool { profile?.isEphemeral == true }
@@ -121,11 +125,36 @@ final class BrowserStore: ObservableObject {
         }
         try await activate(target.id)
         ready = true
+        if let root = databaseURL?.deletingLastPathComponent() {
+            let sync = CloudSyncController(connection: transport, root: root)
+            sync.didReceive = { [weak self] in
+                self?.run { [weak self] in try await self?.refresh(syncChanges: false) }
+            }
+            sync.installHome = { [weak self] home, package in
+                guard let self, self.snapshot.profiles.contains(where: { $0.id == home.id && !$0.isEphemeral })
+                else { throw ShellIssue.noTarget }
+                try self.installHome(package, for: home.id)
+            }
+            cloud = sync
+            sync.resume()
+        }
     }
 
-    func refresh() async throws {
+    func refresh(syncChanges: Bool = true) async throws {
         guard let core else { throw ShellIssue.unavailable }
         snapshot = try await core.checkedSnapshot()
+        if syncChanges { cloud?.localChange() }
+    }
+
+    func openShared(_ profile: ProfileID, _ url: URL) {
+        run { [weak self] in
+            guard let self, let core = self.core, WebSession.canOpen(url),
+                  self.snapshot.profiles.contains(where: { $0.id == profile && !$0.isEphemeral }) else {
+                throw ShellIssue.noTarget
+            }
+            let tab = try await core.openTab(profileID: profile, url: url, engineID: .webkit)
+            try await self.showOpened(tab, transition: .link)
+        }
     }
 
     func createProfile(name: String, isPrivate: Bool) async throws {
@@ -207,14 +236,17 @@ final class BrowserStore: ObservableObject {
             let files = downloadRoot.appending(path: id.description)
             if FileManager.default.fileExists(atPath: files.path) { try FileManager.default.removeItem(at: files) }
         }
+        try removeHome(for: id)
         try await core.removeProfile(id: id)
         try await refresh()
         if profileID == id { try await activate(fallback.id) }
     }
 
-    func changeSettings(_ value: BrowserProfile) async throws {
-        guard let core, value.id == profileID else { throw ShellIssue.noTarget }
-        try await core.updateProfile(value)
+    func changeSettings(_ value: BrowserProfile, original: BrowserProfile) async throws {
+        guard let core, value.id == profileID, original.id == value.id else { throw ShellIssue.noTarget }
+        var draft = value
+        draft.updatedAt = Date()
+        try await core.updateProfile(draft, original: original)
         for tab in tabs { await sessions.removeValue(forKey: tab.id)?.stop() }
         page = nil
         try await refresh()
@@ -340,6 +372,22 @@ final class BrowserStore: ObservableObject {
     }
 
     func toggleFavorite() async throws {
+        guard let page, let url = page.committedURL, let profileID, !isPrivate, let connection else {
+            throw ShellIssue.noTarget
+        }
+        try await connection.perform("launcher.toggle", [
+            "profileId": .init(profileID), "url": .init(url), "title": .init(page.title)
+        ], operation: UUID())
+        try await refresh()
+    }
+
+    func removeFavorite(_ id: LauncherItemID) async throws {
+        guard let connection, favorites.contains(where: { $0.id == id }) else { throw ShellIssue.noTarget }
+        try await connection.perform("launcher.delete", ["id": .init(id)], operation: UUID())
+        try await refresh()
+    }
+
+    func toggleBookmark() async throws {
         guard let page, let url = page.committedURL, let profileID, !isPrivate, let core else {
             throw ShellIssue.noTarget
         }
@@ -347,7 +395,7 @@ final class BrowserStore: ObservableObject {
         try await refresh()
     }
 
-    func removeFavorite(_ id: BookmarkID) async throws {
+    func removeBookmark(_ id: BookmarkID) async throws {
         try await core?.removeBookmark(id: id)
         try await refresh()
     }

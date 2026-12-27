@@ -93,6 +93,17 @@ public actor GargantuaRuntime {
         )
     }
 
+    /// Imported profiles participate in the same storage layout and event
+    /// stream as native creations. The sync transaction never opens a window.
+    public func refreshSynchronizedProfiles() async throws -> BrowserStateSnapshot {
+        let state = try await core.checkedSnapshot()
+        for profile in state.profiles where !profile.isEphemeral {
+            try ensureProfileDirectories(profile.id)
+        }
+        emit(.stateChanged(state))
+        return state
+    }
+
     public func waitForServiceExit() async -> UUID? {
         guard let repo = repository as? SQLiteBrowserRepository else { return nil }
         return await repo.connection.waitForServiceExit()
@@ -174,9 +185,9 @@ public actor GargantuaRuntime {
         return profile
     }
 
-    public func updateProfile(_ profile: BrowserProfile) async throws {
+    public func updateProfile(_ profile: BrowserProfile, original: BrowserProfile? = nil) async throws {
         try ensureProfileIsActive(profile.id)
-        try await core.updateProfile(profile)
+        try await core.updateProfile(profile, original: original)
         await emitState()
     }
 

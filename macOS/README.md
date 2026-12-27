@@ -13,6 +13,16 @@ macOS 版は SwiftUI / AppKit の UI で、WebKit と Chromium をプロフィ�
 
 標準エンジンを利用できない構成では、新規タブで今回だけ使うエンジンを選べます。保存していたタブや標準設定を変更しません。切り替えの読み込み中は「切替を中止」で元の画面を維持できます。30 秒以内に候補の読み込みが完了しない場合も元の画面に留まります。
 
+## クラウド同期
+
+「設定 → グローバル → クラウド同期」で有効にします。[Apple 共通の UI と同期処理](Sources/GargantuaSync/) は、iCloud Drive、OS の同期フォルダ、HTTPS WebDAV を組み合わせて使えます。初期状態では iCloud Drive が選択され、送受信はオフです。キーと WebDAV のパスワードはキーチェーンで管理します。ホームの共有は別にオンにします。[操作手順と対象データ](../docs/04-data/04-handoff/README.md)を確認してください。
+
+- 通常のプレビュー版と `Gargantua Signed Development` は追加のクラウド権限を必要としません。初回に iCloud Drive の専用フォルダを選び、別端末では同じフォルダと同期キーを使います。
+- 自動で専用コンテナを使うには、[Apple の iCloud 設定](https://developer.apple.com/documentation/xcode/configuring-icloud-services)で Mac と iOS の App ID に同じ `iCloud.org.gargantua.browser` と iCloud Documents を割り当てます。[共有のキーチェーンアクセスグループ](https://developer.apple.com/documentation/security/ksecattraccessgroup)は `$(AppIdentifierPrefix)org.gargantua.browser.sync` です。同じ署名プレフィックスで [権限ファイル](Packaging/Gargantua.iCloud.entitlements) を許可するプロビジョニングが必要です。
+- 署名可能な開発用チームを既存のローカル署名設定に指定し、Xcode では `Gargantua iCloud Development` スキームを使います。専用の `iCloudDebug` 構成が権限ファイルと `GARGANTUA_ICLOUD_CONTAINER` を設定します。iCloud キーチェーンの共有を利用できれば参加済み端末のキーを取得できます。利用できない場合は手動で入力できます。
+
+`swift test --filter GargantuaSyncTests` はテスト用のキーストア、一時フォルダと模擬 WebDAV を使います。先に `make rust` で最新のコアを用意してください。
+
 ## ビルドとテスト
 
 ```sh

@@ -57,6 +57,10 @@ class Window final : public CefWindowDelegate,
   void Select(const std::string& id);
   void Attach(Dict tab, Dict binding);
   void ShowContent();
+  void SyncHome(Dict cloud);
+  Ref<CefBrowserView> custom_home_;
+  Ref<CefRequestContext> home_context_;
+  std::string home_version_;
   void Action(int command);
   void FocusAddress();
   void Submit();

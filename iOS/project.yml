@@ -34,6 +34,9 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: org.gargantua.browser.mobile
         PRODUCT_NAME: GargantuaMobile
         INFOPLIST_FILE: Info.plist
+        # A provisioned iPhone and iPad use the same container as the Mac.
+        "GARGANTUA_BROWSER_ENTITLEMENTS[sdk=iphoneos*]": iCloud.entitlements
+        "GARGANTUA_ICLOUD_CONTAINER[sdk=iphoneos*]": iCloud.org.gargantua.browser
         CODE_SIGN_ENTITLEMENTS: "$(GARGANTUA_BROWSER_ENTITLEMENTS)"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
@@ -41,6 +44,8 @@ targets:
         product: GargantuaBridge
       - package: GargantuaPackage
         product: GargantuaCore
+      - package: GargantuaPackage
+        product: GargantuaSync
       - package: GargantuaPackage
         product: GargantuaWebKit
       - sdk: WebKit.framework

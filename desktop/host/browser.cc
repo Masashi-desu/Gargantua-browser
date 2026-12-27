@@ -42,8 +42,15 @@ bool WebURL(const std::string& url) {
 Page::Page(Ref<Window> window, Dict binding)
     : id(Text(binding, "tabId")), window_(window), binding_(binding) {}
 
-void Page::Create(const std::string& initial, Ref<CefRequestContext> context, bool restoring) {
+void Page::Create(const std::string& initial, Ref<CefRequestContext> context, bool restoring, Dict preferences) {
   CefBrowserSettings settings;
+  auto option = [&](const char* field) {
+    return preferences && preferences->GetType(field) == VTYPE_BOOL && !preferences->GetBool(field)
+               ? STATE_DISABLED : STATE_DEFAULT;
+  };
+  settings.javascript = option("javaScriptEnabled");
+  settings.image_loading = option("imagesEnabled");
+  settings.local_storage = option("localStorageEnabled");
   settings.javascript_access_clipboard = STATE_DISABLED;
   settings.javascript_dom_paste = STATE_DISABLED;
   pending_get_ = WebURL(initial);

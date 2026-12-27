@@ -211,7 +211,7 @@ struct GlobalURLRoutingSettingsView: View {
                     Picker("既定のプロフィール", selection: defaultProfileBinding) {
                         Text("開くたびに選択").tag(ProfileID?.none)
                         ForEach(model.profiles) { profile in
-                            Text(profile.name).tag(Optional(profile.id))
+                            Text(profile.displayName(in: model.profiles)).tag(Optional(profile.id))
                         }
                     }
                     .labelsHidden()
@@ -1183,7 +1183,7 @@ private struct URLRuleSettingsView: View {
                 URLRuleFieldLabel(title: "プロフィール") {
                     Picker("プロフィール", selection: $profileID) {
                         Text("選択").tag(ProfileID?.none)
-                        ForEach(model.profiles) { Text($0.name).tag(Optional($0.id)) }
+                        ForEach(model.profiles) { Text($0.displayName(in: model.profiles)).tag(Optional($0.id)) }
                     }
                     .labelsHidden()
                 }

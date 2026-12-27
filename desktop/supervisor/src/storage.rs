@@ -10,6 +10,7 @@ const MARK: &str = ".gargantua-profile";
 pub struct Storage {
     pub path: PathBuf,
     _private: Option<TempDir>,
+    home_cache: Option<TempDir>,
 }
 
 pub fn home() -> io::Result<PathBuf> {
@@ -96,10 +97,46 @@ impl Storage {
             use std::io::Write;
             fs::File::create_new(path.join(MARK))?.write_all(id.to_string().as_bytes())?;
         }
+        if !private {
+            for entry in fs::read_dir(&path)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|s| s.starts_with("GargantuaHome-"))
+                    && managed(&entry.path(), id)
+                {
+                    fs::remove_dir_all(entry.path())?;
+                }
+            }
+        }
         Ok(Self {
             path,
             _private: temp,
+            home_cache: None,
         })
+    }
+
+    /// Alloy requires a separate named context for the offline view in the
+    /// same native window. Never reuse a browsing profile or a previous cache.
+    pub fn home_cache(&mut self, owner: Uuid) -> io::Result<&Path> {
+        if self._private.is_some() || !managed(&self.path, owner) {
+            return Err(io::Error::other("Home view unavailable."));
+        }
+        if self.home_cache.is_none() {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix("GargantuaHome-");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(fs::Permissions::from_mode(0o700));
+            }
+            let dir = builder.tempdir_in(&self.path)?;
+            fs::write(dir.path().join(MARK), owner.to_string())?;
+            self.home_cache = Some(dir);
+        }
+        Ok(self.home_cache.as_ref().unwrap().path())
     }
 
     pub fn erase(home: &Path, id: Uuid) -> io::Result<()> {
@@ -153,6 +190,25 @@ mod tests {
         fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(Storage::open(root.path(), Uuid::new_v4(), false).is_err());
         assert!(fs::read_dir(base).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn home_cache_is_separate_temporary_and_not_accepted_on_private_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Uuid::new_v4();
+        let mut store = Storage::open(dir.path(), owner, false).unwrap();
+        let path = store.home_cache(owner).unwrap().to_owned();
+        assert_eq!(path.parent(), Some(store.path.as_path()));
+        assert_ne!(path, store.path.join("Default"));
+        drop(store);
+        assert!(!path.exists());
+        let mut store = Storage::open(dir.path(), owner, false).unwrap();
+        let stale = store.home_cache(owner).unwrap().to_owned();
+        std::mem::forget(store);
+        let _normal = Storage::open(dir.path(), owner, false).unwrap();
+        assert!(!stale.exists());
+        let mut private = Storage::open(dir.path(), owner, true).unwrap();
+        assert!(private.home_cache(owner).is_err());
     }
 
     #[test]

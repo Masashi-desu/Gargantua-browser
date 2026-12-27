@@ -4,6 +4,7 @@ import Foundation
 import GargantuaCore
 import GargantuaEngine
 import GargantuaRuntime
+import GargantuaSync
 import WebKit
 
 /// Exercises the actual app coordinator without the user's window, profile or credentials.
@@ -55,10 +56,17 @@ struct BrowserProbe {
         await model.bootstrap()
         try check(model)
         guard let runtime = model.runtime, model.snapshot.profiles.isEmpty else { throw Failure("Unexpected home") }
+        guard let cloud = model.cloud, !cloud.enabled,
+              !FileManager.default.fileExists(atPath: home + "/Sync/Settings.json") else {
+            throw Failure("Cloud sync started without an explicit opt-in")
+        }
         await model.newPrivateTab()
         try check(model)
         guard let initial = model.selectedTabID, model.activeProfile?.isEphemeral == true else {
             throw Failure("First launch requires a regular profile")
+        }
+        guard let localHomes = cloud.localHomes, try await localHomes().isEmpty else {
+            throw Failure("Private profile was included in cloud homes")
         }
         try mount(model, in: window)
         model.addressText = url.appending(path: "first-private").absoluteString
@@ -75,6 +83,10 @@ struct BrowserProbe {
         try check(model)
         guard let profile = model.activeProfileID else { throw Failure("No active profile") }
         do {
+            let homes = try await localHomes()
+            guard homes.count == 1, case let .captured(id, nil) = homes.first, id == profile else {
+                throw Failure("Unchanged starter home must stay local")
+            }
             try await exercise(model, window: window, address: url, profile: profile)
         } catch {
             window.contentView?.subviews.forEach { $0.removeFromSuperview() }
@@ -88,7 +100,7 @@ struct BrowserProbe {
         guard state.profiles.isEmpty && state.tabs.isEmpty && state.history.isEmpty else {
             throw Failure("Profile cleanup left browser records")
         }
-        print("PASS: Native browser coordinator, WebKit, CEF renderer recovery, cancellation, timeout, title changes, source navigation, one-time engine choice, redirect rollback, POST protection, private cleanup and Rust service crash recovery")
+        print("PASS: Native browser coordinator, cloud opt-in and home exclusions, WebKit, CEF renderer recovery, cancellation, timeout, title changes, source navigation, one-time engine choice, redirect rollback, POST protection, private cleanup and Rust service crash recovery")
     }
 
     static func check(_ model: BrowserAppModel) throws {

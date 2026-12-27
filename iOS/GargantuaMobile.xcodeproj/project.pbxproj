@@ -7,9 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		48D101AD112AE09EA9F18D5E /* GargantuaWebKit in Frameworks */ = {isa = PBXBuildFile; productRef = 3177A5F07CEE1B7E9AB22175 /* GargantuaWebKit */; };
+		0C58F16777149D6203492ACA /* GargantuaWebKit in Frameworks */ = {isa = PBXBuildFile; productRef = 3177A5F07CEE1B7E9AB22175 /* GargantuaWebKit */; };
+		48D101AD112AE09EA9F18D5E /* GargantuaSync in Frameworks */ = {isa = PBXBuildFile; productRef = B3EA867DBE4ADC274F0A2C88 /* GargantuaSync */; };
 		4B17324997326B5CDC1DD649 /* GargantuaMobile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05311AA8DAA02A8A39616DCE /* GargantuaMobile.swift */; };
 		4C3B6AD5A92F8732478578FB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D99F53F35F8ED8FB04ABF21E /* Assets.xcassets */; };
+		511113451802E323125BECB2 /* MobileHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90BAEC61E7E3801701649447 /* MobileHome.swift */; };
 		52419393C87C8B88C9D28D74 /* LibraryPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BE7F7FB9774313BEC820F81 /* LibraryPanel.swift */; };
 		959E3C22D1B4505865302B9D /* GargantuaCore in Frameworks */ = {isa = PBXBuildFile; productRef = 9EB4CA8984A6B4AB1839C9C5 /* GargantuaCore */; };
 		A099AF72A2A2BFE94FF27C4D /* MobileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AA3EC6BEC9D1356CD7725A /* MobileTests.swift */; };
@@ -39,6 +41,7 @@
 		7C91794AD83D329211057FFA /* GargantuaMobileTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = GargantuaMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		85838AC3745C1944A0892D57 /* WebSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSession.swift; sourceTree = "<group>"; };
 		874F4916D7DE0B4EC6C58479 /* GargantuaMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = GargantuaMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		90BAEC61E7E3801701649447 /* MobileHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileHome.swift; sourceTree = "<group>"; };
 		9BE7F7FB9774313BEC820F81 /* LibraryPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryPanel.swift; sourceTree = "<group>"; };
 		ADD31C0820D80C8DCBB4DDD0 /* StartPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartPage.swift; sourceTree = "<group>"; };
 		D99F53F35F8ED8FB04ABF21E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -51,7 +54,8 @@
 			files = (
 				CF8827379F17E27D0EA0E0D5 /* GargantuaBridge in Frameworks */,
 				959E3C22D1B4505865302B9D /* GargantuaCore in Frameworks */,
-				48D101AD112AE09EA9F18D5E /* GargantuaWebKit in Frameworks */,
+				48D101AD112AE09EA9F18D5E /* GargantuaSync in Frameworks */,
+				0C58F16777149D6203492ACA /* GargantuaWebKit in Frameworks */,
 				AFDF28A7C857EAB9CCB47A28 /* WebKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -82,6 +86,7 @@
 				0DEE6B3DEE207416D25E9829 /* BrowserStore.swift */,
 				05311AA8DAA02A8A39616DCE /* GargantuaMobile.swift */,
 				9BE7F7FB9774313BEC820F81 /* LibraryPanel.swift */,
+				90BAEC61E7E3801701649447 /* MobileHome.swift */,
 				ADD31C0820D80C8DCBB4DDD0 /* StartPage.swift */,
 				85838AC3745C1944A0892D57 /* WebSession.swift */,
 			);
@@ -136,6 +141,7 @@
 			packageProductDependencies = (
 				6A1D5912E92655A70DFCA08B /* GargantuaBridge */,
 				9EB4CA8984A6B4AB1839C9C5 /* GargantuaCore */,
+				B3EA867DBE4ADC274F0A2C88 /* GargantuaSync */,
 				3177A5F07CEE1B7E9AB22175 /* GargantuaWebKit */,
 			);
 			productName = GargantuaMobile;
@@ -243,6 +249,7 @@
 				D77BE74C7295D4FF087E9E91 /* BrowserStore.swift in Sources */,
 				4B17324997326B5CDC1DD649 /* GargantuaMobile.swift in Sources */,
 				52419393C87C8B88C9D28D74 /* LibraryPanel.swift in Sources */,
+				511113451802E323125BECB2 /* MobileHome.swift in Sources */,
 				AB222705372FA40C646CCFD2 /* StartPage.swift in Sources */,
 				ACA4B05927D123EB181034D7 /* WebSession.swift in Sources */,
 			);
@@ -265,6 +272,8 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(GARGANTUA_BROWSER_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				"GARGANTUA_BROWSER_ENTITLEMENTS[sdk=iphoneos*]" = iCloud.entitlements;
+				"GARGANTUA_ICLOUD_CONTAINER[sdk=iphoneos*]" = iCloud.org.gargantua.browser;
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -366,6 +375,8 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(GARGANTUA_BROWSER_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				"GARGANTUA_BROWSER_ENTITLEMENTS[sdk=iphoneos*]" = iCloud.entitlements;
+				"GARGANTUA_ICLOUD_CONTAINER[sdk=iphoneos*]" = iCloud.org.gargantua.browser;
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -519,6 +530,10 @@
 		9EB4CA8984A6B4AB1839C9C5 /* GargantuaCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = GargantuaCore;
+		};
+		B3EA867DBE4ADC274F0A2C88 /* GargantuaSync */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = GargantuaSync;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

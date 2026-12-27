@@ -2,6 +2,7 @@ import AppKit
 import GargantuaCore
 import GargantuaData
 import GargantuaRuntime
+import GargantuaSync
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -71,6 +72,8 @@ struct GargantuaSettingsView: View {
                             .tag(InternalSettingsPage.extensions)
                     }
                 } else {
+                    Label("クラウド同期", systemImage: "icloud")
+                        .tag(InternalSettingsPage.sync)
                     Label("URLルーティング", systemImage: "arrow.triangle.branch")
                         .tag(InternalSettingsPage.routing)
                     Label("Automation", systemImage: "network")
@@ -118,6 +121,14 @@ struct GargantuaSettingsView: View {
         case .extensions:
             ExtensionSettingsView()
                 .environmentObject(model)
+        case .sync:
+            if let cloud = model.cloud {
+                CloudSettingsView(sync: cloud, profiles: model.snapshot.profiles) { id, url in
+                    Task { await model.openSharedTab(id, url: url) }
+                }
+            } else {
+                ContentUnavailableView("同期を利用できません", systemImage: "icloud.slash")
+            }
         case .routing:
             GlobalURLRoutingSettingsView()
                 .environmentObject(model)
@@ -131,12 +142,12 @@ struct GargantuaSettingsView: View {
         Binding(
             get: {
                 switch model.settingsPage {
-                case .routing, .automation: .global
+                case .routing, .automation, .sync: .global
                 default: .profile
                 }
             },
             set: { scope in
-                scheduleSettingsPageSelection(scope == .profile ? .profile : .routing)
+                scheduleSettingsPageSelection(scope == .profile ? .profile : .sync)
             }
         )
     }

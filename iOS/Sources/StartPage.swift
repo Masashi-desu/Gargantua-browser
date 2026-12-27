@@ -31,7 +31,7 @@ struct StartPage<Address: View>: View {
                             HStack(spacing: 8) {
                                 Image(systemName: browser.isPrivate ? "hand.raised.fill" : "person.crop.circle.fill")
                                     .foregroundStyle(accent).font(.title3)
-                                Text(browser.profile?.name ?? "プロフィール").font(.subheadline.weight(.medium)).lineLimit(1)
+                                Text(browser.profile?.displayName(in: browser.snapshot.profiles) ?? "プロフィール").font(.subheadline.weight(.medium)).lineLimit(1)
                                 Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
                             }
                         }
@@ -57,20 +57,22 @@ struct StartPage<Address: View>: View {
                     Label("最後のプライベートタブを閉じると、このプロフィールの閲覧履歴とサイトデータは消去されます。", systemImage: "hand.raised")
                         .font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 8)
                 }
+                if let id = browser.profileID, !browser.isPrivate {
+                    MobileHome(browser: browser, profile: id).id(id.description + browser.homeRevision.uuidString)
+                }
                 if !browser.favorites.isEmpty {
                     sectionTitle("お気に入り", panel: .favorites)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 12)], spacing: 18) {
                         ForEach(browser.favorites.prefix(12)) { bookmark in
-                            if let url = bookmark.url {
-                                Button {
-                                    browser.run { try await browser.navigate(url) }
-                                } label: {
-                                    VStack(spacing: 8) {
-                                        SiteInitial(url: url, size: 48)
-                                        Text(bookmark.title).lineLimit(1).font(.caption)
-                                    }.frame(maxWidth: .infinity)
-                                }.foregroundStyle(.primary)
-                            }
+                            let url = bookmark.url
+                            Button {
+                                browser.run { try await browser.navigate(url) }
+                            } label: {
+                                VStack(spacing: 8) {
+                                    SiteInitial(url: url, size: 48)
+                                    Text(bookmark.title).lineLimit(1).font(.caption)
+                                }.frame(maxWidth: .infinity)
+                            }.foregroundStyle(.primary)
                         }
                     }
                 }
@@ -166,7 +168,7 @@ struct TabRail: View {
             Button { browser.panel = .profiles } label: {
                 HStack {
                     Image(systemName: browser.isPrivate ? "hand.raised.fill" : "person.crop.circle.fill").font(.title)
-                    Text(browser.profile?.name ?? "").font(.headline).lineLimit(1)
+                    Text(browser.profile?.displayName(in: browser.snapshot.profiles) ?? "").font(.headline).lineLimit(1)
                     Spacer()
                     Image(systemName: "chevron.up.chevron.down").font(.caption)
                 }.padding(18)

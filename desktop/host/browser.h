@@ -11,7 +11,7 @@ class Page final : public CefClient, public CefBrowserViewDelegate, public CefLi
                    public CefPermissionHandler, public CefDownloadHandler, public CefJSDialogHandler {
  public:
   Page(Ref<Window> window, Dict binding);
-  void Create(const std::string& initial, Ref<CefRequestContext> context, bool restoring);
+  void Create(const std::string& initial, Ref<CefRequestContext> context, bool restoring, Dict preferences);
   void Load(const std::string& target);
   void Close(bool force = false);
   void Reload();

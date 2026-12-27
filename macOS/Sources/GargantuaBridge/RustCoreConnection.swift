@@ -103,7 +103,7 @@ public final class RustCoreConnection: @unchecked Sendable {
         let nonce = UUID().uuidString.lowercased()
         let hello: Hello = try Self.exchange(transport, method: "system.hello", params: [
             "minVersion": .init(1), "maxVersion": .init(1), "maxFrameBytes": .init(frameLimit),
-            "nonce": .init(nonce), "requiredFeatures": .init(["browser.v1", "operations", "surface.generations", "switch.live", "media.one-use", "route.choices", "route.open", "recovery.v1"])
+            "nonce": .init(nonce), "requiredFeatures": .init(["browser.v1", "operations", "surface.generations", "switch.live", "media.one-use", "route.choices", "route.open", "recovery.v1", "sync.v1"])
         ])
         guard hello.version == 1, hello.nonce == nonce, hello.maxFrameBytes == frameLimit else {
             throw CoreTransportError.incompatible

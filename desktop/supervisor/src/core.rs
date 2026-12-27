@@ -71,7 +71,7 @@ impl Browser {
             "system.hello",
             json!({"minVersion": VERSION, "maxVersion":VERSION,
             "nonce": Uuid::new_v4(), "requiredFeatures":["browser.v1","profiles.private",
-                "surface.generations","operations","route.choices","media.one-use","recovery.v1"]}),
+                "surface.generations","operations","route.choices","media.one-use","recovery.v1","sync.v1"]}),
         )?;
         browser.call("runtime.recover", json!({}))?;
         browser.call("engine.register", json!({"value":{
@@ -84,6 +84,10 @@ impl Browser {
         Ok(browser)
     }
 
+    pub(super) fn sync_call(&mut self, method: &str, params: Value) -> Result<Value> {
+        allowed(method.starts_with("sync."))?;
+        self.call(method, params)
+    }
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.run(method, params, None)
     }
@@ -346,8 +350,8 @@ impl Browser {
                 }
                 output
             }
-            "bookmark.toggle" => self.run(
-                "bookmark.toggle",
+            "bookmark.toggle" | "launcher.toggle" => self.run(
+                method,
                 json!({
                 "profileId":owner,"url":p["url"],"title":p["title"]}),
                 Some(key),

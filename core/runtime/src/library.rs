@@ -117,6 +117,33 @@ impl Context<'_> {
                 }
                 self.remove(Bookmarks, p)
             }
+            "launcher.toggle" => {
+                let url = string(&p["url"])?;
+                domain::web_url(url)?;
+                let profile = decode(&p["profileId"])?;
+                let items = self.db.list::<Value>(Launcher, Filter::Profile(profile))?;
+                if let Some(item) = items.iter().find(|i| i["url"] == url) {
+                    self.db.delete(Launcher, string(&item["id"])?)?;
+                    return Ok(json!({"saved":false}));
+                }
+                let order = items
+                    .iter()
+                    .filter_map(|i| i["sortOrder"].as_i64())
+                    .max()
+                    .unwrap_or(-1)
+                    .saturating_add(1);
+                let title = p["title"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(url);
+                let at = time(p);
+                self.db.put(
+                    Launcher,
+                    &json!({"id":Uuid::new_v4(),"profileID":profile,
+                    "title":title,"url":url,"sortOrder":order,"createdAt":at,"updatedAt":at}),
+                )?;
+                Ok(json!({"saved":true}))
+            }
             "launcher.get" => self.get(Launcher, p),
             "launcher.list" => encode(
                 self.db

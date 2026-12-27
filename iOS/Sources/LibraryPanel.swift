@@ -1,5 +1,6 @@
 import SwiftUI
 import GargantuaCore
+import GargantuaSync
 
 struct LibraryPanel: View {
     @ObservedObject var browser: BrowserStore
@@ -9,6 +10,7 @@ struct LibraryPanel: View {
     @State private var deleting: BrowserProfile?
     @State private var clearHistory = false
     @State private var settings: BrowserProfile?
+    @State private var original: BrowserProfile?
 
     var body: some View {
         NavigationStack {
@@ -40,8 +42,11 @@ struct LibraryPanel: View {
 
     private var tabList: some View {
         List {
-            Section(browser.profile?.name ?? "") {
+            Section(browser.profile?.displayName(in: browser.snapshot.profiles) ?? "") {
                 ForEach(browser.tabs) { tab in TabRow(browser: browser, tab: tab) }
+            }
+            if let sync = browser.cloud, !browser.isPrivate {
+                CloudTabsSection(sync: sync, profiles: browser.snapshot.profiles, open: browser.openShared)
             }
             Button("新しいタブ", systemImage: "plus") { browser.run { try await browser.newTab() } }
             Button("プロフィールを切り替える", systemImage: "person.crop.circle") { browser.panel = .profiles }
@@ -72,7 +77,7 @@ struct LibraryPanel: View {
                         HStack(spacing: 12) {
                             Image(systemName: profile.isEphemeral ? "hand.raised.fill" : "person.crop.circle.fill")
                                 .font(.title2).foregroundStyle(profile.isEphemeral ? Color.purple : Color.accentBlue)
-                            Text(profile.name).foregroundStyle(.primary)
+                            Text(profile.displayName(in: browser.snapshot.profiles)).foregroundStyle(.primary)
                             Spacer()
                             if profile.id == browser.profileID { Image(systemName: "checkmark") }
                         }.frame(minHeight: 40)
@@ -99,28 +104,43 @@ struct LibraryPanel: View {
         .confirmationDialog("この端末のプロフィールと閲覧データを削除しますか？", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }
         ), titleVisibility: .visible, presenting: deleting) { item in
-            Button("「\(item.name)」を削除", role: .destructive) { browser.run { try await browser.deleteProfile(item.id) } }
+            Button("「\(item.displayName(in: browser.snapshot.profiles))」を削除", role: .destructive) { browser.run { try await browser.deleteProfile(item.id) } }
             Button("キャンセル", role: .cancel) {}
         }
     }
 
     private var favoriteList: some View {
-        List(browser.favorites) { item in
-            if let url = item.url {
-                Button { browser.run { try await browser.navigate(url) } } label: {
-                    LinkRow(title: item.title, url: url)
-                }.foregroundStyle(.primary)
-                    .swipeActions {
-                        Button("削除", role: .destructive) { browser.run { try await browser.removeFavorite(item.id) } }
+        List {
+            if !browser.favorites.isEmpty {
+                Section("お気に入り") {
+                    ForEach(browser.favorites) { item in
+                        Button { browser.run { try await browser.navigate(item.url) } } label: {
+                            LinkRow(title: item.title, url: item.url)
+                        }.foregroundStyle(.primary).swipeActions {
+                            Button("削除", role: .destructive) { browser.run { try await browser.removeFavorite(item.id) } }
+                        }
                     }
+                }
             }
-        }
-        .overlay {
-            if browser.favorites.isEmpty {
+            if !browser.bookmarks.isEmpty {
+                Section("ブックマーク") {
+                    ForEach(browser.bookmarks) { item in
+                        if let url = item.url {
+                            Button { browser.run { try await browser.navigate(url) } } label: {
+                                LinkRow(title: item.title, url: url)
+                            }.foregroundStyle(.primary).swipeActions {
+                                Button("削除", role: .destructive) { browser.run { try await browser.removeBookmark(item.id) } }
+                            }
+                        }
+                    }
+                }
+            }
+        }.overlay {
+            if browser.favorites.isEmpty && browser.bookmarks.isEmpty {
                 ContentUnavailableView("お気に入りはありません", systemImage: "star",
                                        description: Text("ページを開いて星をタップすると、ここに保存されます。"))
             }
-        }.navigationTitle("お気に入り")
+        }.navigationTitle("お気に入りとブックマーク")
     }
 
     private var historyList: some View {
@@ -182,19 +202,29 @@ struct LibraryPanel: View {
                 }
                 Section {
                     Button("保存してページを再読み込み") {
-                        if let settings {
+                        if let settings, let original {
                             browser.run {
-                                try await browser.changeSettings(settings)
+                                try await browser.changeSettings(settings, original: original)
                                 browser.panel = nil
                             }
                         }
                     }.disabled(value.wrappedValue.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 if !browser.isPrivate {
+                    if let sync = browser.cloud {
+                        NavigationLink {
+                            CloudSettingsView(sync: sync, profiles: browser.snapshot.profiles, open: browser.openShared)
+                        } label: { Label("クラウド同期", systemImage: "icloud") }
+                    }
                     NavigationLink("URL の振り分け") { rules }
                 }
             }
-        }.onAppear { if settings == nil { settings = browser.profile } }.navigationTitle("設定")
+        }
+        .onAppear { if settings == nil { original = browser.profile; settings = browser.profile } }
+        .onChange(of: browser.profile) { _, latest in
+            if settings == original { original = latest; settings = latest }
+        }
+        .navigationTitle("設定")
     }
 
     private var rules: some View {

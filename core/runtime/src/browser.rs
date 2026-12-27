@@ -16,6 +16,8 @@ impl Context<'_> {
                     }))?;
                     self.check_configured_engine(engine, &profile, false)?;
                     profile
+                } else if method == "profile.update" && !p["original"].is_null() {
+                    self.apply_profile_edit(decode(&p["original"])?, decode(v)?)?
                 } else {
                     decode::<Profile>(v)?
                 };
@@ -162,6 +164,71 @@ impl Context<'_> {
             _ => Err(unknown()),
         }
     }
+
+    // Cloud imports can commit while a settings sheet is open or between
+    // a host's read and write. Only apply the user's edits, in this transaction.
+    fn apply_profile_edit(&self, original: Profile, draft: Profile) -> Result<Profile> {
+        let mut current = self.profile(draft.id)?;
+        if original.id != draft.id
+            || original.is_ephemeral != current.is_ephemeral
+            || draft.is_ephemeral != current.is_ephemeral
+        {
+            return Err(Fault::denied());
+        }
+        if draft.name != original.name {
+            current.name = draft.name;
+        }
+        if draft.preferred_engine != original.preferred_engine {
+            current.preferred_engine = draft.preferred_engine;
+        }
+        // Avatar and theme each form one unit. Never combine an image with
+        // the type or data of another avatar.
+        for field in ["avatar", "theme"] {
+            if draft.appearance[field] != original.appearance[field] {
+                let appearance = current
+                    .appearance
+                    .as_object_mut()
+                    .ok_or_else(Fault::denied)?;
+                appearance.insert(field.into(), draft.appearance[field].clone());
+            }
+        }
+        if let Some(new) = draft.other.get("browserSettings")
+            && original.other.get("browserSettings") != Some(new)
+        {
+            let old = original
+                .other
+                .get("browserSettings")
+                .unwrap_or(&Value::Null);
+            let settings = current
+                .other
+                .entry("browserSettings".into())
+                .or_insert_with(|| new.clone());
+            let settings = settings.as_object_mut().ok_or_else(Fault::denied)?;
+            for engine in ["webKit", "chrome"] {
+                let Some(options) = new[engine].as_object() else {
+                    continue;
+                };
+                let dest = settings
+                    .entry(engine)
+                    .or_insert_with(|| new[engine].clone())
+                    .as_object_mut()
+                    .ok_or_else(Fault::denied)?;
+                for (key, value) in options {
+                    if old[engine][key] != *value {
+                        dest.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        for (key, value) in draft.settings {
+            if original.settings.get(&key) != Some(&value) {
+                current.settings.insert(key, value);
+            }
+        }
+        current.updated_at = draft.updated_at;
+        Ok(current)
+    }
+
     fn delete_profile(&mut self, id: Uuid) -> Result<Value> {
         self.db.zone(id)?;
         for mut ext in self.db.list::<Value>(Extensions, Filter::All)? {
@@ -309,10 +376,17 @@ impl Context<'_> {
             && domain::web_url(url).is_ok()
         {
             let id = decode::<Option<Uuid>>(&p["navigationId"])?.unwrap_or_else(Uuid::new_v4);
-            let visited_at = self
-                .db
-                .get::<Visit>(History, id)?
-                .map_or(at, |v| v.visited_at);
+            let prior = self.db.get::<Visit>(History, id)?;
+            let visited_at = prior.as_ref().map_or(at, |v| v.visited_at);
+            let mut replay_safety =
+                decode::<Option<Replay>>(&p["replaySafety"])?.unwrap_or_default();
+            // A late callback may change a title but cannot turn an unsafe
+            // navigation into a shareable visit.
+            if let Some(previous) = prior
+                && previous.replay_safety != Some(Replay::SafeGet)
+            {
+                replay_safety = previous.replay_safety.unwrap_or_default();
+            }
             Some(Visit {
                 id,
                 tab: Some(tab.id),
@@ -321,6 +395,7 @@ impl Context<'_> {
                 title: title.into(),
                 visited_at,
                 transition: decode(&p["transition"])?,
+                replay_safety: Some(replay_safety),
             })
         } else {
             None
@@ -331,8 +406,10 @@ impl Context<'_> {
         if !p["sharedResources"].is_null() {
             tab.shared_resources = decode(&p["sharedResources"])?
         }
-        if !p["replaySafety"].is_null() {
-            tab.replay_safety = decode(&p["replaySafety"])?
+        if let Some(safety) = visit.as_ref().and_then(|v| v.replay_safety) {
+            tab.replay_safety = Some(safety);
+        } else if !p["replaySafety"].is_null() {
+            tab.replay_safety = decode(&p["replaySafety"])?;
         }
         tab.updated_at = at;
         tab.revision += 1;

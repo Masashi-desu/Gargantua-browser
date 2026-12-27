@@ -245,6 +245,16 @@ public struct BrowserProfile: Hashable, Codable, Sendable, Identifiable {
     }
 }
 
+public extension BrowserProfile {
+    /// Names are editable and not unique across installations. Keep the
+    /// identifier out of stored names and only disambiguate in selection UI.
+    func displayName(in profiles: [BrowserProfile]) -> String {
+        guard profiles.contains(where: { $0.id != id && $0.isEphemeral == isEphemeral && $0.name == name })
+        else { return name }
+        return "\(name) · \(id.description.prefix(8).uppercased())"
+    }
+}
+
 public struct WindowPlacement: Hashable, Codable, Sendable {
     public var x: Double
     public var y: Double

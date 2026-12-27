@@ -14,6 +14,7 @@ options:
 configs:
   Debug: debug
   SignedDebug: debug
+  iCloudDebug: debug
   Release: release
 
 packages:
@@ -50,6 +51,8 @@ targets:
     dependencies:
       - package: GargantuaPackage
         product: GargantuaCore
+      - package: GargantuaPackage
+        product: GargantuaSync
       - package: GargantuaPackage
         product: GargantuaWebKit
       - package: GargantuaPackage
@@ -100,8 +103,15 @@ targets:
           CODE_SIGN_STYLE: Manual
           CODE_SIGN_IDENTITY: "$(MAC_APP_DEVELOPMENT_IDENTITY)"
           DEVELOPMENT_TEAM: "$(MAC_APP_DEVELOPMENT_TEAM_ID)"
+        iCloudDebug:
+          CODE_SIGN_ENTITLEMENTS: Packaging/Gargantua.iCloud.entitlements
+          CODE_SIGN_STYLE: Automatic
+          CODE_SIGN_IDENTITY: Apple Development
+          DEVELOPMENT_TEAM: "$(MAC_APP_DEVELOPMENT_TEAM_ID)"
+          GARGANTUA_ICLOUD_CONTAINER: iCloud.org.gargantua.browser
     configFiles:
       SignedDebug: Config/Signing.xcconfig
+      iCloudDebug: Config/Signing.xcconfig
     postBuildScripts:
       - name: Embed isolated Rust core
         basedOnDependencyAnalysis: false
@@ -154,3 +164,21 @@ schemes:
     management:
       shared: true
       orderHint: 1
+
+  Gargantua iCloud Development:
+    build:
+      targets:
+        Gargantua: all
+    run:
+      config: iCloudDebug
+      executable: Gargantua
+    profile:
+      config: iCloudDebug
+      executable: Gargantua
+    analyze:
+      config: iCloudDebug
+    archive:
+      config: iCloudDebug
+    management:
+      shared: true
+      orderHint: 2

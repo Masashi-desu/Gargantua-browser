@@ -56,6 +56,7 @@ set(HOST_SOURCES
   host/entry.cc
   host/connection.cc
   host/browser.cc
+  host/cloud_home.cc
   host/window.cc
   host/platform.cc
 )
@@ -112,6 +113,24 @@ if(WIN32)
   set(CARGO_ACTION rustc)
   list(APPEND CARGO_FLAGS --bin gargantua -- "-Clink-arg=$<TARGET_OBJECTS:browser-resource>")
 endif()
+# This small native tool is the only interactive component that sees
+# a sync key. It has no renderer and is invoked via private pipes.
+add_executable(gargantua-sync sync/dialog.cc)
+if(WIN32)
+  target_sources(gargantua-sync PRIVATE sync/windows.rc)
+  target_link_libraries(gargantua-sync PRIVATE advapi32 ole32 uuid user32)
+  if(MSVC)
+    target_compile_options(gargantua-sync PRIVATE /utf-8)
+  elseif(MINGW)
+    target_link_options(gargantua-sync PRIVATE -static -Wl,--dynamicbase,--nxcompat,--high-entropy-va)
+  endif()
+else()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SYNC_UI REQUIRED IMPORTED_TARGET gtk+-3.0 libsecret-1)
+  target_link_libraries(gargantua-sync PRIVATE PkgConfig::SYNC_UI)
+endif()
+install(TARGETS gargantua-sync RUNTIME DESTINATION .)
+
 add_custom_target(gargantua ALL
   COMMAND "${CARGO_EXECUTABLE}" ${CARGO_ACTION} ${CARGO_FLAGS}
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."

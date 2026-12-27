@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import GargantuaCore
+import GargantuaSync
 
 @main
 struct GargantuaMobile: App {
@@ -18,6 +19,8 @@ struct GargantuaMobile: App {
                 }
                 .onChange(of: phase) { _, state in
                     if state != .active { browser.page?.cancelPrompt() }
+                    if state == .background { browser.cloud?.suspend() }
+                    if state == .active { browser.cloud?.resume() }
                     browser.page?.setVisible(state == .active)
                 }
                 .overlay {
@@ -207,10 +210,12 @@ struct BrowserPage: View {
         if !regular { Spacer() }
         Menu {
             if let url = session.committedURL, !browser.isPrivate {
+                Button(browser.bookmarks.contains { $0.url == url } ? "ブックマークを外す" : "ブックマークに追加",
+                       systemImage: "bookmark") { browser.run { try await browser.toggleBookmark() } }
                 ShareLink(item: url) { Label("ページを共有", systemImage: "square.and.arrow.up") }
             }
             Button("プロフィール", systemImage: "person.crop.circle") { browser.panel = .profiles }
-            Button("お気に入り", systemImage: "star") { browser.panel = .favorites }
+            Button("お気に入りとブックマーク", systemImage: "star") { browser.panel = .favorites }
             Button("履歴", systemImage: "clock") { browser.panel = .history }
             Button("ダウンロード", systemImage: "arrow.down.circle") { browser.panel = .downloads }
             Divider()

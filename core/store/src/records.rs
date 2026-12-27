@@ -300,6 +300,10 @@ impl View<'_> {
         self.changed(zone);
         Ok(true)
     }
+    /// Invalidate receipts for erased visits without clearing unrelated, newer visits.
+    pub fn retire_history_receipts(&self, profile: Uuid) -> Result<()> {
+        self.retire_operations(self.zone(profile)?, &profile.to_string(), true)
+    }
     pub fn clear_history(&self, profile: Uuid) -> Result<()> {
         let zone = self.zone(profile)?;
         self.conn
