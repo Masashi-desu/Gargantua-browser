@@ -321,8 +321,10 @@ class BrowserActivity : ComponentActivity() {
         home.removeAllViews()
         localHome?.destroy()
         localHome = null
-        home.addView(ImageView(this).apply { setImageResource(R.drawable.orbit) },
-            LayoutParams(dp(124), dp(124)))
+        home.addView(ImageView(this).apply {
+            setImageResource(R.drawable.orbit)
+            imageTintList = ColorStateList.valueOf(getColor(R.color.home_mark))
+        }, LayoutParams(dp(124), dp(124)))
         home.addView(label("Gargantua", 32f, ink, true).apply { gravity = Gravity.CENTER })
         home.addView(label(if (p.privateMode) "プライベートブラウズ" else model.state.displayName(p), 16f, accent, true).apply {
             gravity = Gravity.CENTER

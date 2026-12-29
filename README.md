@@ -40,6 +40,12 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 変更後の検証、Apple Development 署名、Xcode のスキームについては [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。
 
+## アイコンの更新
+
+原版は [Gargantua.iconyard.json](design/Gargantua.iconyard.json) です。[IconYard](https://masashi-desu.github.io/IconYard/) の左上でプロジェクト名を押し、「JSONから読み込む」で開きます。降着円盤は一本の閉じたパスで、中央を塗りつぶしています。上下の内縁は中心が同じ真円の一部です。輪郭が途切れたところは背景が透けます。手前の帯は左下から右上への対角線に合わせ、400マスの原版で各辺から32マスの余白を取っています。
+
+編集後は「保存」→「JSONをダウンロード」で原版を置き換えます。リポジトリ直下で初回に `npm ci`、次に `npm run icons` を実行すると、[書き出しスクリプト](tools/export-icons.mjs) が原版内の SVG から macOS、Windows、Linux、iOS・iPadOS、Android の画像を生成します。小さなアイコンでは線幅を補正します。`npm run icons -- --check` で再生成結果とファイルの一致を確認できます。Mac 版の `.icns` の生成と検証には macOS 標準の `iconutil` を使うため、全種類を更新するときは Mac で実行してください。
+
 ## マルチデバイス設計の閲覧
 
 [アーキテクチャの概要](docs/README.md)と[ブリッジの仕様](docs/02-bridges/README.md)をローカルで閲覧できます。Node.js 20.19 以降と npm を用意し、リポジトリ直下で実行します。

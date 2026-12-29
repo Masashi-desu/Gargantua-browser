@@ -1,21 +1,6 @@
 import SwiftUI
 import GargantuaCore
 
-struct Orbit: View {
-    var body: some View {
-        ZStack {
-            Circle().fill(.linearGradient(colors: [.accentBlue, .indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 48, height: 48)
-                .shadow(color: .indigo.opacity(0.28), radius: 15, y: 6)
-            Ellipse().stroke(Color.white.opacity(0.92), lineWidth: 3)
-                .frame(width: 74, height: 16).rotationEffect(.degrees(-24))
-            Ellipse().stroke(Color.accentBlue.opacity(0.65), lineWidth: 1.5)
-                .frame(width: 78, height: 20).rotationEffect(.degrees(-24))
-            Circle().fill(.cyan).frame(width: 8).offset(x: 33, y: -22)
-        }.frame(width: 84, height: 68).accessibilityHidden(true)
-    }
-}
-
 struct StartPage<Address: View>: View {
     @ObservedObject var browser: BrowserStore
     let regular: Bool
@@ -41,7 +26,9 @@ struct StartPage<Address: View>: View {
                     }.foregroundStyle(.primary)
                 }
                 VStack(spacing: 6) {
-                    Orbit()
+                    Image(decorative: "GargantuaMark")
+                        .renderingMode(.template).resizable().foregroundStyle(.primary)
+                        .frame(width: 84, height: 84)
                     Text("Gargantua").font(.system(size: 32, weight: .semibold, design: .rounded))
                     if browser.isPrivate {
                         Label("プライベートブラウズ", systemImage: "lock.fill").font(.subheadline).foregroundStyle(.purple)

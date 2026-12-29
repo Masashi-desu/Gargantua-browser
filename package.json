@@ -2,10 +2,14 @@
   "name": "gargantua-design-docs",
   "private": true,
   "scripts": {
+    "icons": "node tools/export-icons.mjs",
     "doc": "node tools/docs/serve.mjs",
     "test:doc": "node --test tools/docs/*.test.mjs"
   },
   "dependencies": {
     "markdown-it": "15.2.1"
+  },
+  "devDependencies": {
+    "sharp": "0.34.5"
   }
 }
