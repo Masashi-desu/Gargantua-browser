@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#050609">
+  <meta name="description" content="Gargantua keeps your history and bookmarks on your device. Separate work and personal browsing with profiles, and choose what to sync across devices." data-i18n-content="description">
+  <title data-i18n="title">Gargantua Browser — A local-first browser</title>
+  <link rel="icon" href="./favicon.svg?v=17" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css?v=17">
+  <script src="./lensing.js?v=11" defer></script>
+  <script src="./i18n.js?v=15" defer></script>
+  <script src="./page.js?v=17" defer></script>
+</head>
+<body id="top">
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h18m-8-8 8 8-8 8"/></symbol>
+    <symbol id="github" viewBox="0 0 24 24">
+      <path d="M12 .7a11.6 11.6 0 0 0-3.67 22.61c.58.11.79-.25.79-.56v-2.16c-3.23.7-3.91-1.36-3.91-1.36-.52-1.34-1.29-1.69-1.29-1.69-1.06-.72.08-.71.08-.71 1.16.08 1.78 1.2 1.78 1.2 1.03 1.77 2.71 1.26 3.37.96.11-.75.41-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.73 0-1.27.45-2.3 1.2-3.12-.12-.29-.52-1.47.11-3.07 0 0 .98-.31 3.19 1.19a11.12 11.12 0 0 1 5.81 0c2.21-1.5 3.19-1.19 3.19-1.19.63 1.6.23 2.78.11 3.07.75.82 1.2 1.85 1.2 3.12 0 4.45-2.72 5.43-5.31 5.72.42.36.79 1.07.79 2.16v3.16c0 .31.21.68.8.56A11.6 11.6 0 0 0 12 .7Z"/>
+    </symbol>
+    <symbol id="apple" viewBox="0 0 24 24">
+      <path d="M16.94 1c.17 2.46-2.12 5.12-4.64 4.95C12.12 3.62 14.5 1.1 16.94 1Zm3.71 7.54a5.06 5.06 0 0 0 .86 9.18c-.83 2.34-2.76 5.27-4.54 5.27-1.55 0-2.16-.98-4.17-.98-1.91 0-2.79.98-4.15.98C6.4 23 3 17.41 3 12.81c0-3.72 2.36-6.33 5.53-6.33 1.77 0 3.04 1.04 4.1 1.04 1.05 0 2.74-1.17 4.48-1.17 1.55 0 2.8.84 3.54 2.19Z"/>
+    </symbol>
+    <symbol id="windows" viewBox="0 0 24 24">
+      <path d="M2 2h9.25v9.25H2zm10.75 0H22v9.25h-9.25zM2 12.75h9.25V22H2zm10.75 0H22V22h-9.25z"/>
+    </symbol>
+    <symbol id="linux" viewBox="0 0 24 24">
+      <path fill-rule="evenodd" d="M11.8 1c-3 0-4 2.2-4 5.1 0 2.9-1.4 4.6-2.6 6.7-1 1.7-1.2 2.8-1.1 4.2-1.8 0-1.7 1.6-2 3.3-.4 1.5 1.9 1 3.2 1.8 1.5.8 3.1 1.4 4.1-.1h5.2c1.1 1.5 2.8 1 4.1.1 1-.7 3.9-.7 3-2.1-.7-1.1-.4-2.9-1.8-3 .4-3.2-1-4.7-2.5-7.1-1.3-2.2-.8-4.7-1.5-6.4C15.1 1.6 13.6 1 11.8 1ZM10 7a.8 1.3 0 1 0-.1-2.6A.8 1.3 0 0 0 10 7Zm3.5-.1a1 1.3 0 1 0-.1-2.6 1 1.3 0 0 0 .1 2.6ZM9.2 8c2.2-1.3 3-1.3 5.4 0-2.4 2.1-3.2 2.1-5.4 0Zm.2 1.5c-1 2.7-3.3 5.8-2.6 7.7.4 1 1.5 1.3 2.4 3.1 2.3.6 3.4.6 5.5 0 1.2-1.8 1.9-2 2.4-3.1.8-2.1-1.7-5-2.5-7.7-2.3 1.6-3 1.6-5.2 0Z"/>
+    </symbol>
+    <symbol id="android" viewBox="0 0 24 24">
+      <path fill-rule="evenodd" d="M1 18a11 11 0 0 1 5.6-9.6L4.7 5.1a.6.6 0 0 1 1-.6l2 3.4a11 11 0 0 1 8.6 0l2-3.4a.6.6 0 0 1 1 .6l-1.9 3.3A11 11 0 0 1 23 18H1Zm5-5a1 1 0 1 0 2 0 1 1 0 1 0-2 0Zm10 0a1 1 0 1 0 2 0 1 1 0 1 0-2 0Z"/>
+    </symbol>
+  </svg>
+  <main>
+    <section class="hero" aria-labelledby="name">
+      <header class="masthead">
+        <a class="brand" href="#top"><img src="./mark.svg?v=17" alt="" width="42" height="42">Gargantua</a>
+        <nav aria-label="Main navigation" data-i18n-aria-label="nav">
+          <a href="#features" data-i18n="features">Features</a>
+          <a href="#platforms" data-i18n="platforms">Platforms</a>
+          <a class="docs" href="https://github.com/Masashi-desu/Gargantua-browser/tree/main/docs" data-i18n="docs">Docs<svg class="line" aria-hidden="true"><use href="#external"/></svg></a>
+          <a class="github" href="https://github.com/Masashi-desu/Gargantua-browser"><svg aria-hidden="true"><use href="#github"/></svg>GitHub</a>
+        </nav>
+      </header>
+
+      <div class="stage">
+        <div class="sky" aria-hidden="true">
+          <div class="anchor"><img src="./horizon.webp?v=2" alt="" fetchpriority="high"></div>
+          <canvas></canvas>
+          <svg class="curves"><path/></svg>
+        </div>
+      </div>
+
+      <div class="intro">
+        <p class="eyebrow" lang="en">Local-first browser</p>
+        <h1 id="name">Gargantua</h1>
+        <p class="lead" data-i18n="lead">Your history and bookmarks stay on your device.<br>Browse without an account.</p>
+        <div class="actions">
+          <a class="primary" href="#platforms" data-i18n="getStarted">Get started<svg class="line" aria-hidden="true"><use href="#arrow"/></svg></a>
+          <a class="systems" href="#platforms" aria-label="Support for macOS, Windows, Linux, iOS, iPadOS and Android" data-i18n-aria-label="systems">
+            <svg aria-hidden="true"><use href="#apple"/></svg>
+            <svg aria-hidden="true"><use href="#windows"/></svg>
+            <svg aria-hidden="true"><use href="#linux"/></svg>
+            <svg aria-hidden="true"><use href="#android"/></svg>
+          </a>
+        </div>
+      </div>
+      <a class="scroll" href="#features" aria-label="Scroll to features" data-i18n-aria-label="scroll">
+        <svg class="line" aria-hidden="true"><use href="#arrow"/></svg><span lang="en">Scroll</span>
+      </a>
+    </section>
+
+    <section id="features" class="section" aria-labelledby="features-title">
+      <div class="section-inner">
+        <p class="eyebrow" lang="en">Features</p>
+        <h2 id="features-title" data-i18n="featuresTitle">Inside Gargantua</h2>
+        <div class="features">
+          <div class="browser" role="img" aria-label="Gargantua on macOS showing this site in a WebKit tab with the Work profile." data-i18n-aria-label="preview">
+            <div class="tabbar">
+              <i></i>
+              <span class="tab"><svg id="tab-mark" aria-hidden="true" viewBox="0 0 400 400"><path fill="#fff" stroke="#fff" stroke-width="4.44" stroke-linejoin="round" d="M 32 368 A 135.06999 135.06999 0 0 0 48 249 A 135.33465 135.33465 0 0 1 208 74 A 126.25371 126.25371 0 0 0 104 282 A 4366.83787 4366.83787 0 0 1 368 32 A 135.06999 135.06999 0 0 0 352 151 A 135.33465 135.33465 0 0 1 192 326 A 126.25371 126.25371 0 0 0 296 118 A 4366.83787 4366.83787 0 0 1 32 368 Z"/></svg>Gargantua Browser</span>
+              <span class="add">＋</span>
+              <span class="profile" data-i18n="work">Work</span>
+            </div>
+            <div class="toolbar">
+              <svg class="line" viewBox="0 0 60 16"><path d="m7 2-6 6 6 6M23 2l6 6-6 6M56 6a6 6 0 1 0 0 5m-5-5h5V1"/></svg>
+              <span class="address">masashi-desu.github.io</span>
+              <span>WebKit</span>
+            </div>
+            <div class="preview"><span>Gargantua</span></div>
+          </div>
+          <div class="points">
+            <article>
+              <h3 data-i18n="profilesTitle">Work and personal profiles</h3>
+              <p data-i18n="profiles">Each profile has its own tabs and history. Set rules to open work links in your Work profile.</p>
+            </article>
+            <article>
+              <h3 data-i18n="engineTitle">Choose an engine for each tab</h3>
+              <p data-i18n="engine">On Mac, compare the same page in WebKit and Chromium. Each engine keeps its own sign-ins.</p>
+            </article>
+            <article>
+              <h3 data-i18n="syncTitle">Sync only what you choose</h3>
+              <p data-i18n="sync">History and bookmarks stay on your device. To use them elsewhere, choose what to sync and where to store it.</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="platforms" class="section" aria-labelledby="platforms-title">
+      <div class="section-inner platforms">
+        <div>
+          <p class="eyebrow" lang="en">Get started</p>
+          <h2 id="platforms-title" data-i18n="platformsTitle">Build from source</h2>
+          <p data-i18n="build">Choose your operating system<br>to open its build guide on GitHub.</p>
+        </div>
+        <div class="guides">
+          <a href="https://github.com/Masashi-desu/Gargantua-browser/tree/main/macOS">
+            <svg aria-hidden="true"><use href="#apple"/></svg>macOS
+            <small data-i18n="macVersion">14 or later</small><svg class="line" aria-hidden="true"><use href="#external"/></svg>
+          </a>
+          <a href="https://github.com/Masashi-desu/Gargantua-browser/tree/main/desktop#windows">
+            <svg aria-hidden="true"><use href="#windows"/></svg>Windows
+            <small>x64 / ARM64</small><svg class="line" aria-hidden="true"><use href="#external"/></svg>
+          </a>
+          <a href="https://github.com/Masashi-desu/Gargantua-browser/tree/main/desktop#linux">
+            <svg aria-hidden="true"><use href="#linux"/></svg>Linux
+            <small>x86_64 / ARM64</small><svg class="line" aria-hidden="true"><use href="#external"/></svg>
+          </a>
+          <a href="https://github.com/Masashi-desu/Gargantua-browser/tree/main/iOS">
+            <svg class="line" viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="1.5" width="13" height="21" rx="3"/><path d="M10 19.5h4"/></svg>iOS / iPadOS
+            <small data-i18n="iosVersion">17 or later</small><svg class="line" aria-hidden="true"><use href="#external"/></svg>
+          </a>
+          <a href="https://github.com/Masashi-desu/Gargantua-browser/tree/main/android">
+            <svg aria-hidden="true"><use href="#android"/></svg>Android
+            <small data-i18n="androidVersion">8.0 or later</small><svg class="line" aria-hidden="true"><use href="#external"/></svg>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section id="bonus" class="section" aria-labelledby="bonus-title">
+      <div class="section-inner bonus">
+        <div class="bonus-copy">
+          <p class="eyebrow" lang="en">Bonus</p>
+          <h2 id="bonus-title" data-i18n="bonusTitle">Explore the black hole</h2>
+          <p data-i18n="bonus">The light crossing the shadow and the arcs above and below it all come from the same accretion disk.</p>
+          <button class="primary" id="expand" type="button" aria-haspopup="dialog" aria-controls="viewer" hidden data-i18n="expand">
+            View full screen
+            <svg class="line" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
+          </button>
+        </div>
+        <div class="bonus-art" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <dialog id="viewer" aria-label="Black hole viewer" data-i18n-aria-label="viewer">
+      <div class="viewer-header">
+        <span class="brand"><img src="./mark.svg?v=17" alt="" width="42" height="42">Gargantua</span>
+        <button class="circle" id="close" type="button" autofocus aria-label="Close full-screen view" data-i18n-aria-label="close">
+          <svg class="line" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14M5 19 19 5"/></svg>
+        </button>
+      </div>
+      <div class="angle" hidden>
+        <label for="tilt" data-i18n="angle">Disk viewing angle</label>
+        <input type="range" id="tilt" min="1" max="85" step="0.1" value="30">
+        <output for="tilt">30.0°</output>
+      </div>
+    </dialog>
+  </main>
+  <footer id="footer">
+    <a class="brand" href="#top"><img src="./mark.svg?v=17" width="38" height="38" alt="">Gargantua</a>
+    <a href="https://github.com/Masashi-desu/Gargantua-browser/tree/main/docs" data-i18n="docs">Docs</a>
+    <a href="https://github.com/Masashi-desu/Gargantua-browser">GitHub</a>
+    <label class="language" hidden>
+      <svg class="line" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.2" ry="9.5"/>
+        <path d="M2.5 12h19"/>
+      </svg>
+      <select id="language" aria-label="Language" data-i18n-aria-label="language">
+        <option lang="ja" value="ja">日本語</option>
+        <option lang="en" value="en">English</option>
+      </select>
+      <svg class="line" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+    </label>
+    <a class="circle" href="#top" aria-label="Back to top" data-i18n-aria-label="top"><svg class="line" aria-hidden="true"><use href="#arrow"/></svg></a>
+  </footer>
+</body>
+</html>

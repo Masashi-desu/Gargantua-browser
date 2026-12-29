@@ -4,7 +4,10 @@
   "scripts": {
     "icons": "node tools/export-icons.mjs",
     "doc": "node tools/docs/serve.mjs",
-    "test:doc": "node --test tools/docs/*.test.mjs"
+    "test:doc": "node --test tools/docs/*.test.mjs",
+    "icons:pages": "node tools/pages/export-icons.mjs",
+    "pages": "node tools/pages/serve.mjs",
+    "test:pages": "node --test tools/pages/*.test.mjs"
   },
   "dependencies": {
     "markdown-it": "15.2.1"
