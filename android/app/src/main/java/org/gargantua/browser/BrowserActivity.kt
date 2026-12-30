@@ -43,10 +43,50 @@ class BrowserActivity : ComponentActivity() {
     internal lateinit var broker: PlatformBroker
         private set
     internal val cloudPanel by lazy { CloudPanel(this, model) }
+    private val syncCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        cloudPanel.cameraPermission(it)
+    }
+    internal fun requestSyncCamera() = syncCamera.launch(android.Manifest.permission.CAMERA)
     private val cloudFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) model.submit { cloud.addTree(uri); screen?.cloudPanel?.show() }
     }
     internal fun chooseCloudFolder() { cloudFolder.launch(null) }
+    private var pendingConnect: (() -> Unit)? = null
+    private val networkPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        val next = pendingConnect
+        pendingConnect = null
+        if (allowed && model.ready && !model.profile.privateMode) next?.invoke()
+        else if (!allowed) notice("PC に接続するにはローカルネットワークへのアクセスを許可してください。")
+    }
+
+    internal fun withNetworkPermission(action: () -> Unit) {
+        if (!model.ready || model.profile.privateMode) return
+        if (android.os.Build.VERSION.SDK_INT >= 37 &&
+            checkSelfPermission(android.Manifest.permission.ACCESS_LOCAL_NETWORK) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            pendingConnect = action
+            networkPermission.launch(android.Manifest.permission.ACCESS_LOCAL_NETWORK)
+        } else action()
+    }
+
+    internal fun deviceFolders() = panels.devices()
+
+    internal val deviceCommands = DeviceCommands(this)
+    internal fun updateFileProgress() {
+        if (::local.isInitialized) local.updateProgress()
+    }
+
+    private var choosingFor: String? = null
+    private val localFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val target = choosingFor
+        choosingFor = null
+        if (uri != null && target != null) model.submit {
+            if (active?.tab?.id == target) files.choose(uri)
+        }
+    }
+    internal fun chooseLocalFolder() {
+        choosingFor = model.active?.tab?.id
+        localFolder.launch(null)
+    }
     private var localHome: android.webkit.WebView? = null
     private val panels by lazy { BrowserPanels(this, model) }
     private val wide get() = resources.configuration.screenWidthDp >= 720
@@ -82,26 +122,31 @@ class BrowserActivity : ComponentActivity() {
     }
     private fun padded(view: View, x: Int, y: Int) = view.setPadding(dp(x), dp(y), dp(x), dp(y))
     private lateinit var bar: LinearLayout
-    private lateinit var tools: LinearLayout
+    private var tools: LinearLayout? = null
     private lateinit var side: LinearLayout
     private lateinit var home: LinearLayout
     private lateinit var welcome: ScrollView
     private lateinit var page: GeckoView
+    private lateinit var local: LocalFileView
     private lateinit var error: TextView
     private lateinit var progress: ProgressBar
     private lateinit var address: EditText
     private lateinit var bookmark: ImageButton
+    private lateinit var settings: ImageButton
     private lateinit var reload: ImageButton
     private lateinit var profile: ImageButton
     private lateinit var back: ImageButton
+    private lateinit var up: ImageButton
     private lateinit var forward: ImageButton
     private lateinit var tabs: TextView
     private var lastProfile: String? = null
     private var lastTab: String? = null
+    private var lastPath: LocalPath? = null
     private var lastSnapshot: Snapshot? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        choosingFor = savedInstanceState?.getString("choosingFor")
         broker = PlatformBroker(this, model)
         addOnTrimMemoryListener { level ->
             if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
@@ -124,11 +169,19 @@ class BrowserActivity : ComponentActivity() {
         root.addView(body, LayoutParams(0, MATCH_PARENT, 1f))
         bar = row().also { padded(it, 4, 5) }
         profile = tool("プロフィール", R.drawable.ic_profile) { profiles() }
-        bar.addView(profile)
+        up = tool("上のフォルダ", R.drawable.ic_up) { model.submit { files.path?.parent?.let { files.open(it) } } }
+        up.isVisible = false
+        back = tool("戻る", R.drawable.ic_back) { model.submit { files.back() } }
+        forward = tool("進む", R.drawable.ic_forward) { model.submit { files.forward() } }
+        if (wide) {
+            bar.addView(up)
+            bar.addView(back)
+            bar.addView(forward)
+        } else bar.addView(profile)
         val field = row().apply { background = card(24) }
         address = EditText(this).apply {
             background = null
-            hint = "検索または URL を入力"
+            hint = "検索、URL またはパスを入力"
             contentDescription = "アドレス"
             setSingleLine(true)
             setSelectAllOnFocus(true)
@@ -140,23 +193,40 @@ class BrowserActivity : ComponentActivity() {
             setHintTextColor(muted)
             textSize = 16f
             padded(this, 15, 0)
+            setOnFocusChangeListener { _, focused ->
+                if (focused && model.ready) model.files.path?.takeIf { it.device != null }?.let {
+                    setText(it.address)
+                    selectAll()
+                }
+            }
             setOnEditorActionListener { _, event, key ->
                 if (event == EditorInfo.IME_ACTION_GO || key?.let {
                         it.keyCode == KeyEvent.KEYCODE_ENTER && it.action == KeyEvent.ACTION_DOWN
                     } == true) {
                     val input = text.toString().trim()
                     exitEditing()
-                    if (input.isNotEmpty() && model.ready) model.submit { address(input) }
+                    if (input.isNotEmpty() && model.ready) {
+                        if (input.startsWith("gargantua://devices/", true) && input.trimEnd('/').length > "gargantua://devices".length) {
+                            withNetworkPermission { model.submit { submitAddress(input) } }
+                        } else model.submit { submitAddress(input) }
+                    }
                     true
                 } else false
             }
         }
         field.addView(address, LayoutParams(0, dp(48), 1f))
-        reload = tool("再読み込み", R.drawable.ic_reload) { model.active?.reload() }
+        reload = tool("再読み込み", R.drawable.ic_reload) {
+            if (model.files.path != null) model.files.load() else model.active?.reload()
+        }
         field.addView(reload)
         bar.addView(field, LayoutParams(0, WRAP_CONTENT, 1f))
         bookmark = tool("お気に入りに追加", R.drawable.ic_star) { model.submit { toggleFavorite() } }
         bar.addView(bookmark)
+        settings = tool("ファイルの設定", R.drawable.ic_settings) {
+            if (model.files.path?.device != null) panels.devices() else panels.settings()
+        }
+        settings.isVisible = false
+        bar.addView(settings)
         body.addView(bar)
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
         body.addView(progress, LayoutParams(MATCH_PARENT, dp(3)))
@@ -180,18 +250,27 @@ class BrowserActivity : ComponentActivity() {
             isVisible = false
         }
         content.addView(error, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
-        tools = row().apply { setBackgroundColor(surface); padded(this, 6, 3) }
-        back = tool("戻る", R.drawable.ic_back) { model.active?.session?.goBack() }
-        forward = tool("進む", R.drawable.ic_forward) { model.active?.session?.goForward() }
+        local = LocalFileView(this)
+        content.addView(local.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         tabs = label("", 15f, ink, true).apply {
             gravity = Gravity.CENTER
             setOnClickListener { if (model.ready) panels.tabs() }
         }
-        listOf(back, forward, tool("新しいタブ", R.drawable.ic_create) { model.submit { newTab() } },
-            tabs, tool("メニュー", R.drawable.ic_more) { panels.menu() }).forEach {
-            tools.addView(it, LayoutParams(0, dp(48), 1f))
+        val menu = tool("メニュー", R.drawable.ic_more) { panels.menu() }
+        if (wide) {
+            bar.addView(tabs, LayoutParams(dp(42), dp(40)))
+            bar.addView(menu)
+        } else {
+            val newTab = tool("新しいタブ", R.drawable.ic_create) { model.submit { newTab() } }
+            tools = row().apply {
+                setBackgroundColor(surface)
+                padded(this, 6, 3)
+                for (button in listOf(up, back, forward, newTab, tabs, menu)) {
+                    addView(button, LayoutParams(0, dp(48), 1f))
+                }
+            }
+            body.addView(tools)
         }
-        body.addView(tools)
         setContentView(root)
         WindowCompat.getInsetsController(window, root).isAppearanceLightNavigationBars =
             resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
@@ -200,8 +279,9 @@ class BrowserActivity : ComponentActivity() {
             val active = model.active
             when {
                 address.hasFocus() -> { exitEditing(); render() }
+                model.files.path != null -> model.submit { files.back() }
                 active?.fullScreen == true -> active.session.exitFullScreen()
-                active?.canGoBack == true -> active.session.goBack()
+                active?.canGoBack == true -> model.submit { files.back() }
                 else -> moveTaskToBack(true)
             }
         }
@@ -254,43 +334,51 @@ class BrowserActivity : ComponentActivity() {
             if (address.hasFocus()) exitEditing()
             lastTab = current.tab.id
         }
-        if (page.session !== current.session && current.session.isOpen) {
+        val path = model.files.path
+        val web = path == null
+        if (web && page.session !== current.session && current.session.isOpen) {
             detachPage()
             page.setSession(current.session)
         }
-        val visibleURL = current.displayAddress.orEmpty()
+        val visibleURL = if (path?.device != null) {
+            listOfNotNull(model.files.network, path.item.name).joinToString(" · ")
+        } else path?.address ?: current.displayAddress.orEmpty()
         if (!address.hasFocus() && address.text.toString() != visibleURL) address.setText(visibleURL)
-        val full = current.fullScreen && current.failure == null
+        val full = web && current.fullScreen && current.failure == null
+        val loading = web && current.loading
         bar.isVisible = !full
-        tools.isVisible = !full
+        tools?.isVisible = !full
         if (wide) (side.parent as View).isVisible = !full
-        progress.visibility = if (full) View.GONE else if (current.loading) View.VISIBLE else View.INVISIBLE
-        reload.isVisible = current.loading || visibleURL.isNotBlank()
-        reload.setImageResource(if (current.loading) R.drawable.ic_stop else R.drawable.ic_reload)
-        reload.contentDescription = if (current.loading) "停止" else "再読み込み"
+        progress.visibility = if (full || !web) View.GONE else if (loading) View.VISIBLE else View.INVISIBLE
+        reload.isVisible = loading || visibleURL.isNotBlank()
+        reload.setImageResource(if (loading) R.drawable.ic_stop else R.drawable.ic_reload)
+        reload.contentDescription = if (loading) "停止" else "再読み込み"
+        settings.isVisible = !web
+        bookmark.isVisible = web && current.committed != null && !privateMode
         val saved = model.favorites.any { it.url == current.committed }
-        bookmark.isEnabled = current.committed != null && !model.profile.privateMode
-        bookmark.alpha = if (bookmark.isEnabled) 1f else 0.35f
         bookmark.contentDescription = if (saved) "お気に入りから削除" else "お気に入りに追加"
         bookmark.setImageResource(if (saved) R.drawable.ic_bookmarked else R.drawable.ic_star)
         bookmark.imageTintList = ColorStateList.valueOf(if (saved) accent else ink)
-        back.isEnabled = current.canGoBack
-        forward.isEnabled = current.canGoForward
+        up.isVisible = !web
+        up.isEnabled = path?.parent != null
+        up.alpha = if (up.isEnabled) 1f else 0.35f
+        back.isEnabled = !web || current.canGoBack
+        forward.isEnabled = model.files.canGoForward || (web && current.canGoForward)
         back.alpha = if (back.isEnabled) 1f else 0.35f
         forward.alpha = if (forward.isEnabled) 1f else 0.35f
         tabs.text = getString(R.string.tab_count, model.tabs.size)
         tabs.contentDescription = "タブ " + tabs.text + " 件"
         tabs.background = card(12, (accent and 0x00ffffff) or 0x16000000)
         tabs.setTextColor(accent)
-        error.isVisible = current.failure != null
+        error.isVisible = web && current.failure != null
         if (error.isVisible) error.text = getString(R.string.load_failed, current.failure)
-        welcome.isVisible = current.committed == null && !current.loading && !error.isVisible
-        page.isVisible = !welcome.isVisible && !error.isVisible
-        if (lastSnapshot !== model.state) {
-            lastSnapshot = model.state
-            buildHome()
-            if (wide) buildSidebar()
-        }
+        welcome.isVisible = web && current.committed == null && !loading && !error.isVisible
+        page.isVisible = web && !welcome.isVisible && !error.isVisible
+        local.render()
+        if (wide && (lastSnapshot !== model.state || lastPath != path)) buildSidebar()
+        if (lastSnapshot !== model.state) buildHome()
+        lastSnapshot = model.state
+        lastPath = path
     }
 
     private fun shortcut(name: String, icon: Int, action: () -> Unit) = column().apply {
@@ -368,10 +456,17 @@ class BrowserActivity : ComponentActivity() {
         side.addView(item("＋  新しいタブ", null) { model.submit { newTab() } })
         side.addView(label("タブ", 14f, muted, true).apply { padded(this, 8, 12) })
         for (tab in model.tabs) {
-            side.addView(item(tab.title.ifBlank { "新しいタブ" }, tab.url, model.active?.tab?.id == tab.id) {
+            val path = model.files.location(tab.id)
+            side.addView(item(path?.item?.name ?: tab.title.ifBlank { "新しいタブ" },
+                path?.address ?: tab.url, model.active?.tab?.id == tab.id) {
                 model.submit { selectTab(tab.id) }
             })
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("choosingFor", choosingFor)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onStart() {
@@ -386,6 +481,7 @@ class BrowserActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        deviceCommands.close()
         model.detach(this)
         panels.close()
         cloudPanel.close()

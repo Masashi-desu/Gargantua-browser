@@ -20,7 +20,7 @@ import java.io.InputStream
 /** A picker answer is valid for exactly one tab, document and activity instance. */
 internal class PlatformBroker(private val activity: BrowserActivity, private val model: BrowserModel) {
     private data class Target(val page: EngineSession, val navigationId: String = page.navigationId)
-    private fun valid(target: Target) = model.active === target.page && target.page.navigationId == target.navigationId &&
+    private fun valid(target: Target) = model.files.path == null && model.active === target.page && target.page.navigationId == target.navigationId &&
         model.screen === activity && !activity.isFinishing && !activity.isDestroyed
 
     private data class Upload(

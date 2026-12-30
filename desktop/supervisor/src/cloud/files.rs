@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use tempfile::NamedTempFile;
 
 const MAX: u64 = 20 * 1024 * 1024;
-const PROVIDER: &str = "同期フォルダを確認してください";
+pub(super) const PROVIDER: &str = "同期フォルダを確認してください";
 const CHANGED: &str = "競合を検出しました。次回再試行します";
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -12,15 +12,20 @@ pub(super) fn safe_dir(path: &Path) -> bool {
     path.is_absolute() && path.parent().is_some() && !path.is_symlink() && path.is_dir()
 }
 
-fn load(path: &Path) -> Result<String> {
+pub(super) fn load(path: &Path) -> Result<String> {
     let meta = fs::symlink_metadata(path).map_err(|_| PROVIDER)?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX {
+    let limit = if path.extension().is_some_and(|e| e == "gfd") {
+        16 * 1024
+    } else {
+        MAX
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > limit {
         return Err(PROVIDER);
     }
     let mut bytes = String::new();
     fs::File::open(path)
         .map_err(|_| PROVIDER)?
-        .take(MAX + 1)
+        .take(limit + 1)
         .read_to_string(&mut bytes)
         .map_err(|_| PROVIDER)?;
     if bytes.len() as u64 != meta.len() {
@@ -29,36 +34,37 @@ fn load(path: &Path) -> Result<String> {
     Ok(bytes)
 }
 
-fn files(root: &Path, prefix: &str, filename: &str) -> Result<Vec<String>> {
+pub(super) fn valid_name(name: &str, extension: &str) -> bool {
+    name.strip_prefix("gargantua-")
+        .and_then(|s| s.strip_suffix(extension))
+        .and_then(|s| s.split_once('-'))
+        .is_some_and(|(vault, id)| {
+            vault.len() == 32
+                && vault.bytes().all(|b| b.is_ascii_hexdigit())
+                && Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id)
+        })
+}
+
+pub(super) fn files(root: &Path, prefix: &str, filename: &str) -> Result<Vec<String>> {
     if !safe_dir(root) {
         return Err(PROVIDER);
     }
     let mut names = Vec::new();
-    let mut other = false;
+    let extension = if filename.ends_with(".gfd") {
+        ".gfd"
+    } else {
+        ".gcs"
+    };
     for entry in fs::read_dir(root).map_err(|_| PROVIDER)? {
         let Ok(name) = entry.map_err(|_| PROVIDER)?.file_name().into_string() else {
             continue;
         };
-        if let Some(suffix) = name
-            .strip_prefix("gargantua-")
-            .and_then(|s| s.strip_suffix(".gcs"))
-            && let Some((vault, id)) = suffix.split_once('-')
-            && vault.len() == 32
-            && vault.bytes().all(|b| b.is_ascii_hexdigit())
-            && Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id)
-        {
-            if name.starts_with(prefix) {
-                names.push(name);
-                if names.len() > 64 {
-                    return Err("同期ファイルが多すぎます");
-                }
-            } else {
-                other = true;
+        if valid_name(&name, extension) && name.starts_with(prefix) {
+            names.push(name);
+            if names.len() > 64 {
+                return Err("同期ファイルが多すぎます");
             }
         }
-    }
-    if names.is_empty() && other {
-        return Err("別の同期キーのファイルがあります");
     }
     if names.len() == 64 && !names.iter().any(|n| n == filename) {
         return Err("同期ファイルが多すぎます");
@@ -67,7 +73,7 @@ fn files(root: &Path, prefix: &str, filename: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
-fn save(path: &Path, payload: &str, previous: Option<&str>) -> Result<()> {
+pub(super) fn save(path: &Path, payload: &str, previous: Option<&str>) -> Result<()> {
     let root = path.parent().filter(|p| safe_dir(p)).ok_or(PROVIDER)?;
     let mut tmp = NamedTempFile::new_in(root).map_err(|_| PROVIDER)?;
     tmp.write_all(payload.as_bytes()).map_err(|_| PROVIDER)?;
@@ -85,9 +91,39 @@ fn save(path: &Path, payload: &str, previous: Option<&str>) -> Result<()> {
 
 #[derive(Default)]
 pub(super) struct Report {
+    pub links: pairing::Links,
     pub errors: BTreeMap<Uuid, &'static str>,
     pub library: Value,
+    pub devices: Devices,
+    pub device_issue: bool,
     pub homes: BTreeMap<Uuid, Value>,
+}
+
+fn exchange(
+    root: &Path,
+    prefix: &str,
+    own: &str,
+    mut params: Value,
+    call: &mut impl FnMut(&'static str, Value) -> Result<Value>,
+) -> Result<()> {
+    let mut cards = Vec::new();
+    let mut previous = None;
+    for name in files(root, prefix, own)? {
+        let payload = load(&root.join(&name))?;
+        if name == own {
+            previous = Some(payload.clone());
+        }
+        cards.push(json!({"fileName":name,"payload":payload}));
+    }
+    params["files"] = Value::Array(cards);
+    let output = call("sync.files.exchange", params)?;
+    if output["fileName"] != own {
+        return Err(CHANGED);
+    }
+    if let Some(payload) = output["payload"].as_str() {
+        save(&root.join(own), payload, previous.as_deref())?;
+    }
+    Ok(())
 }
 
 pub(super) fn cycle(
@@ -95,17 +131,69 @@ pub(super) fn cycle(
     key: &str,
     call: &mut impl FnMut(&'static str, Value) -> Result<Value>,
 ) -> Result<Report> {
-    let mut report = Report::default();
-    let mut ready = Vec::new();
     let params = json!({"key":key,"sections":options.sections,
-        "deviceName":format!("{} {}", if cfg!(windows){"Windows"}else{"Linux"}, &options.device.to_string()[..4])});
+        "deviceName":options.name()});
+    let identity = call("sync.identity", params.clone())?;
+    let mut report = Report {
+        links: pairing::Links::get(key, call)?,
+        ..Report::default()
+    };
+    let mut targets = Vec::new();
+    for folder in &options.folders {
+        match report.links.exchange(&folder.path, key, call) {
+            Ok(true) => targets.push(folder),
+            Ok(false) => (),
+            Err(reason) => {
+                report.errors.insert(folder.id, reason);
+                if report.links.client.is_none() {
+                    targets.push(folder);
+                }
+            }
+        }
+    }
+    for link in report.links.channels() {
+        let mut args = params.clone();
+        if let Some(id) = link {
+            args["link"] = json!(id);
+        }
+        transfer(&targets, args, &mut report, call)?;
+    }
+    if identity["fileExchange"] == true {
+        report.devices = Devices::from_core(call("sync.files.state", params.clone())?)?;
+    }
+    report.library = call("sync.library", params.clone())?;
+    for home in report.library["homes"].as_array().into_iter().flatten() {
+        let Ok(profile) = serde_json::from_value::<Uuid>(home["profileId"].clone()) else {
+            continue;
+        };
+        if let Some(version) = options.approved.get(&profile)
+            && home["version"] == *version
+        {
+            let mut args = params.clone();
+            args["profileId"] = json!(profile);
+            args["version"] = json!(version);
+            if let Ok(data) = call("sync.home", args) {
+                report.homes.insert(profile, data);
+            }
+        }
+    }
+    Ok(report)
+}
+
+fn transfer(
+    targets: &[&Folder],
+    params: Value,
+    report: &mut Report,
+    call: &mut impl FnMut(&'static str, Value) -> Result<Value>,
+) -> Result<()> {
+    let mut ready = Vec::new();
     let identity = call("sync.identity", params.clone())?;
     let filename = identity["fileName"].as_str().ok_or(PROVIDER)?;
     let prefix = identity["prefix"].as_str().ok_or(PROVIDER)?;
     if filename.contains(['/', '\\']) {
         return Err(PROVIDER);
     }
-    for folder in &options.folders {
+    for folder in targets {
         let mut collect = || -> Result<_> {
             let mut own = None;
             for name in files(&folder.path, prefix, filename)? {
@@ -132,7 +220,7 @@ pub(super) fn cycle(
         if file["fileName"] != filename {
             return Err(CHANGED);
         }
-        for (target, own) in ready {
+        for (target, own) in &ready {
             if own.as_ref().is_some_and(|(_, v)| v == &file["version"]) {
                 continue;
             }
@@ -145,23 +233,15 @@ pub(super) fn cycle(
             }
         }
     }
-    report.library = call("sync.library", params.clone())?;
-    for home in report.library["homes"].as_array().into_iter().flatten() {
-        let Ok(profile) = serde_json::from_value::<Uuid>(home["profileId"].clone()) else {
-            continue;
-        };
-        if let Some(version) = options.approved.get(&profile)
-            && home["version"] == *version
-        {
-            let mut args = params.clone();
-            args["profileId"] = json!(profile);
-            args["version"] = json!(version);
-            if let Ok(data) = call("sync.home", args) {
-                report.homes.insert(profile, data);
+    if identity["fileExchange"] == true {
+        let own = format!("{}.gfd", filename.strip_suffix(".gcs").ok_or(PROVIDER)?);
+        for (target, _) in ready {
+            if exchange(&target.path, prefix, &own, params.clone(), call).is_err() {
+                report.device_issue = true;
             }
         }
     }
-    Ok(report)
+    Ok(())
 }
 
 #[cfg(test)]

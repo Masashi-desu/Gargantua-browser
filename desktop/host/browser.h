@@ -3,8 +3,23 @@
 #include "include/cef_client.h"
 #include "include/views/cef_browser_view_delegate.h"
 
+#include <vector>
+
 namespace gargantua {
 bool WebURL(const std::string& url);
+
+// Position zero is the original web page. Local state never enters session events.
+struct LocalFiles {
+  std::vector<std::string> paths;
+  size_t position = 0;
+  std::string title, parent;
+  bool file = false;
+  bool show_hidden = false;
+  uint64_t revision = 0;
+  Ref<CefBrowserView> view;
+  bool active() const { return position != 0; }
+  bool forward() const { return position < paths.size(); }
+};
 
 class Page final : public CefClient, public CefBrowserViewDelegate, public CefLifeSpanHandler,
                    public CefRequestHandler, public CefDisplayHandler, public CefLoadHandler,
@@ -20,7 +35,11 @@ class Page final : public CefClient, public CefBrowserViewDelegate, public CefLi
   Ref<CefBrowser> browser;
   const std::string id;
   std::string url, title, deferred;
-  const std::string& Address() const { return deferred.empty() ? url : deferred; }
+  LocalFiles files;
+  const std::string& Address() const {
+    if (files.active()) return files.paths[files.position - 1];
+    return deferred.empty() ? url : deferred;
+  }
   bool loading = false;
   bool failed = false;
   bool back = false;

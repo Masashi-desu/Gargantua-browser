@@ -37,6 +37,8 @@ const FEATURES: &[&str] = &[
     "route.open",
     "recovery.v1",
     "sync.v1",
+    "sync.pair.v2",
+    "sync.files.v1",
 ];
 const MIN_FRAME: usize = 1024;
 const MAX_CHANGES: usize = 128;
@@ -104,6 +106,7 @@ struct Context<'a> {
 
 pub struct Runtime {
     store: Store,
+    files: sync::FileSharing,
     active: Active,
     connection: Option<Uuid>,
     max_frame: usize,
@@ -114,6 +117,7 @@ impl Runtime {
         let revision = store.transact(|db| db.setting::<u64>("revision"))?;
         Ok(Self {
             store,
+            files: sync::FileSharing::default(),
             active: Active {
                 revision,
                 ..Active::default()
@@ -171,7 +175,7 @@ impl Runtime {
         if req.method == "system.status" {
             return Ok(json!({"connectionId":connection,"revision":self.active.revision}));
         }
-        // A sync response can contain a recovery key, plaintext home, or ciphertext.
+        // A sync response can contain a device key, plaintext home, or ciphertext.
         // Neither the response nor a digest of the input belongs in the operation log.
         if req.method.starts_with("sync.") && req.meta.idempotency_key.is_some() {
             return Err(Fault::denied());
@@ -181,6 +185,20 @@ impl Runtime {
             && req.meta.idempotency_key.is_none()
         {
             return Err(Fault::conflict(self.active.revision));
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if matches!(
+            req.method.as_str(),
+            "sync.pair.approve" | "sync.pair.revoke"
+        ) {
+            return self
+                .files
+                .change_link(&mut self.store, &req.method, &req.params);
+        }
+        if req.method.starts_with("sync.files.") {
+            return self
+                .files
+                .request(&mut self.store, &req.method, &req.params);
         }
         let mut active = self.active.clone();
         let result = self.store.transact(|db| {
@@ -275,6 +293,7 @@ impl Context<'_> {
                 })
             }
             "address.parse" => encode(domain::address(string(&p["text"])?)?),
+            "address.resolve" => encode(domain::native_address(string(&p["text"])?)?),
             "database.configuration" => self.db.configuration(),
             "database.overview" => self.db.overview(decode(&p["profileId"])?),
             "state.snapshot" | "state.window" | "state.changes" | "state.seed"

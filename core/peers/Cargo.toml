@@ -1,0 +1,33 @@
+[package]
+name = "gargantua-peers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gargantua-contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+sha2.workspace = true
+snow = { version = "0.10.3", default-features = false, features = ["std", "use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+base64 = "0.22.1"
+cap-std = "4.0.3"
+cap-fs-ext = "4.0.3"
+if-addrs = "0.16"
+fs4 = { version = "1.1.1", default-features = false }
+trash2 = "5.8.0"
+
+[target.'cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))'.dependencies]
+libc.workspace = true
+rustix = { version = "1.1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+renamore = "0.3.2"
+
+[dev-dependencies]
+tempfile.workspace = true

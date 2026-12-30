@@ -23,6 +23,10 @@ struct LibraryPanel: View {
                 case .downloads: downloadList
                 case .settings: settingsPage
                 case .routing: rules
+                case .devices:
+                    if let sync = browser.cloud, !browser.isPrivate {
+                        DeviceFolders(browser: browser, sync: sync)
+                    }
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -190,6 +194,10 @@ struct LibraryPanel: View {
 
     private var settingsPage: some View {
         Form {
+            Section("ローカルファイル") {
+                Toggle("隠しファイルを表示", isOn: $browser.showsHidden)
+                    .accessibilityIdentifier("files.showHidden")
+            }
             if let value = Binding($settings) {
                 Section("プロフィール") {
                     TextField("名前", text: value.name)

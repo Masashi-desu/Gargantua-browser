@@ -20,6 +20,7 @@ inline std::string Text(Dict value, const char* key) {
   return value ? value->GetString(key).ToString() : std::string();
 }
 void OnUI(std::function<void()> action, int delay_ms = 0);
+void OnFileThread(std::function<void()> action);
 
 class Connection final : public std::enable_shared_from_this<Connection> {
  public:

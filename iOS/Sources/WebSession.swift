@@ -126,15 +126,18 @@ final class WebSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
         if action.targetFrame?.isMainFrame == false { return .allow }
         guard let url = action.request.url, Self.canOpen(url) else { return .cancel }
         if action.targetFrame == nil {
-            if action.navigationType == .linkActivated, owner?.page === self {
+            if action.navigationType == .linkActivated, owner?.visiblePage === self {
                 owner?.run { [weak self] in
-                    guard let self, !stopped, owner?.page === self else { return }
+                    guard let self, !stopped, owner?.visiblePage === self else { return }
                     try await owner?.newTab(url: url)
                 }
             }
             return .cancel
         }
         if action.shouldPerformDownload { return .download }
+        if action.navigationType != .reload, owner?.visiblePage === self {
+            owner?.clearFiles(tab.id)
+        }
         nextReplay = action.request.httpMethod == "GET" && action.request.httpBody == nil &&
             action.request.httpBodyStream == nil && action.navigationType != .formSubmitted &&
             action.navigationType != .formResubmitted ? .safeGET : .prohibited
@@ -175,7 +178,7 @@ final class WebSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
         guard !stopped, self.navigation === navigation, let url = webView.url, Self.canOpen(url) else { return }
         committedURL = url
         title = webView.title ?? url.host ?? ""
-        if owner?.page === self, owner?.editing == false { owner?.address = url.absoluteString }
+        if owner?.visiblePage === self, owner?.editing == false { owner?.address = url.absoluteString }
         publish(.interactive)
     }
 
@@ -249,7 +252,7 @@ final class WebSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
     }
 
     private func isCurrent(_ document: UUID) -> Bool {
-        !stopped && navigationID == document && owner?.page === self && owner?.panel == nil &&
+        !stopped && navigationID == document && owner?.visiblePage === self && owner?.panel == nil &&
             committedURL != nil && committedURL == view.url && UIApplication.shared.applicationState == .active
     }
 
@@ -261,7 +264,7 @@ final class WebSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
     }
 
     private func ask(title: String, detail: String, button: String) async -> Bool {
-        guard !stopped, owner?.page === self, owner?.panel == nil, prompt == nil,
+        guard !stopped, owner?.visiblePage === self, owner?.panel == nil, prompt == nil,
               UIApplication.shared.applicationState == .active else { return false }
         let dialog = Prompt(title: title, detail: detail, button: button)
         return await withCheckedContinuation { continuation in
@@ -313,7 +316,7 @@ final class WebSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String) async -> URL? {
-        guard !stopped, !profile.isEphemeral, prompt == nil, owner?.page === self,
+        guard !stopped, !profile.isEphemeral, prompt == nil, owner?.visiblePage === self,
               let url = response.url, Self.canOpen(url) else {
             owner?.message = "通常プロフィールの表示中のタブでダウンロードしてください。"
             return nil
@@ -322,7 +325,7 @@ final class WebSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
         let document = navigationID
         let approved = await ask(title: "このファイルを保存しますか？",
                                  detail: "\(url.host ?? "")\n\(name)", button: "ダウンロード")
-        guard approved, !stopped, owner?.page === self, document == navigationID else { return nil }
+        guard approved, !stopped, owner?.visiblePage === self, document == navigationID else { return nil }
         let id = DownloadID()
         let directory = downloadRoot.appending(path: profile.id.description).appending(path: id.description)
         do {
@@ -334,7 +337,7 @@ final class WebSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
                 totalBytes: response.expectedContentLength < 0 ? nil : response.expectedContentLength
             )
             try await connection.perform("download.save", ["value": .init(record)])
-            guard !stopped, owner?.page === self, document == navigationID else {
+            guard !stopped, owner?.visiblePage === self, document == navigationID else {
                 var cancelled = record
                 cancelled.state = .cancelled
                 try await connection.perform("download.save", ["value": .init(cancelled)])

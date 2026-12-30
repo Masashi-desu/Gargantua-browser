@@ -23,7 +23,7 @@ internal class CloudIssue(message: String) : Exception(message)
 internal fun cloudError(error: Exception): String = when (error) {
     is CloudIssue -> error.message.orEmpty()
     is CoreFailure -> when (error.kind) {
-        "InvalidSyncKey" -> "同期キーを確認してください。"
+        "InvalidSyncKey" -> "管理 PC でこの端末の登録を確認してください。"
         "SyncTooLarge", "FrameTooLarge" -> "データの上限を超えました。同期項目を減らしてください。"
         else -> "同期ファイルを検証できません。上書きせずに停止しました。"
     }
@@ -44,7 +44,7 @@ internal data class CloudSettings(
     val enabled: Boolean = false, val key: String? = null, val name: String = "Android " + uuid().take(4),
     val sections: Set<String> = syncCategories.keys - "home", val targets: List<CloudTarget> = emptyList()
 ) {
-    fun encode() = fields("enabled" to enabled, "key" to key, "name" to name,
+    fun encode() = fields("enabled" to enabled, "registrationKey" to key, "name" to name,
         "sections" to JSONArray(sections.toList()), "targets" to JSONArray(targets.map { it.json() })).toString()
     override fun toString() = "CloudSettings(enabled=$enabled)"
 
@@ -52,11 +52,12 @@ internal data class CloudSettings(
         fun decode(text: String): CloudSettings {
             val data = JSONObject(text)
             val sections = data.getJSONArray("sections")
-            return CloudSettings(data.getBoolean("enabled"), data.text("key"), data.getString("name"),
+            val key = data.text("registrationKey")?.takeIf { it.startsWith("M2-") }
+            return CloudSettings(key != null && data.getBoolean("enabled"), key, data.getString("name"),
                 (0 until sections.length()).map { sections.getString(it) }.toSet(),
                 data.getJSONArray("targets").objects().map {
                     CloudTarget(it.getString("id"), it.getString("label"), it.getString("location"),
-                        it.text("user"), it.text("password"), it.getLong("completed"))
+                        it.text("user"), it.text("password"), if (key == null) 0 else it.getLong("completed"))
                 })
         }
     }

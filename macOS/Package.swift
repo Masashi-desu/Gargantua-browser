@@ -17,6 +17,7 @@ let package = Package(
         .library(name: "GargantuaBridge", targets: ["GargantuaBridge"]),
         .library(name: "GargantuaSync", targets: ["GargantuaSync"]),
         .library(name: "GargantuaCore", targets: ["GargantuaCore"]),
+        .library(name: "GargantuaFiles", targets: ["GargantuaFiles"]),
         .library(name: "GargantuaData", targets: ["GargantuaData"]),
         .library(name: "GargantuaEngine", targets: ["GargantuaEngine"]),
         .library(name: "GargantuaNetworkService", targets: ["GargantuaNetworkService"]),
@@ -37,6 +38,7 @@ let package = Package(
         ]),
         .target(name: "GargantuaSync", dependencies: ["GargantuaBridge", "GargantuaCore"]),
         .target(name: "GargantuaCore", dependencies: ["GargantuaBridge"]),
+        .target(name: "GargantuaFiles"),
         .target(
             name: "GargantuaData",
             dependencies: ["GargantuaCore", "GargantuaBridge"]
@@ -73,6 +75,7 @@ let package = Package(
         .executableTarget(
             name: "GargantuaApp",
             dependencies: [
+                "GargantuaFiles",
                 "GargantuaCore", "GargantuaData", "GargantuaEngine", "GargantuaRuntime", "GargantuaWebKit", "GargantuaSync",
                 "GargantuaNetworkService", "GargantuaAutomation",
                 "GargantuaDashboard", "GargantuaExtensions", "GargantuaWorkspace",

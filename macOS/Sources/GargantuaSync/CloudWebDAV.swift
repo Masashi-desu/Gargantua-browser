@@ -69,7 +69,7 @@ struct CloudWebDAV: CloudTransport {
             case (_, 409), (_, 412), (_, 423): throw SyncError.conflict
             default: throw SyncError.transport
             }
-            let limit = method == "GET" ? CloudFile.maxSize : 1024 * 1024
+            let limit = method == "GET" ? CloudFile.limit(name ?? "") : 1024 * 1024
             guard response.expectedContentLength <= limit else { throw SyncError.tooLarge }
             var result = Data()
             for try await byte in bytes {

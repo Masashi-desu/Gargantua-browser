@@ -44,6 +44,30 @@ fn helper(action: &str, input: &str) -> Result<String> {
 pub(super) fn key(settings: &Settings) -> Result<String> {
     helper("read", &settings.account.ok_or(ACCOUNT)?.to_string())
 }
+
+/// The CEF host only requests a dialog. Neither the secret nor the QR
+/// pixels go back to that host, its renderer or the settings file.
+pub(super) fn confirm(prompt: &str) -> Result<()> {
+    helper("confirm", prompt).map(|_| ())
+}
+
+pub(super) fn show(
+    secret: &str,
+    qr: bool,
+    call: &mut impl FnMut(&'static str, Value) -> Result<Value>,
+) -> Result<()> {
+    confirm(
+        "端末の登録コードを表示しますか？ 発行から 10 分間、1 台のみ登録できます。申請が届いたらクラウド同期メニューで確認コードを照合してください。",
+    )?;
+    let data = call("sync.key.qr", json!({"key":secret}))?;
+    if qr {
+        helper("qr", data["modules"].as_str().ok_or(ERROR)?)?;
+    } else {
+        helper("show", data["code"].as_str().ok_or(ERROR)?)?;
+    }
+    Ok(())
+}
+
 pub(super) fn edit(
     action: Action,
     mut settings: Settings,
@@ -81,7 +105,7 @@ pub(super) fn edit(
         Action::Enable => {
             helper(
                 "confirm",
-                "選択したすべての同期先と通常プロフィールのデータを暗号化して統合します。ほかの端末に参加するときは先にキーを入力してください。同期を開始しますか？",
+                "PC で承認した端末と通常プロフィールのデータを暗号化して同期します。別の PC に参加するときは先に登録コードを入力してください。同期を開始しますか？",
             )?;
             if settings.account.is_none() {
                 new_key = Some(
@@ -99,18 +123,21 @@ pub(super) fn edit(
             settings.enabled = false;
         }
         Action::Pair => {
-            let key = helper("pair", "")?;
-            call("sync.identity", json!({"key":key}))?;
+            if settings.account.is_some()
+                && !pairing::Links::get(&key(&settings)?, call)?.can_join()
+            {
+                return Err("端末を管理している PC のキーは置き換えられません");
+            }
+            let entry = helper("pair", "")?;
+            let key = call(
+                "sync.key.join",
+                json!({"code":entry,"deviceName":settings.name()}),
+            )?["key"]
+                .as_str()
+                .ok_or(ERROR)?
+                .to_owned();
             settings.approved.clear();
             new_key = Some(key);
-        }
-        Action::Show => {
-            helper(
-                "confirm",
-                "同期キーを表示しますか？ このキーを他人に見せないでください。",
-            )?;
-            helper("show", &key(&settings)?)?;
-            return Ok(settings);
         }
         Action::Remove(id) => {
             helper(
@@ -139,7 +166,12 @@ pub(super) fn edit(
         Action::Reset(id) => {
             settings.approved.remove(&id);
         }
-        Action::Sync => return Err(ERROR),
+        Action::Sync
+        | Action::Devices(_)
+        | Action::Show
+        | Action::ShowQr
+        | Action::EditLink(_)
+        | Action::ViewLinks => return Err(ERROR),
     }
     if let Some(key) = new_key {
         let id = Uuid::new_v4();
@@ -156,4 +188,80 @@ pub(super) fn edit(
         settings.store(file)?;
     }
     Ok(settings)
+}
+
+pub(super) fn devices(
+    edit: DeviceAction,
+    settings: &Settings,
+    call: &mut impl FnMut(&'static str, Value) -> Result<Value>,
+) -> Result<Devices> {
+    let secret = key(settings)?;
+    let mut params = json!({"key":secret,"deviceName":format!("{} {}", if cfg!(windows){"Windows"}else{"Linux"}, &settings.device.to_string()[..4])});
+    let method = match edit {
+        DeviceAction::Configure(enabled) => {
+            if enabled {
+                helper(
+                    "confirm",
+                    "端末名、公開鍵、共有中の LAN・VPN 接続先を暗号化して同期します。相手ごとに利用範囲を選べます。共有機能をオンにしますか？",
+                )?;
+                call("sync.identity", params.clone())?;
+            }
+            params["enabled"] = json!(enabled);
+            "sync.files.configure"
+        }
+        DeviceAction::Trust(peer) => {
+            helper(
+                "confirm",
+                &format!(
+                    "「{}」を自分の端末として登録しますか？ 確認コード {} を相手の画面と照合してください。ホーム全体の書類を読み取り、追加・上書き・名前変更・移動・ゴミ箱への移動ができます。今後追加されるファイルや個人情報も対象です。隠し項目・リンク・一部の鍵ファイルなどは除外します。再起動後も再確認せずに接続できます。紛失時はこの端末のアクセスを解除してください。",
+                    peer.name, peer.id
+                ),
+            )?;
+            params["peer"] = json!(peer.id);
+            params["home"] = json!(true);
+            params["writable"] = json!(true);
+            "sync.files.trust"
+        }
+        DeviceAction::Forget(peer) => {
+            params["peer"] = json!(peer.id);
+            "sync.files.forget"
+        }
+        DeviceAction::Share {
+            peer,
+            home,
+            writable,
+        } => {
+            let access = if writable {
+                "読み書き（上書き・名前変更・移動・ゴミ箱への移動を含む）"
+            } else {
+                "読み取りのみ"
+            };
+            params["writable"] = json!(writable);
+            let scope = if home {
+                params["home"] = json!(true);
+                "ホームフォルダ全体（書類、デスクトップ、ダウンロードなど）".to_string()
+            } else {
+                let selected = helper("share-folder", "")?;
+                if selected.chars().any(char::is_control) || !Path::new(&selected).is_absolute() {
+                    return Err(CONFIG);
+                }
+                params["path"] = json!(selected);
+                format!("フォルダ「{selected}」")
+            };
+            helper(
+                "confirm",
+                &format!(
+                    "確認コード {} を相手の端末と照合してください。「{}」に{scope}の{access}を許可しますか？ Gargantua を終了するまで、今後追加されるファイルも読み取り・保存できます。隠し項目、AppData、リンク、代表的な鍵ファイルなどを除外しますが、通常の書類の個人情報やパスワードも読めます。",
+                    peer.id, peer.name
+                ),
+            )?;
+            params["peer"] = json!(peer.id);
+            "sync.files.grant"
+        }
+        DeviceAction::Revoke(id) => {
+            params["id"] = json!(id);
+            "sync.files.revoke"
+        }
+    };
+    Devices::from_core(call(method, params)?)
 }

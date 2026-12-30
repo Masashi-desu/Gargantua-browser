@@ -40,7 +40,7 @@ internal class CoreBridge(private val database: File) {
                 val hello = send("system.hello", fields(
                     "nonce" to nonce, "minVersion" to 1, "maxVersion" to 1,
                     "requiredFeatures" to JSONArray(listOf("browser.v1", "surface.generations", "operations",
-                        "route.choices", "route.open", "media.one-use", "profiles.private", "recovery.v1", "sync.v1"))
+                        "route.choices", "route.open", "media.one-use", "profiles.private", "recovery.v1", "sync.v1", "sync.pair.v2"))
                 )) as JSONObject
                 check(hello.getString("nonce") == nonce && hello.getInt("version") == 1)
                 Unit

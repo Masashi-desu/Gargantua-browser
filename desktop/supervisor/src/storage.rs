@@ -7,10 +7,33 @@ use uuid::Uuid;
 
 /// Only storage previously marked by this supervisor is eligible for cleanup.
 const MARK: &str = ".gargantua-profile";
+const SHOW_HIDDEN: &str = "ShowHiddenFiles";
+
+// A device preference, outside of profile snapshots and cloud sync.
+pub fn show_hidden(home: &Path) -> bool {
+    let path = home.join(SHOW_HIDDEN);
+    fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 1)
+        && fs::read(path).is_ok_and(|data| data == b"1")
+}
+
+pub fn set_show_hidden(home: &Path, enabled: bool) -> io::Result<()> {
+    use std::io::Write;
+    let mut temp = tempfile::NamedTempFile::new_in(home)?;
+    temp.write_all(if enabled { b"1" } else { b"0" })?;
+    temp.persist(home.join(SHOW_HIDDEN))?;
+    Ok(())
+}
+
+pub enum StaticView {
+    Home,
+    Files,
+}
+
 pub struct Storage {
     pub path: PathBuf,
     _private: Option<TempDir>,
     home_cache: Option<TempDir>,
+    files_cache: Option<TempDir>,
 }
 
 pub fn home() -> io::Result<PathBuf> {
@@ -101,10 +124,9 @@ impl Storage {
             for entry in fs::read_dir(&path)? {
                 let entry = entry?;
                 if entry.file_type()?.is_dir()
-                    && entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|s| s.starts_with("GargantuaHome-"))
+                    && entry.file_name().to_str().is_some_and(|s| {
+                        s.starts_with("GargantuaHome-") || s.starts_with("GargantuaFiles-")
+                    })
                     && managed(&entry.path(), id)
                 {
                     fs::remove_dir_all(entry.path())?;
@@ -115,18 +137,26 @@ impl Storage {
             path,
             _private: temp,
             home_cache: None,
+            files_cache: None,
         })
     }
 
-    /// Alloy requires a separate named context for the offline view in the
+    /// Alloy requires a separate named context for each offline view in the
     /// same native window. Never reuse a browsing profile or a previous cache.
-    pub fn home_cache(&mut self, owner: Uuid) -> io::Result<&Path> {
-        if self._private.is_some() || !managed(&self.path, owner) {
-            return Err(io::Error::other("Home view unavailable."));
+    pub fn view_cache(&mut self, owner: Uuid, view: StaticView) -> io::Result<&Path> {
+        if !managed(&self.path, owner) {
+            return Err(io::Error::other("Unrecognized engine data directory."));
         }
-        if self.home_cache.is_none() {
+        let (cache, prefix) = match view {
+            StaticView::Home if self._private.is_some() => {
+                return Err(io::Error::other("Home view unavailable."));
+            }
+            StaticView::Home => (&mut self.home_cache, "GargantuaHome-"),
+            StaticView::Files => (&mut self.files_cache, "GargantuaFiles-"),
+        };
+        if cache.is_none() {
             let mut builder = tempfile::Builder::new();
-            builder.prefix("GargantuaHome-");
+            builder.prefix(prefix);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -134,9 +164,9 @@ impl Storage {
             }
             let dir = builder.tempdir_in(&self.path)?;
             fs::write(dir.path().join(MARK), owner.to_string())?;
-            self.home_cache = Some(dir);
+            *cache = Some(dir);
         }
-        Ok(self.home_cache.as_ref().unwrap().path())
+        Ok(cache.as_ref().unwrap().path())
     }
 
     pub fn erase(home: &Path, id: Uuid) -> io::Result<()> {
@@ -180,6 +210,19 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_files_are_opt_in_and_local_to_the_browser_home() {
+        let home = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        assert!(!show_hidden(home.path()));
+        set_show_hidden(home.path(), true).unwrap();
+        assert!(show_hidden(home.path()));
+        assert!(!show_hidden(other.path()));
+        set_show_hidden(home.path(), false).unwrap();
+        assert!(!show_hidden(home.path()));
+    }
+
     #[cfg(unix)]
     #[test]
     fn does_not_reuse_world_readable_profile_directories() {
@@ -193,22 +236,49 @@ mod tests {
     }
 
     #[test]
-    fn home_cache_is_separate_temporary_and_not_accepted_on_private_hosts() {
+    fn static_views_have_independent_temporary_profiles() {
         let dir = tempfile::tempdir().unwrap();
         let owner = Uuid::new_v4();
         let mut store = Storage::open(dir.path(), owner, false).unwrap();
-        let path = store.home_cache(owner).unwrap().to_owned();
+        let path = store
+            .view_cache(owner, StaticView::Home)
+            .unwrap()
+            .to_owned();
+        let files = store
+            .view_cache(owner, StaticView::Files)
+            .unwrap()
+            .to_owned();
         assert_eq!(path.parent(), Some(store.path.as_path()));
         assert_ne!(path, store.path.join("Default"));
+        assert_ne!(files, path);
+        assert_ne!(files, store.path.join("Default"));
+        assert_eq!(store.view_cache(owner, StaticView::Files).unwrap(), files);
+        assert!(store.view_cache(Uuid::new_v4(), StaticView::Files).is_err());
         drop(store);
         assert!(!path.exists());
+        assert!(!files.exists());
         let mut store = Storage::open(dir.path(), owner, false).unwrap();
-        let stale = store.home_cache(owner).unwrap().to_owned();
+        let stale = store
+            .view_cache(owner, StaticView::Home)
+            .unwrap()
+            .to_owned();
+        let stale_files = store
+            .view_cache(owner, StaticView::Files)
+            .unwrap()
+            .to_owned();
         std::mem::forget(store);
         let _normal = Storage::open(dir.path(), owner, false).unwrap();
         assert!(!stale.exists());
+        assert!(!stale_files.exists());
         let mut private = Storage::open(dir.path(), owner, true).unwrap();
-        assert!(private.home_cache(owner).is_err());
+        assert!(private.view_cache(owner, StaticView::Home).is_err());
+        let local = private
+            .view_cache(owner, StaticView::Files)
+            .unwrap()
+            .to_owned();
+        assert!(local.starts_with(dir.path().join("Transient")));
+        drop(private);
+        assert!(!local.exists());
     }
 
     #[test]

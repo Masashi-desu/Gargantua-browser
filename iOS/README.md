@@ -34,14 +34,19 @@ Xcode からは `GargantuaMobile.xcodeproj` の共有スキーム `GargantuaMobi
 
 - [GargantuaMobile](Sources/GargantuaMobile.swift) と [StartPage](Sources/StartPage.swift) は端末の幅、フォーカス、外部 URL、ライフサイクルを扱います。[LibraryPanel](Sources/LibraryPanel.swift) からタブ、プロフィール、履歴、ブックマーク、保存ファイルと設定を操作できます。
 - [BrowserStore](Sources/BrowserStore.swift) は操作を直列化し、`Library/Application Support/Gargantua/Browser.sqlite3` を開きます。`WKWebsiteDataStore` の選択はプロフィール単位です。プライベート用には非永続ストアを使います。
+- [MobileFiles](Sources/MobileFiles.swift) はタブごとに「フォルダを開く」で選択した場所へのアクセスを管理します。アドレス欄の `~` はその場所、未選択ならアプリの書類フォルダです。[Mac と共通の処理](../macOS/Sources/GargantuaFiles/) で一覧とパンくずを作り、[LocalFileView](Sources/LocalFileView.swift) で項目の長押しから共有やパスのコピーを提供します。
 - [WebSession](Sources/WebSession.swift) は遷移と表示面を管理します。ページの再作成では再読込可能な URL だけを復元し、同じ訪問を履歴に追加しません。ダウンロードは本人の確認後、アプリ内のプロフィール別領域に置きます。外部への書き出しには共有シートを使います。
 - Apple 共通の [RustCoreConnection](../macOS/Sources/GargantuaBridge/RustCoreConnection.swift)、[BrowserSessionBridge](../macOS/Sources/GargantuaCore/BrowserSessionBridge.swift)、[GargantuaWebKit](../macOS/Sources/GargantuaWebKit/) を使います。iOS では Rust 静的ライブラリを直接リンクします。
 
 ## クラウド同期
 
-通常プロフィールの「設定 → クラウド同期」で有効にします。[Mac と共通の処理](../macOS/Sources/GargantuaSync/) で iCloud Drive、ファイルアプリから選んだ同期フォルダ、HTTPS WebDAV に対応します。「ほかの端末のタブ」から別タブで続きを開けます。[確認したホーム](Sources/MobileHome.swift)は端末内の保護された領域に保存します。スクリプトと外部通信は無効です。[参加方法と対象データ](../docs/04-data/04-handoff/README.md)も参照してください。
+通常プロフィールの「設定 → クラウド同期」で「QRコードを読み取る」を押し、PC の登録コードを読み取ります。「この端末を登録」を選び、同期をオンにして PC で 16 桁の確認コードを照合・承認してください。カメラを使えないときは登録コードを手入力できます。iPhone・iPad からの発行はできません。iCloud 対応版同士は同じ Apple Account で「iCloud（アプリデータ）」を自動で使用します。Mac の Xcode では `Gargantua iCloud Development` スキームを使います。Mac の同期先が「iCloud Drive / Gargantua Sync」の場合は、初回に「別の同期先を使う」から同じフォルダを選んでください。
 
-実機向け SDK では [iCloud.entitlements](iCloud.entitlements) が既定です。Mac と同じ開発チームで [iCloud Documents](https://developer.apple.com/documentation/xcode/configuring-icloud-services) の `iCloud.org.gargantua.browser` と、キーチェーンの `$(AppIdentifierPrefix)org.gargantua.browser.sync` を許可するプロビジョニングを用意します。対応する権限を持たない検証ビルドは `GARGANTUA_BROWSER_ENTITLEMENTS=` と `GARGANTUA_ICLOUD_CONTAINER=` を空にしてビルドできます。シミュレーターでは専用コンテナを要求しません。専用コンテナを使わない場合も「ファイル」から選んだ同期フォルダと手動のキー入力を使えます。
+[Mac と共通の処理](../macOS/Sources/GargantuaSync/) で iCloud Drive、ファイルアプリから選んだ同期フォルダ、HTTPS WebDAV に対応します。「ほかの端末のタブ」から別タブで続きを開けます。[確認したホーム](Sources/MobileHome.swift)は端末内の保護された領域に保存します。スクリプトと外部通信は無効です。[参加方法と対象データ](../docs/04-data/04-handoff/README.md)も参照してください。
+
+[ほかの端末のファイル](Sources/DeviceFolders.swift) で PC を選びます。受信データはプレビュー用の一時ファイルに分割して書き込みます。画面下部の[ファイル操作](Sources/DeviceCommands.swift)から、PC へのファイル追加・置き換え、テキスト編集、フォルダ作成ができます。項目を長押しすると、名前変更、PC 内の移動・コピー、PC のゴミ箱への移動ができます。「端末に保存…」で「ファイル」の保存先を選びます。大きな UTF-8 テキストは下のページ番号で移動し、「このページを編集」で開いた箇所を書き換えます。[接続と共有の手順](../docs/04-data/04-handoff/README.md) を参照してください。
+
+実機向け SDK では [iCloud.entitlements](iCloud.entitlements) が既定です。Mac と同じ開発チームで [iCloud Documents](https://developer.apple.com/documentation/xcode/configuring-icloud-services) の `iCloud.org.gargantua.browser` を許可するプロビジョニングを用意します。対応する権限を持たない検証ビルドは `GARGANTUA_BROWSER_ENTITLEMENTS=` と `GARGANTUA_ICLOUD_CONTAINER=` を空にしてビルドできます。シミュレーターでは専用コンテナを要求しません。専用コンテナを使わない場合も「ファイル」から選んだ同期フォルダとPC の登録コードを使えます。
 
 ## 配布前の確認
 

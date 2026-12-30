@@ -84,8 +84,34 @@ val buildCore = tasks.register<Exec>("buildCore") {
 }
 tasks.named("preBuild") { dependsOn(buildCore) }
 
+// The test APK uses messages issued by the desktop runtime. The shipping
+// Android runtime cannot create PCs or grant itself a registration.
+abstract class SyncFixtures : Exec() {
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+}
+
+androidComponents.onVariants { variant ->
+    variant.deviceTests.values.forEach { test ->
+        val name = test.name.replaceFirstChar { it.uppercase() }
+        val fixtures = tasks.register<SyncFixtures>("build${name}SyncFixtures") {
+            val root = rootProject.projectDir.parentFile
+            workingDir(root)
+            inputs.files(fileTree(root.resolve("core")), root.resolve("Cargo.toml"), root.resolve("Cargo.lock"))
+            environment("PATH", System.getProperty("user.home") + "/.cargo/bin:" + System.getenv("PATH"))
+            commandLine("cargo", "run", "--locked", "--quiet", "-p", "gargantua-runtime",
+                        "--example", "mobile_sync_fixture", "--")
+            argumentProviders.add { listOf(outputDirectory.get().asFile.absolutePath) }
+        }
+        test.sources.assets?.addGeneratedSourceDirectory(fixtures, SyncFixtures::outputDirectory)
+    }
+}
+
 dependencies {
     implementation("androidx.activity:activity-ktx:1.13.1")
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    implementation("androidx.camera:camera-view:1.7.0")
+    implementation("com.google.zxing:core:3.6.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")

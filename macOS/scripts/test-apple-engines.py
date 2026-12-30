@@ -13,7 +13,7 @@ import cef_lifecycle as lifecycle
 from cef_conformance_bundle import ROOT, SIGNING_IDENTITY, assemble_app, ditto, fail, run, sign
 
 MODULES = ("Automation", "Bridge", "Core", "Dashboard", "Data", "Engine", "Extensions",
-           "NetworkService", "Runtime", "Sync", "WebKit", "Workspace")
+           "Files", "NetworkService", "Runtime", "Sync", "WebKit", "Workspace")
 
 
 class ProbeSite(lifecycle.Site):
@@ -91,7 +91,9 @@ def compile_probe(directory, architecture):
     run(("xcrun", "swiftc", "-swift-version", "6", "-parse-as-library", "-warnings-as-errors",
          "-target", architecture + "-apple-macosx14.0", "-I", products,
          "-I", includes if includes.exists() else products,
-         ROOT / "Sources/GargantuaApp/BrowserAppModel.swift", ROOT / "Tests/NativeProbe/BrowserProbe.swift",
+         ROOT / "Sources/GargantuaApp/BrowserAppModel.swift",
+         ROOT / "Sources/GargantuaApp/LocalFileBrowserView.swift",
+         ROOT / "Tests/NativeProbe/BrowserProbe.swift",
          *objects, "-o", binary), cwd=ROOT, text=True, capture_output=True)
     return binary
 

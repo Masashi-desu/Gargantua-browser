@@ -1,8 +1,10 @@
 package org.gargantua.browser
 
+import android.app.UiAutomation
 import android.content.ComponentCallbacks2
 import android.net.Uri
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -70,6 +72,74 @@ class BrowserTests {
             assertFalse(blocked, webUrl(blocked))
         }
         assertTrue(webUrl("https://example.org/"))
+    }
+
+    @Test
+    fun localNavigationIsScopedToTheTabAndNeverSentToGecko() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val folder = File(context.filesDir, "Documents/資料 #" + uuid()).apply { check(mkdirs()) }
+        val html = File(folder, "猫 100%.html")
+        val script = "<script>document.title='never executed'</script>"
+        html.writeText(script)
+        File(folder, ".hidden").writeText("hidden")
+        File(folder, "Subfolder").mkdir()
+        try {
+            ActivityScenario.launch(BrowserActivity::class.java).use { screen ->
+                screen.awaitModel("core ready") { ready }
+                val original = screen.perform { profileId }
+                val tab = screen.perform {
+                    createProfile("ローカル", true)
+                    val id = checkNotNull(active).tab.id
+                    check(runCatching { address(html.path) }.isFailure)
+                    check(runCatching { submitAddress("/data/data") }.isFailure)
+                    check(runCatching { submitAddress("~/../") }.isFailure)
+                    submitAddress("~")
+                    check(files.path?.parent == null)
+                    submitAddress("./" + folder.name)
+                    id
+                }
+                screen.awaitModel("local directory") { files.content is LocalContent.Directory }
+                screen.assertFileMenuOnLongPress(html.name)
+                screen.perform {
+                    val items = (files.content as LocalContent.Directory).entries
+                    check(items.first().directory)
+                    check(items.single { it.hidden }.name == ".hidden")
+                    val saved = showsHidden
+                    showsHidden = !saved
+                    check(showsHidden != saved)
+                    showsHidden = saved
+                    submitAddress("./" + html.name)
+                }
+                screen.awaitModel("inert HTML text") { (files.content as? LocalContent.Text)?.value == script }
+                screen.recreate()
+                screen.awaitModel("file after rotation") { files.path?.item?.name == html.name }
+                screen.perform {
+                    check(files.path?.address == "~/" + folder.name + "/" + html.name)
+                    files.open(checkNotNull(files.path?.parent))
+                    check(files.path?.item?.name == folder.name)
+                    files.back()
+                    check(files.path?.item?.name == html.name)
+                    files.back()
+                    submitAddress(html.toURI().toASCIIString())
+                    check(!files.canGoForward)
+                    val other = run { newTab(); checkNotNull(active).tab.id }
+                    check(files.path == null)
+                    selectTab(tab)
+                    check(files.path?.item?.name == html.name)
+                    repeat(3) { files.back() }
+                    check(files.path == null && files.canGoForward)
+                    files.forward()
+                    check(files.path?.address == "~")
+                    check(active?.committed == null && history.isEmpty() && tabs.all { it.url == null })
+                    closeTab(tab)
+                    check(files.location(tab) == null)
+                    closeTab(other)
+                    activate(original)
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+        }
     }
 
     @Test
@@ -217,6 +287,32 @@ class BrowserTests {
                 screen.perform { activate(original); deleteProfile(first); deleteProfile(second) }
                 screen.awaitModel("test cleanup") { profileId == original && state.profiles.none { it.id == first || it.id == second } }
             }
+        }
+    }
+
+    // The first row is a folder. An accessibility long press on another row
+    // must open that file's menu, even if the list selection has not moved.
+    private fun ActivityScenario<BrowserActivity>.assertFileMenuOnLongPress(name: String) {
+        val runner = InstrumentationRegistry.getInstrumentation()
+        val ui = runner.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        fun find(label: String): AccessibilityNodeInfo {
+            val limit = SystemClock.elapsedRealtime() + 8_000
+            while (SystemClock.elapsedRealtime() < limit) {
+                val matches = ui.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)
+                matches?.firstOrNull {
+                    it.packageName == runner.targetContext.packageName && it.isVisibleToUser && it.text?.toString() == label
+                }?.let { return it }
+                SystemClock.sleep(80)
+            }
+            error("Missing file action or row: $label")
+        }
+        var node = find(name)
+        while (!node.isLongClickable) node = checkNotNull(node.parent)
+        check(node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+        try {
+            find("ほかのアプリで開く")
+        } finally {
+            onActivity { it.closeContextMenu() }
         }
     }
 

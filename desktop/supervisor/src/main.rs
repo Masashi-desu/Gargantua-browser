@@ -11,7 +11,7 @@ mod storage;
 use crate::{
     core::{Browser, Effect},
     process::{Event, Host},
-    storage::Storage,
+    storage::{StaticView, Storage},
 };
 use gargantua_contracts::{Fault, Request, Result as CoreResult, failure, success};
 use serde_json::{Value, json};
@@ -33,6 +33,7 @@ struct Supervisor {
     browser: Browser,
     cloud: cloud::Cloud,
     home: PathBuf,
+    show_hidden: bool,
     executable: PathBuf,
     hosts: BTreeMap<Uuid, Host>,
     events: SyncSender<Event>,
@@ -75,7 +76,18 @@ impl Supervisor {
             return Err(Fault::stale());
         }
         let method = request.method.as_str();
+        if method == "files.showHidden" {
+            request.validate(gargantua_runtime::now_ms())?;
+            let enabled = request.params["enabled"]
+                .as_bool()
+                .ok_or_else(Fault::denied)?;
+            storage::set_show_hidden(&self.home, enabled).map_err(|_| Fault::unavailable())?;
+            self.show_hidden = enabled;
+            self.refresh_profiles();
+            return Ok(json!({}));
+        }
         let window = method == "window.state";
+        let address = method == "address.open";
         let edit = matches!(
             method,
             "profile.create"
@@ -94,13 +106,25 @@ impl Supervisor {
             if host.private || request.params.get("profileId").is_some() {
                 return Err(Fault::denied());
             }
+            if method == "cloud.stopSharing" {
+                let result = self.cloud.stop_sharing(&mut self.browser)?;
+                self.refresh_profiles();
+                return Ok(result);
+            }
             let mut reply = self.cloud.request(owner, method, &request.params)?;
             if method == "cloud.assets" {
-                reply["cache"] = host.home_cache()?;
+                reply["cache"] = host.view_cache(StaticView::Home)?;
             }
             return Ok(reply);
         }
         let mut reply = self.browser.dispatch(owner, request)?;
+        if window {
+            reply.data["showHiddenFiles"] = json!(self.show_hidden);
+        }
+        if address && reply.data["localPath"].is_string() {
+            reply.data["cache"] = host.view_cache(StaticView::Files)?;
+            return Ok(reply.data);
+        }
         if !host.private {
             if window {
                 reply.data["cloud"] = self.cloud.window(owner);
@@ -265,6 +289,7 @@ fn run() -> Result<ExitCode> {
     let mut service = Supervisor {
         browser,
         cloud: cloud::Cloud::open(&home),
+        show_hidden: storage::show_hidden(&home),
         home,
         executable,
         events,

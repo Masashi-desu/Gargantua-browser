@@ -8,6 +8,7 @@ import GargantuaWebKit
 import GargantuaDashboard
 import GargantuaData
 import GargantuaEngine
+import GargantuaFiles
 import GargantuaExtensions
 import GargantuaNetworkService
 import GargantuaRuntime
@@ -146,6 +147,11 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     @Published private(set) var isSettingsTabSelected = false
     @Published private(set) var settingsPage: InternalSettingsPage = .profile
     @Published var addressText = ""
+    @Published private(set) var localFiles: [TabID: LocalFileBrowser] = [:]
+    @Published var showsPrivateFileSettings = false
+    var isEditingAddress = false {
+        didSet { if !isEditingAddress { syncAddress() } }
+    }
     @Published var showProfileChooser = false
     @Published var showCreateProfile = false
     @Published var newTabEngineChoice: NewTabEngineChoice?
@@ -219,7 +225,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         snapshot.tabs.filter { $0.profileID == activeProfileID }.sorted { $0.createdAt < $1.createdAt }
     }
     var selectedTab: BrowserTab? { snapshot.tabs.first { $0.id == selectedTabID } }
-    var selectedSession: (any RenderingEngineSession)? { selectedTabID.flatMap { sessions[$0] } }
+    var selectedSession: (any RenderingEngineSession)? { selectedTabID.flatMap { session(for: $0) } }
+    var selectedLocalURL: URL? { selectedTabID.flatMap { localFiles[$0]?.url } }
     var cancellableEngineSwitch: EngineSwitchPlan? {
         guard let selectedTabID, let pending = pendingSwitches[selectedTabID],
               pending.phase != .committing else { return nil }
@@ -227,7 +234,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
     var availableEngines: [EngineDescriptor] { engineRegistry.availableDescriptors }
     var selectedBookmark: Bookmark? {
-        guard let tab = selectedTab, let url = tab.url else { return nil }
+        guard selectedLocalURL == nil, let tab = selectedTab, let url = tab.url else { return nil }
         return snapshot.bookmarks.first { $0.profileID == tab.profileID && $0.url == url }
     }
 
@@ -351,7 +358,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     private func releaseSessions() async {
         newTabEngineChoice = nil
+        showsPrivateFileSettings = false
         cancelMediaPermissionRequests { _ in true }
+        localFiles.removeAll()
         loadedURLs.removeAll()
         initialNavigationRequests.removeAll()
         activeNavigationIDs.removeAll()
@@ -618,10 +627,15 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     func openSettingsTab(page: InternalSettingsPage? = nil) {
         guard activeProfile?.isEphemeral != true else {
-            showProfileChooser = true
+            if selectedLocalURL != nil && (page == nil || page == .files) {
+                showsPrivateFileSettings = true
+            } else {
+                showProfileChooser = true
+            }
             return
         }
         if let page { settingsPage = page }
+        else if selectedLocalURL != nil && !isSettingsTabSelected { settingsPage = .files }
         preparePageTransition(to: .settings)
         isSettingsTabOpen = true
         isSettingsTabSelected = true
@@ -663,6 +677,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             guard let tab = live.tabs.first(where: { $0.id == tabID }) else { return }
             let wasPrivate = live.profiles.contains { $0.id == tab.profileID && $0.isEphemeral }
             let tabOrderBeforeClose = activeTabs.map(\.id)
+            if selectedTabID == tabID { showsPrivateFileSettings = false }
+            localFiles.removeValue(forKey: tabID)
             var releasedDashboardProfileID: ProfileID?
             cancelMediaPermissionRequests { $0.tabID == tabID }
             await discardEngineSwitch(tabID)
@@ -705,6 +721,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                         selectBrowserTabInUI(fallbackTabID, orderedTabIDs: tabOrderBeforeClose)
                     }
                     try await ensureSession(for: fallbackTabID)
+                    syncAddress()
                 } else {
                     selectedTabID = nil
                 }
@@ -713,8 +730,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         } catch { alertMessage = error.localizedDescription }
     }
 
-    func navigateAddress() async {
-        let normalizedAddress = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+    func navigateAddress(_ input: String? = nil) async {
+        let normalizedAddress = (input ?? addressText).trimmingCharacters(in: .whitespacesAndNewlines)
         if let candidate = URL(string: normalizedAddress),
            candidate.scheme?.lowercased() == GargantuaInternalURL.scheme {
             guard let destination = GargantuaInternalURL.destination(for: candidate) else {
@@ -725,18 +742,50 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             return
         }
         guard let tab = selectedTab else { return }
-        guard let url = try? await runtime?.core.parseAddress(addressText) else {
-            alertMessage = "URLまたは検索語を入力してください。"
+        guard let destination = try? await runtime?.core.resolveNativeAddress(normalizedAddress) else {
+            alertMessage = "URL、ローカルパス、または検索語を確認してください。"
             return
         }
+        guard tab.id == selectedTabID else { return }
         guard pendingSwitches[tab.id] == nil,
               !engineSwitchOperationTabIDs.contains(tab.id) else {
             alertMessage = "ブラウザ切替の完了後に移動してください。"
             return
         }
-        do {
-            try await navigate(url, from: tab, transition: .typed)
-        } catch { alertMessage = error.localizedDescription }
+        switch destination {
+        case let .localPath(path):
+            let browser = localFiles[tab.id] ?? LocalFileBrowser()
+            await openLocalItem(browser.resolve(path), in: tab.id)
+        case let .url(url):
+            do {
+                try await navigate(url, from: tab, transition: .typed)
+            } catch { alertMessage = error.localizedDescription }
+        }
+    }
+
+    func openLocalItem(_ url: URL, in tabID: TabID) async {
+        guard url.isFileURL, url.host?.isEmpty != false, selectedTab?.id == tabID,
+              pendingSwitches[tabID] == nil, !engineSwitchOperationTabIDs.contains(tabID) else { return }
+        var browser = localFiles[tabID] ?? LocalFileBrowser()
+        browser.visit(url)
+        selectBrowserTabInUI(tabID)
+        await showLocalFiles(browser, in: tabID)
+    }
+
+    func goToParentFolder() async {
+        guard !isSettingsTabSelected, let id = selectedTabID, let parent = localFiles[id]?.parent else { return }
+        await openLocalItem(parent, in: id)
+    }
+
+    private func showLocalFiles(_ browser: LocalFileBrowser, in tabID: TabID) async {
+        localFiles[tabID] = browser
+        syncAddress()
+        guard let url = browser.url else { return }
+        cancelMediaPermissionRequests { $0.tabID == tabID }
+        let content = await LocalFileBrowser.load(url)
+        // A slower folder must not replace a subsequent page or resurrect a closed tab.
+        guard localFiles[tabID]?.revision == browser.revision else { return }
+        localFiles[tabID]?.content = content
     }
 
     private func navigateInternal(_ destination: GargantuaInternalDestination) async {
@@ -762,6 +811,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             }
             pendingInternalDestination = nil
             if tab.url?.scheme?.lowercased() == "gargantua-dashboard" {
+                localFiles.removeValue(forKey: tab.id)
                 selectBrowserTabInUI(tab.id)
                 showBrowserContent()
                 syncAddress()
@@ -830,6 +880,11 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
            (session.configuration.dashboard != nil)
                 == (url.scheme?.lowercased() == "gargantua-dashboard") {
             try await session.navigate(request)
+            if localFiles[tab.id] != nil { localFiles.removeValue(forKey: tab.id) }
+            if selectedTabID == tab.id {
+                showBrowserContent()
+                if !isEditingAddress { syncAddress() }
+            }
             return
         }
         guard !(await runtime.hasActiveDownload(tabID: tab.id)) else {
@@ -882,6 +937,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             throw GargantuaRuntimeError.unavailable("Engine-switch commit is in progress")
         }
         cancelMediaPermissionRequests { $0.tabID == tabID }
+        localFiles.removeValue(forKey: tabID)
         await discardEngineSwitch(tabID)
         var releasedDashboardProfileID: ProfileID?
         await sessionBridges.removeValue(forKey: tabID)?.close()
@@ -904,22 +960,38 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func reload() async {
+        if let id = selectedTabID, var browser = localFiles[id], browser.url != nil {
+            browser.reload()
+            await showLocalFiles(browser, in: id)
+            return
+        }
         do { try await selectedSession?.reload() }
         catch { alertMessage = error.localizedDescription }
     }
 
     func goBack() async {
+        if let id = selectedTabID, var browser = localFiles[id], browser.url != nil {
+            browser.back()
+            await showLocalFiles(browser, in: id)
+            return
+        }
+        if let id = selectedTabID { localFiles.removeValue(forKey: id) }
         do { try await selectedSession?.goBack() }
         catch { alertMessage = error.localizedDescription }
     }
 
     func goForward() async {
+        if let id = selectedTabID, var browser = localFiles[id], browser.canGoForward {
+            browser.forward()
+            await showLocalFiles(browser, in: id)
+            return
+        }
         do { try await selectedSession?.goForward() }
         catch { alertMessage = error.localizedDescription }
     }
 
     func toggleBookmark() async {
-        guard let runtime, let tab = selectedTab, let url = tab.url,
+        guard selectedLocalURL == nil, let runtime, let tab = selectedTab, let url = tab.url,
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
         do {
             if let existing = selectedBookmark {
@@ -1038,7 +1110,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func switchEngine(to target: RenderingEngineID, timeout: Duration = .seconds(30)) async {
-        guard !isShuttingDown, let runtime, let tab = selectedTab,
+        guard !isShuttingDown, selectedLocalURL == nil, let runtime, let tab = selectedTab,
               !deletingProfileIDs.contains(tab.profileID), target != tab.engineID else { return }
         guard !(await runtime.hasActiveDownload(tabID: tab.id)) else {
             alertMessage = "ダウンロード中はブラウザを切り替えられません。完了またはキャンセル後に再試行してください。"
@@ -1247,7 +1319,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         }
     }
 
-    func session(for tabID: TabID) -> (any RenderingEngineSession)? { sessions[tabID] }
+    func session(for tabID: TabID) -> (any RenderingEngineSession)? {
+        localFiles[tabID]?.url == nil ? sessions[tabID] : nil
+    }
 
     func setDashboardPermission(_ scope: PermissionScope, granted: Bool) async {
         guard let runtime, let profileID = activeProfileID else { return }
@@ -1841,7 +1915,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     ) async throws -> GargantuaCore.JSONValue {
         guard let runtime else { throw GargantuaRuntimeError.unavailable("Runtime unavailable") }
         let current = await runtime.snapshot()
-        guard sessions[context.tabID]?.sessionID == context.sessionID,
+        guard session(for: context.tabID)?.sessionID == context.sessionID,
               let tab = current.tabs.first(where: { $0.id == context.tabID }),
               tab.profileID == context.profileID,
               tab.url?.scheme?.lowercased() == "gargantua-dashboard",
@@ -2106,7 +2180,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     ) {
         Task { [weak self] in
             guard let self,
-                  let sourceTab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }) else {
+                  let sourceTab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }),
+                  self.localFiles[tabID]?.url == nil else {
                 return
             }
             do {
@@ -2120,17 +2195,17 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     // MARK: RuntimePageAutomation
 
     func snapshot(tabID: TabID) async throws -> EnginePageSnapshot {
-        guard let session = sessions[tabID] else { throw GargantuaRuntimeError.unavailable("Tab engine unavailable") }
+        guard let session = session(for: tabID) else { throw GargantuaRuntimeError.unavailable("Tab engine unavailable") }
         return try await session.snapshot()
     }
 
     func evaluate(tabID: TabID, source: String) async throws -> GargantuaCore.JSONValue {
-        guard let session = sessions[tabID] else { throw GargantuaRuntimeError.unavailable("Tab engine unavailable") }
+        guard let session = session(for: tabID) else { throw GargantuaRuntimeError.unavailable("Tab engine unavailable") }
         return try await session.evaluateJavaScript(source)
     }
 
     func interact(tabID: TabID, action: GargantuaCore.JSONValue) async throws -> GargantuaCore.JSONValue {
-        guard let session = sessions[tabID], case let .object(values) = action else {
+        guard let session = session(for: tabID), case let .object(values) = action else {
             throw GargantuaRuntimeError.unavailable("Invalid interaction")
         }
         guard case let .string(operation)? = values["operation"] else {
@@ -2169,7 +2244,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func openDeveloperTools(tabID: TabID) async throws {
-        guard let session = sessions[tabID] else {
+        guard let session = session(for: tabID) else {
             throw GargantuaRuntimeError.unavailable("Tab engine unavailable")
         }
         if let presenter = session as? any EngineDeveloperToolsPresenting {
@@ -2325,7 +2400,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     private func mediaPermissionContextIsCurrent(_ request: EngineMediaPermissionRequest) -> Bool {
         guard NSApp.isActive, !showProfileChooser, pendingExternalOpen == nil,
               request.isTopLevelSameOriginRequest, selectedTabID == request.tabID, !isSettingsTabSelected,
-              let session = sessions[request.tabID],
+              let session = session(for: request.tabID),
               session.sessionID == request.sessionID,
               session.engineID == request.engineID,
               let context = session as? any EngineMediaPermissionContextProviding,
@@ -2372,7 +2447,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     func lease(for request: EngineDownloadRequest) async -> EngineDownloadLease? {
         guard let runtime,
               selectedTabID == request.tabID, !isSettingsTabSelected, !showProfileChooser,
-              sessions[request.tabID]?.sessionID == request.sessionID,
+              session(for: request.tabID)?.sessionID == request.sessionID,
               sessions[request.tabID]?.engineID == request.engineID,
               sessions[request.tabID]?.configuration.isEphemeral == false else { return nil }
         let panel = NSSavePanel()
@@ -2382,7 +2457,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         panel.title = "ダウンロード先を選択"
         let response = await panel.begin()
         guard selectedTabID == request.tabID, !isSettingsTabSelected, !showProfileChooser,
-              sessions[request.tabID]?.sessionID == request.sessionID else { return nil }
+              session(for: request.tabID)?.sessionID == request.sessionID else { return nil }
         guard response == .OK, let destination = panel.url else {
             await runtime.declineDownload(request)
             return nil
@@ -2490,6 +2565,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             return creation.1
         }
         for tabID in tabIDs {
+            localFiles.removeValue(forKey: tabID)
             await discardEngineSwitch(tabID)
             await sessionBridges.removeValue(forKey: tabID)?.close()
             if let session = sessions.removeValue(forKey: tabID) { await session.close() }
@@ -2546,7 +2622,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 case let .stateChanged(snapshot):
                     self.cloud?.localChange()
                     self.snapshot = snapshot
-                    self.syncAddress()
+                    if !self.isEditingAddress { self.syncAddress() }
                     await self.applyRemoteNavigationIfNeeded(snapshot)
                 case let .profileSelectionRequired(id, request, decision):
                     let suggested: RenderingEngineID?
@@ -2997,6 +3073,10 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         case let .navigationStarted(navigation):
             if !pendingSwitch, let channel,
                let tab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }) {
+                // A new link from the original page replaces its local forward history.
+                if navigation.transition != .reload, let browser = localFiles[tabID], browser.url == nil {
+                    localFiles.removeValue(forKey: tabID)
+                }
                 // Following a link in the original page retires its candidate immediately.
                 if let candidate = pendingSwitches[tabID], candidate.phase != .committing {
                     await discardEngineSwitch(tabID)
@@ -3233,7 +3313,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         case let .popupRequested(url):
             guard !pendingSwitch,
                   let sourceTab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }),
-                  selectedTabID == tabID, url.user == nil, url.password == nil,
+                  selectedTabID == tabID, localFiles[tabID]?.url == nil, url.user == nil, url.password == nil,
                   ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { break }
             do {
                 let tab = try await runtime.openTab(
@@ -3652,6 +3732,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         let address: String
         if isSettingsTabSelected {
             address = GargantuaInternalURL.settings(settingsPage).absoluteString
+        } else if let url = selectedLocalURL {
+            address = url.path
         } else if let tab = selectedTab {
             address = tab.url?.scheme?.lowercased() == "gargantua-dashboard"
                 ? GargantuaInternalURL.dashboard.absoluteString
@@ -3664,6 +3746,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     private func selectBrowserTabInUI(_ tabID: TabID, orderedTabIDs: [TabID]? = nil) {
+        showsPrivateFileSettings = false
         preparePageTransition(to: .tab(tabID), orderedTabIDs: orderedTabIDs)
         selectedTabID = tabID
         isSettingsTabSelected = false

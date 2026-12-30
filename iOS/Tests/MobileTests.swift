@@ -1,7 +1,9 @@
+import CryptoKit
 import Foundation
 import GargantuaBridge
 import GargantuaCore
-import GargantuaSync
+import GargantuaFiles
+@testable import GargantuaSync
 import Network
 import UIKit
 import WebKit
@@ -10,33 +12,307 @@ import XCTest
 
 @MainActor
 final class MobileTests: XCTestCase {
-    func testEncryptedReplicaThroughMobileFFIDoesNotReplaceTheActiveTab() async throws {
+    private struct PCFixture: Decodable {
+        struct Post: Codable { let fileName: String; let payload: String }
+        let database: Data
+        let key: String
+        let initial: Post
+        let card: Post
+        let approval: Post
+        let revoked: Post
+    }
+
+    private func registeredPhone() async throws -> (RustCoreConnection, PCFixture) {
+        let file = try XCTUnwrap(Bundle(for: MobileTests.self).url(forResource: "mobile-sync", withExtension: "json"))
+        let pc = try JSONDecoder().decode(PCFixture.self, from: Data(contentsOf: file))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let db = dir.appendingPathComponent("device.db")
+        try pc.database.write(to: db)
+        let phone = try RustCoreConnection(databaseURL: db)
+        let plan: SyncPairing = try await phone.request("sync.pair.check", [
+            "key": .init(pc.key), "fileName": .init(pc.approval.fileName), "payload": .init(pc.approval.payload)
+        ])
+        XCTAssertEqual(plan.client?.status, .approved)
+        return (phone, pc)
+    }
+
+    func testMissingRegistrationStopsBeforeOpeningTheProvider() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var settings = SyncConfiguration()
+        settings.keyID = UUID()
+        settings.enabled = true
+        try settings.write(to: dir.appendingPathComponent("Sync/Settings.json"))
+        let offline = ICloudStorage(identity: { XCTFail("No registration"); return nil })
+        let sync = CloudSyncController(connection: try RustCoreConnection(), root: dir,
+                                       secrets: SystemCloudSecrets(), storage: offline)
+        defer { sync.suspend() }
+        sync.resume()
+        for _ in 0..<100 where sync.isSyncing { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(sync.enabled)
+        XCTAssertFalse(sync.devices.enabled)
+        XCTAssertEqual(sync.configuration.destinations, settings.destinations)
+        XCTAssertEqual(sync.issue, SyncError.missingKey.localizedDescription)
+    }
+
+    func testSyncQRValidationIsReadOnlyAndIssuanceRemainsPCOnly() async throws {
         struct Key: Decodable, Sendable { let key: String }
-        struct File: Decodable, Sendable { let fileName: String; let payload: String }
-        let a = try RustCoreConnection()
-        let b = try RustCoreConnection()
-        let profile = BrowserProfile(name: "Mac", preferredEngine: .webkit)
-        let first = EngineIndependentBrowserState(connection: a)
-        try await first.addProfile(profile)
+        let connection = try RustCoreConnection()
+        let key = "G1-" + String(repeating: "A", count: 48)
+        var bytes = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation
+        var expiry = UInt32(Date().timeIntervalSince1970 + 300).bigEndian
+        bytes.append(contentsOf: withUnsafeBytes(of: &expiry) { Array($0) })
+        bytes.append(contentsOf: SHA256.hash(data: bytes).prefix(4))
+        let code = "G2-" + bytes.base64EncodedString().replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "=", with: "")
+        try await connection.perform("sync.key.validate", ["code": .init(code)])
+        for value in ["https://example.org/", key, code + " ", "G2-" + String(repeating: "A", count: 54)] {
+            do {
+                try await connection.perform("sync.key.validate", ["code": .init(value)])
+                XCTFail("Invalid QR payload")
+            } catch let fault as CoreFault { XCTAssertEqual(fault.kind, "InvalidSyncKey") }
+        }
+        for method in ["sync.key", "sync.key.qr"] {
+            do {
+                try await connection.perform(method)
+                XCTFail("Mobile devices must not issue PC credentials")
+            } catch let fault as CoreFault { XCTAssertEqual(fault.kind, "MethodNotFound") }
+        }
+        let joined: Key = try await connection.request("sync.key.join", ["code": .init(code), "deviceName": .init("iPhone")])
+        XCTAssertTrue(joined.key.hasPrefix("M2-"))
+        do {
+            try await connection.perform("sync.export", ["key": .init(joined.key), "deviceName": .init("iPhone")])
+            XCTFail("A pending registration must never export browser data")
+        } catch let fault as CoreFault { XCTAssertEqual(fault.kind, "Denied") }
+        let state: DeviceFiles = try await connection.request("sync.files.state", ["key": .init(joined.key)])
+        XCTAssertFalse(state.enabled)
+        XCTAssertTrue(state.grants.isEmpty)
+    }
+
+    func testPCNamesKeepTheirExactUnicodeThroughNavigationAndRename() throws {
+        let device = DeviceFolder(peer: "aabbccdd00112233", computer: "PC", id: UUID(), name: "共有")
+        var files = MobileFiles(folder: LocalFolder(device: device))
+        let composed = "コピー 100% #1"
+        let decomposed = composed.decomposedStringWithCanonicalMapping
+        let leaf = "レポート.txt"
+        let root = device.root
+        XCTAssertFalse(root.isFileURL)
+        let first = device.location([composed])
+        let second = device.location([decomposed])
+        XCTAssertNotEqual(first, second)
+        files.browser.visit(first)
+        files.browser.visit(second)
+        files.browser.back()
+        XCTAssertEqual(files.browser.url, first)
+        let document = files.browser.resolve("./" + leaf, home: root)
+        files.browser.visit(document)
+        let parts = try DeviceFolder.components(XCTUnwrap(files.address))
+        XCTAssertEqual(parts.suffix(2).map { Data($0.utf8) }, [composed, leaf].map { Data($0.utf8) })
+        files.browser.itemChanged(second, renamedTo: nil)
+        XCTAssertEqual(files.browser.url, document)
+        files.browser.itemChanged(first, renamedTo: "ペーパー")
+        XCTAssertEqual(files.browser.url, device.location(["ペーパー", leaf]))
+    }
+
+    func testRemoteHistoryFollowsRenamedFoldersAndSkipsTrashedLocations() {
+        let root = DeviceFolder(peer: "pc", computer: "PC", id: UUID(), name: "共有").root
+        let old = root.appending(path: "old", directoryHint: .isDirectory)
+        var browser = LocalFileBrowser()
+        for url in [root, old, old.appending(path: "data.txt"), root] { browser.visit(url) }
+        browser.itemChanged(old, renamedTo: "new")
+        browser.back()
+        XCTAssertEqual(browser.url?.path, root.appending(path: "new/data.txt").path)
+        browser.back()
+        XCTAssertEqual(browser.url?.lastPathComponent, "new")
+        browser.itemChanged(root.appending(path: "new"), renamedTo: nil)
+        XCTAssertEqual(browser.url?.path, root.path)
+        XCTAssertFalse(browser.canGoForward)
+        browser.back()
+        XCTAssertNil(browser.url)
+    }
+
+    func testRemoteCopyNamesKeepExtensionsAndRejectPaths() {
+        func name(_ name: String, folder: Bool = false) -> String {
+            DeviceItemRequest(kind: .copy, revision: UUID(), parts: [name], version: "source",
+                              directory: folder, current: false).copyName
+        }
+        XCTAssertEqual(name("写真 1.jpg"), "写真 1 のコピー.jpg")
+        XCTAssertEqual(name("資料.2026", folder: true), "資料.2026 のコピー")
+        XCTAssertEqual(name("README"), "README のコピー")
+        for bad in ["..", "sub/name", "C:\\file", ".env", "a\n", "a.", "a "] {
+            XCTAssertFalse(DeviceItemRequest.validName(bad))
+        }
+        XCTAssertTrue(DeviceItemRequest.validName("原稿 #2.txt"))
+    }
+
+    func testMobileFileSharingExchangesCardsWithoutHostingFolders() async throws {
+        let (phone, pc) = try await registeredPhone()
+        var params: CoreParameters = ["key": .init(pc.key), "deviceName": .init("Test tablet")]
+        let initial: DeviceFiles = try await phone.request("sync.files.state", params)
+        XCTAssertFalse(initial.enabled)
+        params["enabled"] = .init(true)
+        try await phone.perform("sync.files.configure", params)
+        params["files"] = .init([pc.card])
+        let card: PCFixture.Post = try await phone.request("sync.files.exchange", params)
+        XCTAssertTrue(card.fileName.hasSuffix(".gfd"))
+        XCTAssertFalse(card.payload.contains("Test tablet"))
+        let state: DeviceFiles = try await phone.request("sync.files.state", params)
+        let peer = try XCTUnwrap(state.peers.first)
+        XCTAssertNotEqual(peer.id, state.code)
+        XCTAssertTrue(peer.desktop)
+        XCTAssertTrue(peer.routes.isEmpty && state.routes.isEmpty && state.grants.isEmpty)
+        for method in ["sync.files.grant", "sync.files.trust"] {
+            do {
+                try await phone.perform(method, [
+                    "key": .init(pc.key), "peer": .init(peer.id), "home": .init(true), "writable": .init(true)
+                ])
+                XCTFail("Mobile must not expose a file server")
+            } catch let fault as CoreFault {
+                XCTAssertEqual(fault.kind, "Denied")
+            }
+        }
+    }
+
+    func testDeviceAddressesAreOpaqueAndPreviewExpires() async throws {
+        let share = UUID()
+        let device = DeviceFolder(peer: "aabbccdd00112233", computer: "PC", id: share, name: "資料")
+        let folder = LocalFolder(device: device)
+        let files = MobileFiles(folder: folder)
+        let file = folder.url.appending(path: "子/猫 #%?.txt")
+        let address = files.path(file)
+        XCTAssertEqual(try DeviceFolder.components(address),
+                       [device.peer, share.uuidString.lowercased(), "子", "猫 #%?.txt"])
+        for invalid in ["gargantua://devices/a/%2e%2e", "gargantua://devices/a/%2F",
+                        "gargantua://other/a", "gargantua://devices/a?key=value"] {
+            XCTAssertThrowsError(try DeviceFolder.components(invalid))
+        }
+        let data = Data("<script>throw 1</script>".utf8)
+        let url: URL
+        do {
+            let preview = try DevicePreview(data: data, name: "test.html")
+            url = preview.url
+            guard case let .file(.text(text)) = await LocalFileBrowser.load(url, within: url.deletingLastPathComponent())
+            else { return XCTFail("Remote HTML was not treated as text") }
+            XCTAssertEqual(text, String(decoding: data, as: UTF8.self))
+            withExtendedLifetime(preview) {}
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertThrowsError(try DevicePreview(data: data, name: "../existing"))
+    }
+
+    func testLargeRemoteTextJumpsToLastPageWithoutNavigatingTheWebTab() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let browser = BrowserStore(root: root, defaults: defaults)
+        try await browser.start()
+        let tab = try XCTUnwrap(browser.selected?.id)
+        let device = DeviceFolder(peer: "aabbccdd00112233", computer: "PC", id: UUID(), name: "資料", writable: true)
+        let bytes = Data(repeating: 65, count: 1_048_576) + Data("最後のページ".utf8)
+        let copy = try DevicePreview(data: bytes, name: "test.txt", version: "old")
+        let first = try await copy.textPage(at: 0)
+        var state = MobileFiles(folder: LocalFolder(device: device))
+        state.browser.visit(device.root.appending(path: "test.txt"))
+        state.preview = copy
+        state.textPage = first
+        state.browser.content = .file(.text(first.text))
+        browser.localFiles[tab] = state
+        browser.readTextPage(first.count - 1)
+        await browser.fileReads[tab]?.value
+        XCTAssertEqual(browser.files?.textPage?.text, "最後のページ")
+        XCTAssertEqual(browser.files?.preview?.version, "old")
+        XCTAssertEqual(browser.files?.browser.url, state.browser.url)
+        XCTAssertNil(browser.selected?.url)
+        XCTAssertTrue(browser.visits.isEmpty)
+        browser.readTextPage(0)
+        browser.clearFiles(tab)
+        await Task.yield()
+        XCTAssertNil(browser.localFiles[tab])
+        try await browser.close(tab)
+    }
+
+    func testLocalTabsKeepPathsWithinTheFolderAndOutOfWebHistory() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let documents = root.appending(path: "Documents", directoryHint: .isDirectory)
+        let folder = documents.appending(path: "資料 #1", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "猫 100%.html")
+        let source = "<script>document.title='never executed'</script>"
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        try Data().write(to: folder.appending(path: ".hidden"))
+        let link = folder.appending(path: "outside")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let browser = BrowserStore(root: root, defaults: defaults, documents: documents)
+        try await browser.start()
+        let tab = try XCTUnwrap(browser.selected?.id)
+        let page = try XCTUnwrap(browser.page)
+        try await browser.submit("~")
+        XCTAssertNil(browser.files?.parent)
+        XCTAssertNil(browser.visiblePage)
+        do { try await browser.submit("../"); XCTFail("Left the approved folder") }
+        catch ShellIssue.outsideFolder {}
+        try await browser.submit("./資料 #1")
+        await browser.fileReads[tab]?.value
+        XCTAssertEqual(browser.address, "~/資料 #1")
+        XCTAssertFalse(browser.showsHidden)
+        let entries = try XCTUnwrap(browser.files?.browser.entries(showHidden: browser.showsHidden))
+        XCTAssertEqual(entries.map(\.name), [file.lastPathComponent])
+        browser.showsHidden = true
+        XCTAssertTrue(defaults.bool(forKey: LocalFileBrowser.hiddenFilesKey))
+        XCTAssertEqual(browser.files?.browser.entries(showHidden: browser.showsHidden)?.count, 2)
+        try await browser.submit(link.path)
+        await browser.fileReads[tab]?.value
+        guard case .unavailable = browser.files?.browser.content else { return XCTFail("Followed an escaping link") }
+        browser.goBack()
+        try await browser.submit(file.absoluteString)
+        await browser.fileReads[tab]?.value
+        guard case let .file(.text(text)) = browser.files?.browser.content else { return XCTFail("Expected text") }
+        XCTAssertEqual(text, source)
+        XCTAssertFalse(browser.files?.browser.canGoForward == true)
+        XCTAssertEqual(browser.files?.parent?.path, folder.path)
+        XCTAssertNil(page.view.url)
+        try await browser.newTab()
+        XCTAssertFalse(browser.showingFiles)
+        try await browser.select(tab)
+        XCTAssertEqual(browser.address, "~/資料 #1/猫 100%.html")
+        browser.openLocalItem(try XCTUnwrap(browser.files?.parent))
+        XCTAssertEqual(browser.address, "~/資料 #1")
+        browser.goBack()
+        XCTAssertEqual(browser.files?.title, file.lastPathComponent)
+        browser.goBack()
+        browser.goBack()
+        browser.goBack()
+        XCTAssertTrue(browser.visiblePage === page)
+        browser.goForward()
+        XCTAssertEqual(browser.address, "~")
+        try await browser.refresh()
+        XCTAssertNil(browser.selected?.url)
+        XCTAssertTrue(browser.visits.isEmpty)
+        try await browser.close(tab)
+        XCTAssertNil(browser.localFiles[tab])
+        XCTAssertNil(browser.fileReads[tab])
+    }
+
+    func testEncryptedReplicaThroughMobileFFIDoesNotReplaceTheActiveTab() async throws {
+        let (b, pc) = try await registeredPhone()
         let url = try XCTUnwrap(URL(string: "https://example.org/mobile"))
-        _ = try await first.openTab(profileID: profile.id, url: url, engineID: .webkit)
-        try await a.perform("launcher.toggle", ["profileId": .init(profile.id), "url": .init(url)])
         let phone = EngineIndependentBrowserState(connection: b)
-        let local = BrowserProfile(name: profile.name, preferredEngine: .webkit)
+        let local = BrowserProfile(name: "Mac", preferredEngine: .webkit)
         try await phone.addProfile(local)
         let existing = try await phone.openTab(profileID: local.id, url: nil, engineID: .webkit)
-        let key: Key = try await a.request("sync.key")
-        var parameters: CoreParameters = [
-            "key": .init(key.key), "sections": .init(["tabs", "favorites"]), "deviceName": .init("Mac")
+        let parameters: CoreParameters = [
+            "key": .init(pc.key), "sections": .init(["tabs", "favorites"]), "deviceName": .init("iOS"),
+            "fileName": .init(pc.initial.fileName), "payload": .init(pc.initial.payload)
         ]
-        let file: File = try await a.request("sync.export", parameters)
-        XCTAssertFalse(file.payload.contains("example.org"))
-        parameters["fileName"] = .init(file.fileName)
-        parameters["payload"] = .init(file.payload)
-        parameters["deviceName"] = .init("iOS")
+        XCTAssertFalse(pc.initial.payload.contains("example.org"))
         for _ in 0..<2 { try await b.perform("sync.import", parameters) }
         let snapshot = try await phone.checkedSnapshot()
         XCTAssertEqual(snapshot.profiles.count, 2)
+        let profile = try XCTUnwrap(snapshot.profiles.first { $0.id != local.id })
         XCTAssertEqual(profile.displayName(in: [profile]), "Mac")
         XCTAssertEqual(Set(snapshot.profiles.map(\.name)), ["Mac"])
         XCTAssertNotEqual(profile.displayName(in: snapshot.profiles), local.displayName(in: snapshot.profiles))
@@ -45,6 +321,14 @@ final class MobileTests: XCTestCase {
         let library: SyncLibrary = try await b.request("sync.library", parameters)
         XCTAssertEqual(library.groups.first?.tabs.first?.url, url)
         XCTAssertEqual(library.groups.first?.profileId, profile.id)
+        let removed: SyncPairing = try await b.request("sync.pair.check", [
+            "key": .init(pc.key), "fileName": .init(pc.revoked.fileName), "payload": .init(pc.revoked.payload)
+        ])
+        XCTAssertEqual(removed.client?.status, .revoked)
+        do {
+            try await b.perform("sync.import", parameters)
+            XCTFail("An old file must not restore access")
+        } catch let fault as CoreFault { XCTAssertEqual(fault.kind, "Denied") }
     }
 
     func testSavingOneEditedPreferenceKeepsIncomingNameAndUnrelatedOptions() async throws {

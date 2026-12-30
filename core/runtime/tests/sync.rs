@@ -34,7 +34,7 @@ impl Device {
                 "key":key,"deviceName":"Test phone","sections":["history","bookmarks","tabs","favorites","settings","home"]
             }),
         };
-        d.call("system.hello",json!({"nonce":Uuid::new_v4(),"minVersion":1,"maxVersion":1,"requiredFeatures":["sync.v1"]}));
+        d.call("system.hello",json!({"nonce":Uuid::new_v4(),"minVersion":1,"maxVersion":1,"requiredFeatures":["sync.v1","sync.pair.v2"]}));
         if key.is_null() {
             d.options["key"] = d.call("sync.key", json!({}))["key"].clone();
         }
@@ -89,7 +89,7 @@ impl Device {
 #[test]
 fn history_keeps_unknown_requests_local_even_when_an_engine_reports_a_link() {
     let mut a = Device::new(&Value::Null);
-    let mut b = Device::new(&a.options["key"]);
+    let mut b = a.add_client();
     let id = a.profile()["id"].clone();
     let tab = a.call("tab.open", json!({"profileId":id}));
     for safety in ["requiresUserConfirmation", "prohibited", "safeGET"] {
@@ -118,7 +118,7 @@ fn history_keeps_unknown_requests_local_even_when_an_engine_reports_a_link() {
 #[test]
 fn unusual_page_titles_neither_block_sync_nor_delete_shared_links() {
     let mut a = Device::new(&Value::Null);
-    let mut b = Device::new(&a.options["key"]);
+    let mut b = a.add_client();
     let id = a.profile()["id"].clone();
     let url = "https://example.org/long";
     let tab = a.call("tab.open", json!({"profileId":id,"url":url}));
@@ -164,7 +164,7 @@ fn unusual_page_titles_neither_block_sync_nor_delete_shared_links() {
 #[test]
 fn switching_to_a_color_never_publishes_the_previous_avatar() {
     let mut a = Device::new(&Value::Null);
-    let mut b = Device::new(&a.options["key"]);
+    let mut b = a.add_client();
     let mut p = a.profile();
     let id = p["id"].clone();
     let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -191,7 +191,7 @@ fn switching_to_a_color_never_publishes_the_previous_avatar() {
 #[test]
 fn profile_edits_do_not_roll_back_intervening_sync_imports() {
     let mut a = Device::new(&Value::Null);
-    let mut b = Device::new(&a.options["key"]);
+    let mut b = a.add_client();
     let mut profile = a.profile();
     let id = profile["id"].clone();
     b.receive(&a.export());
@@ -239,10 +239,8 @@ fn profile_edits_do_not_roll_back_intervening_sync_imports() {
 #[test]
 fn two_providers_relay_one_lineage_no_private_or_local_state() {
     let mut a = Device::new(&Value::Null);
-    let mut b = Device::new(&a.options["key"]);
-    let mut c = Device::new(&a.options["key"]);
+    let mut b = a.add_client();
     b.register(WEBKIT);
-    c.register(CHROMIUM);
     let mut p = a.profile();
     let id = p["id"].clone();
     p["settings"] = json!({"secret":"secret#1","javascript":false});
@@ -307,8 +305,11 @@ fn two_providers_relay_one_lineage_no_private_or_local_state() {
     );
     assert_eq!(tabs["groups"][0]["tabs"][0]["selected"], true);
     let projected = b.export();
-    c.receive(&projected);
-    c.receive(&file);
+    a.receive(&projected);
+    assert_eq!(a.export()["version"], file["version"]);
+    let mut c = a.add_client();
+    c.register(CHROMIUM);
+    c.receive(&a.export());
     assert_eq!(
         c.call("profile.get", json!({"id":id}))["preferredEngine"],
         CHROMIUM
@@ -324,7 +325,6 @@ fn two_providers_relay_one_lineage_no_private_or_local_state() {
     assert_eq!(favorites[0]["title"], "天気");
     assert!(favorites[0].get("secret").is_none());
     assert_eq!(c.library(), tabs);
-    a.receive(&projected);
     assert_eq!(a.export()["version"], file["version"]);
     assert_eq!(
         a.call("profile.get", json!({"id":id}))["settings"]["secret"],
@@ -335,7 +335,7 @@ fn two_providers_relay_one_lineage_no_private_or_local_state() {
 #[test]
 fn offline_edits_and_deletes_converge_even_when_a_stale_provider_returns() {
     let mut a = Device::new(&Value::Null);
-    let mut b = Device::new(&a.options["key"]);
+    let mut b = a.add_client();
     let id = a.profile()["id"].clone();
     a.history(&id, "https://site.example/", "link");
     let mut item = a.bookmark(&id);
@@ -374,10 +374,376 @@ fn offline_edits_and_deletes_converge_even_when_a_stale_provider_returns() {
 }
 
 #[test]
+fn sync_qr_encodes_only_a_short_lived_public_invitation() {
+    let mut pc = Device::new(&Value::Null);
+    let result = pc.sync("sync.key.qr", json!({}));
+    let code = result["code"].as_str().unwrap();
+    let pixels = result["modules"].as_str().unwrap().as_bytes();
+    assert_eq!(pixels.len(), 45 * 45);
+    for (i, pixel) in pixels.iter().enumerate() {
+        assert!(matches!(pixel, b'0' | b'1'));
+        if !(4..41).contains(&(i / 45)) || !(4..41).contains(&(i % 45)) {
+            assert_eq!(*pixel, b'0');
+        }
+    }
+    assert_eq!(&pixels[184..191], b"1111111");
+    assert!(code.starts_with("G2-") && code.len() == 57);
+    assert!(
+        !result
+            .to_string()
+            .contains(pc.options["key"].as_str().unwrap())
+    );
+    assert_eq!(result, pc.sync("sync.key.qr", json!({})));
+    assert!(
+        pc.core
+            .invoke(request("sync.identity", json!({"key":code})))
+            .is_err()
+    );
+    pc.call("sync.key.validate", json!({"code":code}));
+    let mut corrupt = code.to_owned();
+    corrupt.replace_range(23..24, if &code[23..24] == "A" { "B" } else { "A" });
+    for bad in [
+        &corrupt,
+        &format!(" {code}"),
+        &format!("{code}\n"),
+        &format!("https://example.org/{code}"),
+        &code[..50],
+        pc.options["key"].as_str().unwrap(),
+    ] {
+        let error = pc
+            .core
+            .invoke(request("sync.key.validate", json!({"code":bad})))
+            .unwrap_err();
+        assert_eq!(error.kind, "InvalidSyncKey");
+        assert!(!error.to_string().contains(bad));
+    }
+    for method in [
+        "sync.key.qr",
+        "sync.key.validate",
+        "sync.key.join",
+        "sync.pair.approve",
+        "sync.pair.revoke",
+    ] {
+        let mut req = request(method, json!({"key":pc.options["key"],"code":code}));
+        req.meta.idempotency_key = Some(Uuid::new_v4());
+        assert!(pc.core.invoke(req).is_err());
+    }
+}
+
+impl Device {
+    /// Enroll through the same request and approval messages used by native clients.
+    /// Select this link for subsequent transfers by the host.
+    fn add_client(&mut self) -> Self {
+        let mut phone = Self::new(&Value::Null);
+        let scan = phone.scan(&self.sync("sync.key.qr", json!({})));
+        let (link, _) = self.approve(&mut phone, &scan);
+        self.options["link"] = link["device"].clone();
+        phone
+    }
+    fn scan(&mut self, qr: &Value) -> Value {
+        let joined = self.call(
+            "sync.key.join",
+            json!({"code":qr["code"],"deviceName":"Phone"}),
+        );
+        self.options["key"] = joined["key"].clone();
+        let state = self.sync("sync.pair.status", json!({}))["client"].clone();
+        assert_eq!(state["code"], joined["code"]);
+        assert_eq!(state["status"], "pending");
+        assert!(!state.to_string().contains(joined["key"].as_str().unwrap()));
+        assert!(
+            self.core
+                .invoke(request("sync.export", self.options.clone()))
+                .is_err()
+        );
+        state
+    }
+    fn approve(&mut self, phone: &mut Device, scan: &Value) -> (Value, Value) {
+        let state = self.sync("sync.pair.receive", scan["request"].clone());
+        assert_eq!(state["pending"]["code"], scan["code"]);
+        assert!(
+            !state
+                .to_string()
+                .contains(phone.options["key"].as_str().unwrap())
+        );
+        let id = state["pending"]["id"].clone();
+        let args =
+            json!({"device":id,"code":scan["code"],"replacing":state["pending"]["replacing"]});
+        let result = self.sync("sync.pair.approve", args.clone());
+        let post = result["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["fileName"] == scan["request"]["fileName"])
+            .unwrap()
+            .clone();
+        assert_eq!(
+            phone.sync("sync.pair.check", post.clone())["client"]["status"],
+            "approved"
+        );
+        (args, post)
+    }
+}
+
+#[test]
+fn single_use_qr_and_unilateral_revocation_isolate_devices_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pc.db");
+    let mut pc = Device::open(&Value::Null, Some(&path));
+    let master = pc.options["key"].clone();
+    pc.sync("sync.identity", json!({}));
+    pc.profile();
+    let mut a = Device::new(&Value::Null);
+    let mut b = Device::new(&Value::Null);
+    let qr = pc.sync("sync.key.qr", json!({}));
+    let scan = a.scan(&qr);
+    let duplicate = b.scan(&qr);
+    assert_ne!(scan["code"], duplicate["code"]);
+    let (a_args, old) = pc.approve(&mut a, &scan);
+    let mut replay = duplicate["request"].clone();
+    replay["key"] = master.clone();
+    assert!(
+        pc.core
+            .invoke(request("sync.pair.receive", replay.clone()))
+            .is_err()
+    );
+    assert!(
+        pc.core
+            .invoke(request("sync.export", pc.options.clone()))
+            .is_err()
+    );
+    let a_link = json!({"link":a_args["device"]});
+    let out = pc.sync("sync.export", a_link.clone());
+    assert_eq!(a.receive(&out)["changed"], true);
+    let qr2 = pc.sync("sync.key.qr", json!({}));
+    assert_ne!(qr["code"], qr2["code"]);
+    assert!(
+        pc.core
+            .invoke(request("sync.pair.receive", replay))
+            .is_err()
+    );
+    let second = b.scan(&qr2);
+    let (b_args, _) = pc.approve(&mut b, &second);
+    let b_link = json!({"link":b_args["device"]});
+    let out_b = pc.sync("sync.export", b_link.clone());
+    assert_ne!(out["fileName"], out_b["fileName"]);
+    let mut wrong = out_b.clone();
+    wrong["key"] = a.options["key"].clone();
+    assert!(a.core.invoke(request("sync.import", wrong)).is_err());
+    assert_eq!(b.receive(&out_b)["changed"], true);
+    pc.sync("sync.files.configure", json!({"enabled":true}));
+    for (phone, params) in [(&mut a, &a_link), (&mut b, &b_link)] {
+        phone.sync("sync.files.configure", json!({"enabled":true}));
+        let card = phone.sync("sync.files.exchange", json!({"files":[]}));
+        pc.sync(
+            "sync.files.exchange",
+            json!({"files":[card],"link":params["link"]}),
+        );
+    }
+    assert_eq!(
+        pc.sync("sync.files.state", json!({}))["peers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let status = pc.sync("sync.pair.revoke", a_args.clone());
+    let revoke = status["posts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["fileName"] == old["fileName"])
+        .unwrap()
+        .clone();
+    let valid = b.export();
+    let stale = a.export(); // Offline phone has not learned of revocation.
+    drop(pc);
+    let mut pc = Device::open(&master, Some(&path));
+    assert_eq!(
+        pc.sync("sync.files.state", json!({}))["peers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        pc.sync("sync.pair.status", json!({}))["devices"][0]["id"],
+        b_args["device"]
+    );
+    let mut stale_args = stale;
+    stale_args["link"] = a_args["device"].clone();
+    stale_args["key"] = master.clone();
+    for method in ["sync.export", "sync.import", "sync.files.exchange"] {
+        assert_eq!(
+            pc.core
+                .invoke(request(method, stale_args.clone()))
+                .unwrap_err()
+                .kind,
+            "Denied"
+        );
+    }
+    let mut valid_args = valid;
+    valid_args["link"] = b_args["device"].clone();
+    pc.sync("sync.import", valid_args);
+    b.receive(&pc.sync("sync.export", b_link));
+    assert_eq!(
+        a.sync("sync.pair.check", revoke)["client"]["status"],
+        "revoked"
+    );
+    assert_eq!(
+        a.sync("sync.pair.check", old)["client"]["status"],
+        "revoked"
+    );
+    assert!(
+        a.core
+            .invoke(request("sync.export", a.options.clone()))
+            .is_err()
+    );
+    let last = pc.sync("sync.pair.revoke", b_args);
+    assert_eq!(last["devices"], json!([]));
+    assert!(
+        pc.core
+            .invoke(request("sync.export", pc.options.clone()))
+            .is_err()
+    );
+}
+
+#[test]
+fn re_enrollment_rotates_just_the_same_installation_even_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("phone.db");
+    let mut pc = Device::new(&Value::Null);
+    pc.sync("sync.identity", json!({}));
+    let mut phone = Device::open(&Value::Null, Some(&path));
+    let mut other = Device::new(&Value::Null);
+    let first = phone.scan(&pc.sync("sync.key.qr", json!({})));
+    let (original, _) = pc.approve(&mut phone, &first);
+    let same_name = other.scan(&pc.sync("sync.key.qr", json!({})));
+    let (other_args, _) = pc.approve(&mut other, &same_name);
+    assert_eq!(
+        pc.sync("sync.pair.status", json!({}))["devices"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let old_secret = phone.options["key"].clone();
+    drop(phone);
+    let mut phone = Device::open(&old_secret, Some(&path));
+    let next = phone.scan(&pc.sync("sync.key.qr", json!({})));
+    assert_ne!(old_secret, phone.options["key"]);
+    let state = pc.sync("sync.pair.receive", next["request"].clone());
+    assert_eq!(state["pending"]["replacing"], original["device"]);
+    let mut args =
+        json!({"key":pc.options["key"],"device":state["pending"]["id"],"code":next["code"]});
+    assert!(
+        pc.core
+            .invoke(request("sync.pair.approve", args.clone()))
+            .is_err()
+    );
+    let old_link = json!({"link":original["device"]});
+    pc.sync("sync.export", old_link.clone());
+    args["replacing"] = original["device"].clone();
+    let updated = pc.call("sync.pair.approve", args);
+    assert_eq!(updated["devices"].as_array().unwrap().len(), 2);
+    let mut stale = pc.options.clone();
+    stale["link"] = old_link["link"].clone();
+    assert!(pc.core.invoke(request("sync.export", stale)).is_err());
+    other.receive(&pc.sync("sync.export", json!({"link":other_args["device"]})));
+    let notice = updated["posts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|post| post["fileName"] == first["request"]["fileName"])
+        .unwrap()
+        .clone();
+    phone.options["key"] = old_secret;
+    assert_eq!(
+        phone.sync("sync.pair.check", notice)["client"]["status"],
+        "revoked"
+    );
+}
+
+#[test]
+fn a_new_pc_cannot_transfer_data_without_an_approved_device() {
+    let mut pc = Device::new(&Value::Null);
+    let mut phone = Device::new(&Value::Null);
+    let private = pc.options["key"].clone();
+    assert!(private.as_str().unwrap().starts_with("P2-"));
+    assert!(
+        phone
+            .core
+            .invoke(request("sync.identity", json!({"key":private})))
+            .is_err()
+    );
+    let retired = private.as_str().unwrap().replacen("P2-", "G1-", 1);
+    assert!(
+        pc.core
+            .invoke(request("sync.identity", json!({"key":retired})))
+            .is_err()
+    );
+    pc.sync("sync.files.configure", json!({"enabled":true}));
+    let invitation = pc.sync("sync.key.qr", json!({}));
+    let prefix = pc.sync("sync.pair.status", json!({}))["prefix"].clone();
+    pc.sync("sync.pair.cancel", json!({"prefix":prefix}));
+    for method in ["sync.export", "sync.files.exchange"] {
+        let mut params = pc.options.clone();
+        params["files"] = json!([]);
+        assert_eq!(
+            pc.core.invoke(request(method, params)).unwrap_err().kind,
+            "Denied"
+        );
+    }
+    let fresh = pc.sync("sync.key.qr", json!({}));
+    assert_ne!(invitation["code"], fresh["code"]);
+    let scan = phone.scan(&fresh);
+    let (args, _) = pc.approve(&mut phone, &scan);
+    phone.receive(&pc.sync("sync.export", json!({"link":args["device"]})));
+}
+
+#[test]
+fn rejecting_a_claim_consumes_the_invitation_and_no_data_can_be_published() {
+    let mut pc = Device::new(&Value::Null);
+    pc.sync("sync.identity", json!({}));
+    let mut phone = Device::new(&Value::Null);
+    let scan = phone.scan(&pc.sync("sync.key.qr", json!({})));
+    let state = pc.sync("sync.pair.receive", scan["request"].clone());
+    assert!(state["pending"].is_object());
+    assert!(
+        pc.core
+            .invoke(request(
+                "sync.pair.approve",
+                json!({"key":pc.options["key"],
+        "device":state["pending"]["id"],"code":"mismatch"})
+            ))
+            .is_err()
+    );
+    let status = pc.sync("sync.pair.cancel", json!({"code":scan["code"]}));
+    assert_eq!(status["devices"], json!([]));
+    assert_eq!(status["pending"], Value::Null);
+    assert_eq!(
+        phone.sync("sync.pair.check", status["posts"][0].clone())["client"]["status"],
+        "rejected"
+    );
+    let mut replay = scan["request"].clone();
+    replay["key"] = pc.options["key"].clone();
+    assert!(
+        pc.core
+            .invoke(request("sync.pair.receive", replay))
+            .is_err()
+    );
+    assert!(
+        phone
+            .core
+            .invoke(request("sync.export", phone.options.clone()))
+            .is_err()
+    );
+}
+
+#[test]
 fn encrypted_files_require_the_correct_key_filename_and_integrity_and_cannot_be_receipts() {
     let mut a = Device::new(&Value::Null);
     a.profile();
-    let mut b = Device::new(&a.options["key"]);
+    let mut b = a.add_client();
     let mut file = a.export();
     let mut req = request("sync.key", json!({}));
     req.meta.idempotency_key = Some(Uuid::new_v4());
@@ -392,7 +758,7 @@ fn encrypted_files_require_the_correct_key_filename_and_integrity_and_cannot_be_
             .invoke(request("sync.import", params.clone()))
             .is_err()
     );
-    params["key"] = a.options["key"].clone();
+    params["key"] = b.options["key"].clone();
     params["fileName"] = b.sync("sync.identity", json!({}))["fileName"].clone();
     assert!(
         b.core
@@ -421,7 +787,7 @@ fn encrypted_files_require_the_correct_key_filename_and_integrity_and_cannot_be_
 #[test]
 fn home_is_staged_version_checked_and_does_not_activate_or_transfer_permissions() {
     let mut a = Device::new(&Value::Null);
-    let mut b = Device::new(&a.options["key"]);
+    let mut b = a.add_client();
     let id = a.profile()["id"].clone();
     let mut params = a.options.clone();
     params["profileId"] = id.clone();
@@ -479,6 +845,8 @@ fn durable_identity_uses_no_plaintext_key_and_local_category_choices_are_respect
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("sync.sqlite");
     let mut a = Device::open(&Value::Null, Some(&db));
+    let mut b = a.add_client();
+    let link = a.options["link"].clone();
     let id = a.profile()["id"].clone();
     a.history(&id, "https://example.org/", "typed");
     a.bookmark(&id);
@@ -492,7 +860,7 @@ fn durable_identity_uses_no_plaintext_key_and_local_category_choices_are_respect
         }
     }
     let mut a = Device::open(&key, Some(&db));
-    let mut b = Device::new(&key);
+    a.options["link"] = link;
     let after = a.export();
     assert_eq!(file["fileName"], after["fileName"]);
     assert_eq!(file["version"], after["version"]);
@@ -528,7 +896,7 @@ fn durable_identity_uses_no_plaintext_key_and_local_category_choices_are_respect
 #[test]
 fn local_defaults_never_override_late_preferences_of_an_imported_profile() {
     let mut a = Device::new(&Value::Null);
-    let mut b = Device::new(&a.options["key"]);
+    let mut b = a.add_client();
     b.register(WEBKIT);
     let mut profile = a.profile();
     let id = profile["id"].clone();
@@ -563,7 +931,7 @@ fn local_defaults_never_override_late_preferences_of_an_imported_profile() {
 #[test]
 fn closing_sharing_and_retiring_a_profile_never_revives_other_devices_tabs() {
     let mut a = Device::new(&Value::Null);
-    let mut b = Device::new(&a.options["key"]);
+    let mut b = a.add_client();
     let id = a.profile()["id"].clone();
     a.call(
         "tab.open",
@@ -604,7 +972,7 @@ fn closing_sharing_and_retiring_a_profile_never_revives_other_devices_tabs() {
 #[test]
 fn concurrent_folder_moves_cannot_form_a_cycle_or_lose_the_child_bookmark() {
     let mut a = Device::new(&Value::Null);
-    let mut b = Device::new(&a.options["key"]);
+    let mut b = a.add_client();
     let profile = a.profile()["id"].clone();
     let folder = |name: &str| {
         json!({"id":Uuid::new_v4(),"profileID":profile,"title":name,
@@ -641,4 +1009,86 @@ fn concurrent_folder_moves_cannot_form_a_cycle_or_lose_the_child_bookmark() {
         items.iter().find(|row| row["url"].is_string()).unwrap()["parentID"],
         right["id"]
     );
+}
+
+#[test]
+fn file_sharing_requires_opt_in_and_uses_separate_authenticated_announcements() {
+    let mut pc = Device::new(&Value::Null);
+    let key = pc.options["key"].clone();
+    let mut phone = pc.add_client();
+    assert_eq!(pc.sync("sync.identity", json!({}))["fileExchange"], false);
+    assert_eq!(pc.sync("sync.files.state", json!({}))["enabled"], false);
+    let original = pc.export();
+    phone.sync("sync.identity", json!({}));
+    let a = pc.sync(
+        "sync.files.configure",
+        json!({"enabled":true,"deviceName":"机のPC"}),
+    );
+    let b = phone.sync(
+        "sync.files.configure",
+        json!({"enabled":true,"deviceName":"モバイル"}),
+    );
+    assert_ne!(a["code"], b["code"]);
+    assert_eq!(a["grants"], json!([]));
+    let card = phone.sync(
+        "sync.files.exchange",
+        json!({"files":[],"deviceName":"モバイル"}),
+    );
+    let raw = card.to_string();
+    assert!(!raw.contains("モバイル") && !raw.contains("private"));
+    assert!(card["fileName"].as_str().unwrap().ends_with(".gfd"));
+    assert_eq!(pc.sync("sync.identity", json!({}))["fileExchange"], true);
+    assert!(
+        pc.core
+            .invoke(request(
+                "sync.import",
+                json!({"key":key,"fileName":card["fileName"],"payload":card["payload"]})
+            ))
+            .is_err()
+    );
+    let host_card = pc.sync(
+        "sync.files.exchange",
+        json!({"files":[card],"deviceName":"机のPC"}),
+    );
+    let state = pc.sync("sync.files.state", json!({}));
+    assert_eq!(state["peers"][0]["name"], "モバイル");
+    assert_eq!(state["peers"][0]["id"], b["code"]);
+    assert_eq!(state["grants"], json!([]));
+    assert!(state.get("private").is_none() && state.get("public").is_none());
+    assert!(
+        phone.sync(
+            "sync.files.exchange",
+            json!({"files":[card,host_card],"deviceName":"モバイル"})
+        )["payload"]
+            .is_null()
+    );
+    assert_eq!(
+        phone.sync("sync.files.state", json!({}))["peers"][0]["id"],
+        a["code"]
+    );
+    assert_eq!(original["version"], pc.export()["version"]);
+    for params in [
+        json!({"key":key,"peer":b["code"]}),
+        json!({"key":key,"peer":b["code"],"path":"/","home":true}),
+        json!({"key":key,"peer":"unknown","home":true}),
+    ] {
+        assert!(pc.core.invoke(request("sync.files.grant", params)).is_err());
+    }
+    let mut bad = card.clone();
+    bad["fileName"] = host_card["fileName"].clone();
+    assert!(
+        pc.core
+            .invoke(request(
+                "sync.files.exchange",
+                json!({"key":key,"files":[bad],"deviceName":"PC"})
+            ))
+            .is_err()
+    );
+    phone.sync("sync.files.configure", json!({"enabled":false}));
+    let withdrawn = phone.sync("sync.files.exchange", json!({"files":[card]}));
+    pc.sync("sync.files.exchange", json!({"files":[withdrawn]}));
+    pc.sync("sync.files.exchange", json!({"files":[card]}));
+    assert_eq!(pc.sync("sync.files.state", json!({}))["peers"], json!([]));
+    pc.call("sync.files.reset", json!({}));
+    assert_eq!(pc.sync("sync.files.state", json!({}))["code"], a["code"]);
 }

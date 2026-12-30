@@ -1,5 +1,5 @@
 [workspace]
-members = ["core/contracts", "core/domain", "core/store", "core/runtime", "core/bridge", "desktop/supervisor"]
+members = ["core/contracts", "core/domain", "core/store", "core/runtime", "core/bridge", "core/peers", "desktop/supervisor"]
 resolver = "3"
 
 [workspace.package]
@@ -13,6 +13,7 @@ gargantua-contracts = { path = "core/contracts" }
 gargantua-domain = { path = "core/domain" }
 gargantua-store = { path = "core/store" }
 gargantua-runtime = { path = "core/runtime" }
+gargantua-peers = { path = "core/peers" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 url = "2.5"

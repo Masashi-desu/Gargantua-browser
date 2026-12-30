@@ -83,7 +83,7 @@ internal class CloudDAV(target: CloudTarget, private val http: OkHttpClient = cl
         val req = request(name)
         if (tag != null) req.header("If-None-Match", tag)
         return perform(req, if (tag == null) setOf(200) else setOf(200, 304)) {
-            if (it.code == 304) null else CloudFile(it.body.byteStream().bounded(), it.header("ETag"))
+            if (it.code == 304) null else CloudFile(it.body.byteStream().bounded(cloudLimit(name)), it.header("ETag"))
         }
     }
 

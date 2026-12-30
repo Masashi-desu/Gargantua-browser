@@ -30,9 +30,16 @@ struct Destination: Codable, Identifiable, Sendable, Equatable {
 }
 
 struct SyncConfiguration: Codable, Sendable {
+    enum CodingKeys: String, CodingKey {
+        case enabled, iCloudAccount, deviceName, sections, destinations, completed
+        case iCloudArea = "providerArea"
+        case keyID = "registrationID"
+    }
+
     var enabled = false
     var keyID: UUID?
     var iCloudAccount: Data?
+    var iCloudArea: ICloudStorage.Area?
     var deviceName: String = {
         #if os(macOS)
         let name = "Mac"
@@ -46,6 +53,17 @@ struct SyncConfiguration: Codable, Sendable {
     var completed: [UUID: Date] = [:]
 
     var usesICloud: Bool { destinations.contains { $0.location == .iCloud } }
+    var isDefaultDestination: Bool {
+        destinations.count == 1 && usesICloud && iCloudArea == nil && completed.isEmpty
+    }
+
+    mutating func removeICloud() {
+        for target in destinations where target.location == .iCloud { completed.removeValue(forKey: target.id) }
+        destinations.removeAll { $0.location == .iCloud }
+        iCloudAccount = nil
+        iCloudArea = nil
+    }
+
     func write(to file: URL) throws {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
@@ -102,19 +120,19 @@ public struct SyncLibrary: Decodable, Sendable {
 }
 
 enum SyncError: Error, LocalizedError {
-    case accountChanged, unavailable, download, folder, credential, mismatch, invalidURL, transport, authentication, conflict
-    case tooLarge, invalidFile, home, configuration, noDestination, missingKey, needsKey, disabled
+    case accountChanged, unavailable, requiresContainer, download, folder, credential, mismatch, invalidURL, transport, authentication, conflict
+    case tooLarge, invalidFile, home, configuration, noDestination, missingKey, disabled
 
     var errorDescription: String? {
         switch self {
         case .accountChanged: "iCloud のアカウントが変わったため停止しました。アカウントを確認してから同期先を追加し直してください。"
-        case .unavailable: "iCloud Drive を利用できません。サインインとアプリの権限を確認するか、iCloud Drive のフォルダを選択してください。"
+        case .unavailable: "iCloud の同期先を利用できません。Apple Account と iCloud Drive の設定を確認するか、別の同期先を選んでください。"
+        case .requiresContainer: "この同期先には iCloud 対応版の Gargantua が必要です。設定済みの同期先は保持しています。"
         case .download: "iCloud からダウンロード中です。完了後に再試行します。"
         case .folder: "同期フォルダにアクセスできません。フォルダを選び直してください。"
         case .credential: "キーチェーンにアクセスできません。端末のロックとアプリの署名を確認してください。"
-        case .missingKey: "この端末に同期キーがありません。ほかの端末でキーを表示し、入力してください。"
-        case .needsKey: "この同期先には別のキーのデータがあります。元の端末の同期キーを入力してください。"
-        case .mismatch: "同期キーが正しくありません。先頭の G1- からすべて入力してください。"
+        case .missingKey: "PC で新しい QRコードを表示し、この端末を登録してください。"
+        case .mismatch: "PC の登録コードが正しくありません。新しい QRコードを表示して、もう一度お試しください。"
         case .invalidURL: "認証情報やクエリを含まない HTTPS のフォルダ URL を入力してください。"
         case .authentication: "WebDAV のユーザー名、アプリパスワード、書き込み権限を確認してください。"
         case .transport: "WebDAV のフォルダに接続できません。URL、通信状況、サーバーの設定を確認してください。"
@@ -131,6 +149,8 @@ enum SyncError: Error, LocalizedError {
         if let e = error as? SyncError { return e.localizedDescription }
         if let e = error as? CoreFault {
             switch e.kind {
+            case "InvitationExpired": return "有効期限が切れました。PC で新しい QRコードを表示してください。"
+            case "PairPending": return "申請中の端末を承認または拒否してから、次の端末を追加してください。"
             case "InvalidSyncKey": return SyncError.mismatch.localizedDescription
             case "SyncTooLarge", "FrameTooLarge": return SyncError.tooLarge.localizedDescription
             default: return SyncError.invalidFile.localizedDescription
@@ -141,12 +161,12 @@ enum SyncError: Error, LocalizedError {
 }
 
 struct CloudCore: Sendable {
-    struct Identity: Decodable, Sendable { let fileName: String; let prefix: String }
+    struct Identity: Decodable, Sendable { let fileName: String; let prefix: String; let fileExchange: Bool? }
     struct Import: Decodable, Sendable { let version: String; let changed: Bool }
     struct Export: Decodable, Sendable { let fileName: String; let version: String; let payload: String }
     struct Key: Decodable, Sendable { let key: String }
     let connection: RustCoreConnection
-    private let params: CoreParameters
+    var params: CoreParameters
 
     init(_ connection: RustCoreConnection, _ config: SyncConfiguration, key: String) {
         self.connection = connection

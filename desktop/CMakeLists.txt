@@ -57,6 +57,8 @@ set(HOST_SOURCES
   host/connection.cc
   host/browser.cc
   host/cloud_home.cc
+  host/static_view.cc
+  host/local_files.cc
   host/window.cc
   host/platform.cc
 )
@@ -69,7 +71,7 @@ if(WIN32)
   elseif(MINGW)
     target_link_options(gargantua-host PRIVATE -static -Wl,--dynamicbase,--nxcompat,--high-entropy-va)
   endif()
-  target_link_libraries(gargantua-host PRIVATE bcrypt)
+  target_link_libraries(gargantua-host PRIVATE bcrypt shell32)
   install(PROGRAMS "${CEF_BINARY_DIR_RELEASE}/bootstrap.exe" DESTINATION . RENAME gargantua-host.exe)
 else()
   add_executable(gargantua-host ${HOST_SOURCES})
@@ -118,7 +120,7 @@ endif()
 add_executable(gargantua-sync sync/dialog.cc)
 if(WIN32)
   target_sources(gargantua-sync PRIVATE sync/windows.rc)
-  target_link_libraries(gargantua-sync PRIVATE advapi32 ole32 uuid user32)
+  target_link_libraries(gargantua-sync PRIVATE advapi32 ole32 uuid user32 gdi32)
   if(MSVC)
     target_compile_options(gargantua-sync PRIVATE /utf-8)
   elseif(MINGW)
@@ -126,6 +128,8 @@ if(WIN32)
   endif()
 else()
   find_package(PkgConfig REQUIRED)
+  pkg_check_modules(FILE_UI REQUIRED IMPORTED_TARGET gio-2.0)
+  target_link_libraries(gargantua-host PRIVATE PkgConfig::FILE_UI)
   pkg_check_modules(SYNC_UI REQUIRED IMPORTED_TARGET gtk+-3.0 libsecret-1)
   target_link_libraries(gargantua-sync PRIVATE PkgConfig::SYNC_UI)
 endif()

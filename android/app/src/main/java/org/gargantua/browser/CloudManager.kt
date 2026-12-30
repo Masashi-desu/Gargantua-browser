@@ -41,6 +41,13 @@ internal class CloudManager(
         private set
     var failures: Map<String, String> = emptyMap()
         private set
+    var registration: CloudRegistration? = null
+        private set
+    var devices = DeviceState()
+        private set
+    var deviceIssue: String? = null
+        private set
+    val deviceClient = DeviceClient(core, java.io.File(context.cacheDir, "DeviceFiles")) { if (options.enabled && devices.enabled) options.key else null }
     var library = JSONObject()
         private set
     val running get() = worker?.isActive == true
@@ -50,8 +57,13 @@ internal class CloudManager(
     suspend fun start() {
         if (loaded) return
         try {
-            options = withContext(Dispatchers.IO) { store.load() }
+            options = withContext(Dispatchers.IO) {
+                deviceClient.removeInterrupted()
+                store.load()
+            }
             loaded = true
+            refreshRegistration()
+            refreshDevices()
         } catch (_: Exception) { error = "同期設定を開けません。端末のロックと鍵を確認してください。" }
     }
 
@@ -68,7 +80,7 @@ internal class CloudManager(
         timer = scope.launch {
             while (isActive) {
                 synchronize()
-                delay(90_000)
+                delay(if (registration?.waiting == true) 5_000L else 90_000L)
             }
         }
     }
@@ -98,6 +110,12 @@ internal class CloudManager(
             changes.withLock {
                 val next = block(options)
                 save(next)
+                refreshRegistration()
+                if (!next.enabled) {
+                    core.command("sync.files.reset")
+                    devices = DeviceState()
+                    deviceIssue = null
+                } else refreshDevices()
                 receipts = emptyMap()
                 library = JSONObject()
                 failures = emptyMap()
@@ -109,10 +127,53 @@ internal class CloudManager(
         }
     }
 
+    private suspend fun refreshRegistration() {
+        val key = options.key
+        val status = key?.let { core.command("sync.pair.status", "key" to it).optJSONObject("client") }
+        if (options.key != key) return
+        registration = status?.let(::CloudRegistration)
+        if (registration?.ended == true && options.enabled) {
+            timer?.cancel()
+            pending?.cancel()
+            devices = DeviceState()
+            receipts = emptyMap()
+            library = JSONObject()
+            deviceIssue = null
+            core.command("sync.files.reset")
+            save(options.copy(enabled = false))
+        }
+    }
+
+    internal suspend fun refreshDevices() {
+        val current = options
+        if (!current.enabled || current.key == null) return
+        try {
+            val state = DeviceState.parse(core.command("sync.files.state", "key" to current.key))
+            if (options.key == current.key && options.enabled) devices = state
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (options.key == current.key && options.enabled) {
+                devices = DeviceState()
+                deviceIssue = "ファイル共有の設定を開けません。PC でこの端末の登録を確認してください。"
+            }
+        }
+    }
+
+    suspend fun fileSharing(value: Boolean) = change {
+        if (!it.enabled || it.key == null) throw CloudIssue("クラウド同期をオンにしてください。")
+        core.call("sync.identity", it.params())
+        devices = DeviceState.parse(core.call("sync.files.configure", it.params().put("enabled", value)) as JSONObject)
+        deviceIssue = null
+        it
+    }
+
     suspend fun enable(value: Boolean) = change {
         if (value && it.targets.isEmpty()) throw CloudIssue("同期先を追加してください。")
-        val key = if (!value || it.key != null) it.key else core.command("sync.key").getString("key")
-        it.copy(enabled = value, key = key)
+        if (value && (it.key?.startsWith("M2-") != true || registration?.ended == true || registration?.status == CloudRegistration.Status.EXPIRED)) {
+            throw CloudIssue("PC の QRコードを読み取って、この端末を登録してください。")
+        }
+        it.copy(enabled = value)
     }
 
     suspend fun name(value: String) = change {
@@ -121,11 +182,21 @@ internal class CloudManager(
         it.copy(name = value.trim())
     }
 
+    // Never create an identity, save a key or change file access while scanning.
+    suspend fun validScannedKey(value: String): Boolean {
+        if (options.enabled || value.length != 57 || !value.startsWith("G2-")) return false
+        return try {
+            core.command("sync.key.validate", "code" to value)
+            true
+        } catch (_: CoreFailure) { false }
+    }
+
     suspend fun pair(key: String) = change {
         if (it.enabled) throw CloudIssue("先に同期をオフにしてください。")
-        try { core.command("sync.identity", "key" to key.trim()) }
-        catch (_: CoreFailure) { throw CloudIssue("同期キーを確認してください。") }
-        it.copy(key = key.trim(), targets = it.targets.map { d -> d.copy(completed = 0) })
+        val secret = try {
+            core.command("sync.key.join", "code" to key.trim(), "deviceName" to it.name).getString("key")
+        } catch (_: CoreFailure) { throw CloudIssue("登録コードが無効です。PC で新しい QRコードを表示してください。") }
+        it.copy(key = secret, targets = it.targets.map { d -> d.copy(completed = 0) })
     }
 
     suspend fun sections(values: Set<String>) = change {
@@ -175,7 +246,7 @@ internal class CloudManager(
     }
 
     fun synchronize() {
-        if (running || !loaded || !foreground || !options.enabled) return
+        if (running || !loaded || !foreground || !options.enabled || options.key?.startsWith("M2-") != true) return
         worker = scope.launch {
             try {
                 val current = options
@@ -190,6 +261,10 @@ internal class CloudManager(
                     throw e
                 }
                 if (current != options) return@launch
+                changes.withLock { if (current == options) refreshRegistration() }
+                if (current != options) return@launch
+                deviceIssue = result.deviceIssue
+                refreshDevices()
                 receipts = result.receipts
                 library = result.library
                 failures = result.issues

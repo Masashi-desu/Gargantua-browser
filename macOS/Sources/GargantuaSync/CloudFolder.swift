@@ -1,37 +1,8 @@
-import CryptoKit
 import Foundation
 
 struct CloudFolder: CloudTransport {
-    static let container = "iCloud.org.gargantua.browser"
-    static var hasContainer: Bool {
-        Bundle.main.object(forInfoDictionaryKey: "GargantuaICloudContainer") as? String == container
-    }
     let location: Destination.Location
-    var account: Data?
-
-    static func currentAccount() throws -> Data {
-        guard hasContainer, let token = FileManager.default.ubiquityIdentityToken else { throw SyncError.unavailable }
-        if token is any NSSecureCoding {
-            return try NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
-        }
-        // Foundation guarantees NSCoding, not NSSecureCoding. Never decode
-        // an insecure archive. If its representation changes, require re-linking.
-        let archived = try NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: false)
-        return Data(SHA256.hash(data: archived))
-    }
-
-    private func checkAccount() throws {
-        guard Self.hasContainer, let token = FileManager.default.ubiquityIdentityToken, let account
-        else { throw SyncError.unavailable }
-        if !(token is any NSSecureCoding) {
-            guard try Self.currentAccount() == account else { throw SyncError.accountChanged }
-            return
-        }
-        let typeOfToken: AnyClass = type(of: token as AnyObject)
-        guard let saved = try? NSKeyedUnarchiver.unarchivedObject(ofClasses: [typeOfToken, NSData.self, NSString.self],
-                                                                   from: account),
-              token.isEqual(saved) else { throw SyncError.accountChanged }
-    }
+    var cloud: ICloudStorage.Session?
 
     static func bookmark(_ folder: URL) throws -> Data {
         let scoped = folder.startAccessingSecurityScopedResource()
@@ -54,16 +25,9 @@ struct CloudFolder: CloudTransport {
     private func resolve() throws -> URL {
         switch location {
         case .iCloud:
-            let manager = FileManager.default
-            try checkAccount()
-            guard let container = manager.url(forUbiquityContainerIdentifier: Self.container) else {
-                throw SyncError.unavailable
-            }
-            let folder = container.appendingPathComponent("Documents", isDirectory: true)
-                .appendingPathComponent("Gargantua Sync", isDirectory: true)
-            try checkAccount()
-            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-            return folder
+            guard let cloud else { throw SyncError.unavailable }
+            try cloud.validate()
+            return cloud.url
         case .folder(let bookmark):
             #if os(macOS)
             let options: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI]
@@ -127,10 +91,11 @@ struct CloudFolder: CloudTransport {
     private func load(_ file: URL) throws -> CloudFile {
         let attrs = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard attrs.isRegularFile == true, attrs.isSymbolicLink != true else { throw SyncError.folder }
-        guard let size = attrs.fileSize, size <= CloudFile.maxSize else { throw SyncError.tooLarge }
+        let limit = CloudFile.limit(file.lastPathComponent)
+        guard let size = attrs.fileSize, size <= limit else { throw SyncError.tooLarge }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        let bytes = try handle.read(upToCount: CloudFile.maxSize + 1) ?? Data()
+        let bytes = try handle.read(upToCount: limit + 1) ?? Data()
         guard bytes.count == size else { throw SyncError.conflict }
         return try CloudFile(data: bytes)
     }
@@ -159,7 +124,7 @@ struct CloudFolder: CloudTransport {
                     guard try load(url).signature.digest == replacing.digest else { throw SyncError.conflict }
                 } else if FileManager.default.fileExists(atPath: url.path) { throw SyncError.conflict }
                 try Task.checkCancellation()
-                if location == .iCloud { try checkAccount() }
+                try cloud?.validate()
                 try Data(file.payload.utf8).write(to: url, options: [.atomic])
             }
         }

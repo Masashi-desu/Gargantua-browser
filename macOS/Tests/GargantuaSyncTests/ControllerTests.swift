@@ -6,34 +6,163 @@ import XCTest
 
 // Exercise the actual bridge and file coordinator without a network provider
 // or any access to the login keychain.
-private final class TestSecrets: CloudSecrets, @unchecked Sendable {
+final class TestSecrets: CloudSecrets, @unchecked Sendable {
     private let lock = NSLock()
     private var values: [UUID: String] = [:]
     func value(_ id: UUID) throws -> String? { lock.withLock { values[id] } }
     func create(_ id: UUID, value: String) throws { lock.withLock { values[id] = value } }
     func remove(_ id: UUID) throws { lock.withLock { values[id] = nil } }
-    func sharedKey() -> String? { XCTFail("An explicit folder must never consult iCloud Keychain"); return nil }
-    func offer(_ key: String) { XCTFail("An explicit folder must never publish an iCloud key") }
 }
 
 extension CloudTests {
-    func testAccessGroupUsesOnlyResolvedSigningPrefixes() {
-        let group = "AAAAA00001.org.gargantua.browser.sync"
-        let fallback = "BBBBB00002"
-        XCTAssertEqual(SystemCloudSecrets.sharedGroup(group: group, team: fallback), group)
-        XCTAssertEqual(SystemCloudSecrets.sharedGroup(group: "org.gargantua.browser.sync", team: fallback),
-                       fallback + ".org.gargantua.browser.sync")
-        XCTAssertNil(SystemCloudSecrets.sharedGroup(group: "$(AppIdentifierPrefix)org.gargantua.browser.sync",
-                                                     team: "$(DEVELOPMENT_TEAM)"))
-        XCTAssertNil(SystemCloudSecrets.sharedGroup(group: nil, team: nil))
-    }
-
     @MainActor
-    private func waitForCycle(_ controller: CloudSyncController, expecting issue: SyncError? = nil) async throws {
+    func waitForCycle(_ controller: CloudSyncController, expecting issue: SyncError? = nil) async throws {
         for _ in 0..<600 where controller.isSyncing { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertFalse(controller.isSyncing)
         XCTAssertEqual(controller.issue, issue?.localizedDescription)
         XCTAssertTrue(controller.failures.isEmpty)
+    }
+
+    @MainActor
+    func approve(_ host: CloudSyncController, _ phone: CloudSyncController,
+                 hostIssue: SyncError? = nil, clientIssue: SyncError? = nil) async throws {
+        host.synchronize()
+        try await waitForCycle(host, expecting: hostIssue)
+        let device = try XCTUnwrap(host.pairing?.pending)
+        XCTAssertEqual(device.code, phone.pairing?.client?.code)
+        await host.managePairing("approve", device: device)
+        try await waitForCycle(host, expecting: hostIssue)
+        phone.synchronize()
+        try await waitForCycle(phone, expecting: clientIssue)
+        XCTAssertEqual(phone.pairing?.client?.status, .approved)
+    }
+
+    @MainActor
+    func testSharingRequiresConsentAndPairsThroughFirstSyncWithoutGrantingAccess() async throws {
+        let (first, _) = try makeFolder()
+        let (second, _) = try makeFolder()
+        let (dir, _) = try makeFolder()
+        let a = CloudSyncController(connection: try RustCoreConnection(), root: first, secrets: TestSecrets())
+        let b = CloudSyncController(connection: try RustCoreConnection(), root: second, secrets: TestSecrets())
+        defer { a.suspend(); b.suspend() }
+        XCTAssertTrue(a.addFolder(dir, replacingICloud: true))
+        await a.startFileSharing()
+        XCTAssertFalse(a.enabled)
+        XCTAssertFalse(a.devices.enabled)
+        XCTAssertNil(a.configuration.keyID)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+        await a.startFileSharing(enableSync: true)
+        try await waitForCycle(a)
+        XCTAssertTrue(a.enabled)
+        XCTAssertTrue(a.devices.enabled)
+        XCTAssertNil(a.deviceIssue)
+        XCTAssertEqual(a.devices.code.count, 16)
+        XCTAssertTrue(a.devices.peers.isEmpty)
+
+        let paired = await b.pair(try await a.keyQR().code)
+        XCTAssertTrue(paired)
+        XCTAssertFalse(a.isSecondaryPC)
+        XCTAssertTrue(b.isSecondaryPC)
+        XCTAssertTrue(b.addFolder(dir, replacingICloud: true))
+        b.setEnabled(true)
+        XCTAssertTrue(b.isSyncing)
+        await b.startFileSharing()
+        try await waitForCycle(b)
+        try await approve(a, b)
+        a.synchronize()
+        try await waitForCycle(a)
+        XCTAssertTrue(b.devices.enabled)
+        XCTAssertNotEqual(a.devices.code, b.devices.code)
+        XCTAssertEqual(a.devices.peers.map(\.id), [b.devices.code])
+        XCTAssertEqual(b.devices.peers.map(\.id), [a.devices.code])
+        for sync in [a, b] {
+            XCTAssertNil(sync.deviceIssue)
+            XCTAssertFalse(sync.preparingFileSharing)
+            XCTAssertTrue(sync.devices.grants.isEmpty)
+            XCTAssertTrue(sync.devices.routes.isEmpty)
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter(CloudFile.validName)
+        XCTAssertEqual(files.filter { $0.hasSuffix(".gcs") }.count, 2)
+        XCTAssertEqual(files.filter { $0.hasSuffix(".gfd") }.count, 3)
+        await a.changeDevices("configure", options: ["enabled": .init(false)])
+        try await waitForCycle(a)
+        XCTAssertFalse(a.devices.enabled)
+        XCTAssertTrue(a.enabled)
+    }
+
+    @MainActor
+    func testStartingSharingWhileTheCloudSwitchIsCreatingAKey() async throws {
+        let (root, _) = try makeFolder()
+        let (dir, _) = try makeFolder()
+        let sync = CloudSyncController(connection: try RustCoreConnection(), root: root, secrets: TestSecrets())
+        defer { sync.suspend() }
+        XCTAssertTrue(sync.addFolder(dir, replacingICloud: true))
+        sync.setEnabled(true)
+        XCTAssertTrue(sync.isSyncing)
+        XCTAssertNil(sync.configuration.keyID)
+        await sync.startFileSharing()
+        try await waitForCycle(sync)
+        let key = try XCTUnwrap(sync.configuration.keyID)
+        let code = sync.devices.code
+        XCTAssertTrue(sync.devices.enabled)
+        XCTAssertEqual(code.count, 16)
+        await sync.startFileSharing()
+        XCTAssertEqual(sync.configuration.keyID, key)
+        XCTAssertEqual(sync.devices.code, code)
+        XCTAssertFalse(sync.isSyncing)
+        XCTAssertNil(sync.deviceIssue)
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter(CloudFile.validName)
+        XCTAssertTrue(files.isEmpty)
+    }
+
+    @MainActor
+    func testFileSharingDoesNotPublishWithAnUnrelatedKey() async throws {
+        let (first, _) = try makeFolder()
+        let (second, _) = try makeFolder()
+        let (dir, _) = try makeFolder()
+        let a = CloudSyncController(connection: try RustCoreConnection(), root: first, secrets: TestSecrets())
+        let b = CloudSyncController(connection: try RustCoreConnection(), root: second, secrets: TestSecrets())
+        defer { a.suspend(); b.suspend() }
+        XCTAssertTrue(a.addFolder(dir, replacingICloud: true))
+        a.setEnabled(true)
+        try await waitForCycle(a)
+        XCTAssertTrue(b.addFolder(dir, replacingICloud: true))
+        await b.startFileSharing(enableSync: true)
+        try await waitForCycle(b)
+        XCTAssertTrue(b.devices.enabled)
+        XCTAssertFalse(b.preparingFileSharing)
+        XCTAssertTrue(b.devices.peers.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter(CloudFile.validName).isEmpty)
+        b.setEnabled(false)
+        let paired = await b.pair(try await a.keyQR().code)
+        XCTAssertTrue(paired)
+        await b.startFileSharing(enableSync: true)
+        try await waitForCycle(b)
+        XCTAssertTrue(b.devices.enabled)
+        XCTAssertNil(b.deviceIssue)
+    }
+
+    @MainActor
+    func testDisablingCloudDuringSetupCancelsFileSharing() async throws {
+        let (root, _) = try makeFolder()
+        let (dir, _) = try makeFolder()
+        let sync = CloudSyncController(connection: try RustCoreConnection(), root: root, secrets: TestSecrets())
+        defer { sync.suspend() }
+        XCTAssertTrue(sync.addFolder(dir, replacingICloud: true))
+        sync.select(.home, true)
+        var interrupted = false
+        sync.localHomes = { [weak sync] in
+            interrupted = sync?.preparingFileSharing == true
+            sync?.setEnabled(false)
+            return []
+        }
+        await sync.startFileSharing(enableSync: true)
+        XCTAssertTrue(interrupted)
+        XCTAssertFalse(sync.enabled)
+        XCTAssertFalse(sync.isSyncing)
+        XCTAssertFalse(sync.devices.enabled)
+        XCTAssertFalse(sync.preparingFileSharing)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter(CloudFile.validName).isEmpty)
     }
 
     @MainActor
@@ -64,13 +193,14 @@ extension CloudTests {
         try await browserA.perform("tab.open", ["profileId": .init(profile.id), "url": .init("https://example.org/read")])
         a.setEnabled(true)
         try await waitForCycle(a)
-        let key = try XCTUnwrap(a.reveal())
-        let paired = await b.pair(key)
+        let paired = await b.pair(try await a.keyQR().code)
         XCTAssertTrue(paired)
+        let key = try XCTUnwrap(b.reveal())
         let settings = try String(contentsOf: rootB.appendingPathComponent("Sync/Settings.json"), encoding: .utf8)
         XCTAssertFalse(settings.contains(key))
         b.setEnabled(true)
         try await waitForCycle(b)
+        try await approve(a, b)
         XCTAssertEqual(b.library.groups.first?.tabs.first?.url.absoluteString, "https://example.org/read")
         let profiles: [Profile] = try await browserB.request("profile.list")
         XCTAssertEqual(profiles.map(\.name), ["記事"])
@@ -88,7 +218,7 @@ extension CloudTests {
         reopened.remove(try XCTUnwrap(reopened.configuration.destinations.first))
         XCTAssertFalse(reopened.enabled)
         XCTAssertFalse(reopened.isSyncing)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter(CloudFile.validName).count, 2)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter(CloudFile.validName).count, 3)
     }
 
     @MainActor
@@ -123,10 +253,11 @@ extension CloudTests {
             XCTAssertEqual(home.id, owner.id)
             applied = approved
         }
-        let paired = await b.pair(try XCTUnwrap(a.reveal()))
+        let paired = await b.pair(try await a.keyQR().code)
         XCTAssertTrue(paired)
         b.setEnabled(true)
-        try await waitForCycle(b, expecting: .configuration)
+        try await waitForCycle(b)
+        try await approve(a, b, hostIssue: .home, clientIssue: .configuration)
         XCTAssertEqual(refreshes, 1)
         b.synchronize()
         try await waitForCycle(b)
@@ -149,11 +280,15 @@ extension CloudTests {
         let secrets = TestSecrets()
         let sync = CloudSyncController(connection: connection, root: root, secrets: secrets)
         let key: CloudCore.Key = try await connection.request("sync.key")
-        let paired = await sync.pair(key.key)
+        let privateKey = await sync.pair(key.key)
+        XCTAssertFalse(privateKey)
+        let qr: SyncKeyQR = try await connection.request("sync.key.qr", ["key": .init(key.key)])
+        let paired = await sync.pair(qr.code)
         XCTAssertTrue(paired)
+        let stored = try XCTUnwrap(sync.reveal())
         let bad = await sync.pair("not-a-sync-key")
         XCTAssertFalse(bad)
-        XCTAssertEqual(sync.reveal(), key.key)
+        XCTAssertEqual(sync.reveal(), stored)
         let file = root.appendingPathComponent("Sync/Settings.json")
         let bytes = Data("broken".utf8)
         try bytes.write(to: file)

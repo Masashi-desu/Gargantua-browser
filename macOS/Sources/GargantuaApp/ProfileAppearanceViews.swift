@@ -72,6 +72,8 @@ struct GargantuaSettingsView: View {
                             .tag(InternalSettingsPage.extensions)
                     }
                 } else {
+                    Label("ローカルファイル", systemImage: "folder")
+                        .tag(InternalSettingsPage.files)
                     Label("クラウド同期", systemImage: "icloud")
                         .tag(InternalSettingsPage.sync)
                     Label("URLルーティング", systemImage: "arrow.triangle.branch")
@@ -121,6 +123,13 @@ struct GargantuaSettingsView: View {
         case .extensions:
             ExtensionSettingsView()
                 .environmentObject(model)
+        case .files:
+            SettingsPage(
+                title: "ローカルファイル",
+                description: "この Mac のすべてのプロフィールとプライベートタブに適用します。"
+            ) {
+                SettingsSurface { LocalFileSettings() }
+            }
         case .sync:
             if let cloud = model.cloud {
                 CloudSettingsView(sync: cloud, profiles: model.snapshot.profiles) { id, url in
@@ -142,7 +151,7 @@ struct GargantuaSettingsView: View {
         Binding(
             get: {
                 switch model.settingsPage {
-                case .routing, .automation, .sync: .global
+                case .routing, .automation, .sync, .files: .global
                 default: .profile
                 }
             },

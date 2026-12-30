@@ -3,6 +3,7 @@ import Foundation
 
 struct CloudFile: Sendable {
     static let maxSize = 20 * 1024 * 1024
+    static func limit(_ name: String) -> Int { name.hasSuffix(".gfd") ? 16 * 1024 : maxSize }
     let data: Data
     let tag: String
     var signature: CloudSignature { CloudSignature(data: data, tag: tag) }
@@ -18,7 +19,7 @@ struct CloudFile: Sendable {
     // never choose a path, an origin or a different device's write target.
     static func validName(_ name: String) -> Bool {
         let bytes = name.utf8
-        guard bytes.count == 83, name.hasPrefix("gargantua-"), name.hasSuffix(".gcs"),
+        guard bytes.count == 83, name.hasPrefix("gargantua-"), name.hasSuffix(".gcs") || name.hasSuffix(".gfd"),
               name.dropFirst(10).prefix(32).utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               name.dropFirst(42).first == "-" else { return false }
         let device = String(name.dropFirst(43).dropLast(4))
@@ -61,11 +62,14 @@ struct CloudCycle: Sendable {
         let id: UUID
         let transport: any CloudTransport
         let own: Verified?
+        let cards: Set<String>
     }
     struct Result: Sendable {
         var successes: Set<UUID> = []
         var errors: [UUID: String] = [:]
         var changed = false
+        var requestSent = false
+        var deviceIssue: String?
         var receipts: Receipts = [:]
         var library: SyncLibrary = .empty
     }
@@ -73,7 +77,7 @@ struct CloudCycle: Sendable {
     let destinations: [Destination]
     let open: Open
 
-    func run(previous: Receipts = [:]) async throws -> Result {
+    func transfer(previous: Receipts) async throws -> Result {
         let identity = try await core.identify()
         var ready = [Ready]()
         var result = Result()
@@ -82,9 +86,10 @@ struct CloudCycle: Sendable {
             try Task.checkCancellation()
             do {
                 let transport = try open(destination)
-                let all = try await transport.list().filter(CloudFile.validName)
+                let names = try await transport.list().filter(CloudFile.validName)
+                let all = names.filter { $0.hasSuffix(".gcs") }
+                let cards = Set(names.filter { $0.hasPrefix(identity.prefix) && $0.hasSuffix(".gfd") })
                 let files = Set(all.filter { $0.hasPrefix(identity.prefix) })
-                if files.isEmpty, !all.isEmpty { throw SyncError.needsKey }
                 guard files.count < 64 || (files.count == 64 && files.contains(identity.fileName))
                 else { throw SyncError.tooLarge }
                 var checked = [String: Verified]()
@@ -110,7 +115,7 @@ struct CloudCycle: Sendable {
                     checked[name] = Verified(signature: signature, version: version)
                 }
                 result.receipts[destination.id] = checked
-                ready.append(Ready(id: destination.id, transport: transport, own: checked[identity.fileName]))
+                ready.append(Ready(id: destination.id, transport: transport, own: checked[identity.fileName], cards: cards))
             } catch {
                 result.errors[destination.id] = SyncError.describe(error)
             }
@@ -147,7 +152,42 @@ struct CloudCycle: Sendable {
             }
         }
         try Task.checkCancellation()
+        if identity.fileExchange == true {
+            // An unavailable device announcement must never block bookmark sync.
+            let ownName = String(identity.fileName.dropLast(4)) + ".gfd"
+            for target in ready where result.successes.contains(target.id) {
+                try Task.checkCancellation()
+                do { try await exchangeCards(target, ownName: ownName) }
+                catch { result.deviceIssue = SyncError.describe(error) }
+            }
+        }
         result.library = try await core.library()
         return result
+    }
+
+    private func exchangeCards(_ target: Ready, ownName: String) async throws {
+        struct Card: Encodable, Sendable { let fileName: String; let payload: String }
+        struct Update: Decodable, Sendable { let fileName: String; let version: String; let payload: String? }
+        guard target.cards.count < 64 || (target.cards.count == 64 && target.cards.contains(ownName))
+        else { throw SyncError.tooLarge }
+        var files = [Card]()
+        var signature: CloudSignature?
+        for name in target.cards.sorted() {
+            try Task.checkCancellation()
+            let file = try await target.transport.read(name)
+            guard file.data.count <= CloudFile.limit(name), let payload = String(data: file.data, encoding: .utf8)
+            else { throw SyncError.invalidFile }
+            files.append(Card(fileName: name, payload: payload))
+            if name == ownName { signature = file.signature }
+        }
+        var params = core.params
+        params["files"] = .init(files)
+        let update: Update = try await core.connection.request("sync.files.exchange", params)
+        guard update.fileName == ownName else { throw SyncError.conflict }
+        if let payload = update.payload {
+            try Task.checkCancellation()
+            try await target.transport.write(.init(fileName: ownName, version: update.version, payload: payload),
+                                             replacing: signature)
+        }
     }
 }

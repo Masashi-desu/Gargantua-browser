@@ -1,6 +1,7 @@
 import AppKit
 import GargantuaCore
 import GargantuaEngine
+import GargantuaFiles
 import SwiftUI
 
 private enum BrowserContentIdentity: Hashable {
@@ -30,6 +31,15 @@ struct BrowserShellView: View {
             }
         }
         .animation(profileTransitionAnimation, value: model.showProfileChooser)
+        .sheet(isPresented: $model.showsPrivateFileSettings) {
+            VStack(alignment: .trailing, spacing: 16) {
+                LocalFileSettings()
+                Button("完了") { model.showsPrivateFileSettings = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(24)
+            .frame(width: 420)
+        }
         .sheet(item: $model.newTabEngineChoice) { choice in
             VStack(alignment: .leading, spacing: 16) {
                 Text("「\(choice.profileName)」で新しいタブを開く")
@@ -96,11 +106,7 @@ struct BrowserShellView: View {
             ZStack {
                 VStack(spacing: 0) {
                     titleBar(width: geometry.size.width)
-                    if model.isSettingsTabSelected {
-                        settingsNavigationBar
-                    } else {
-                        navigationBar
-                    }
+                    navigationBar
                     Divider().opacity(0.55)
                     animatedContent
                 }
@@ -152,6 +158,7 @@ struct BrowserShellView: View {
                     ForEach(model.activeTabs) { tab in
                         TabChip(
                             tab: tab,
+                            localBrowser: model.localFiles[tab.id],
                             isSelected: !model.isSettingsTabSelected && model.selectedTabID == tab.id,
                             selectedBackgroundNamespace: selectedTabBackgroundNamespace,
                             select: { Task { await model.selectTab(tab.id) } },
@@ -217,115 +224,136 @@ struct BrowserShellView: View {
 
     private var navigationBar: some View {
         HStack(spacing: 10) {
-            Group {
-                Button { Task { await model.goBack() } } label: { Image(systemName: "chevron.left") }
-                Button { Task { await model.goForward() } } label: { Image(systemName: "chevron.right") }
-                Button { Task { await model.reload() } } label: { Image(systemName: "arrow.clockwise") }
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .frame(width: 24, height: 24)
-
-            if model.activeProfile?.isEphemeral == true {
-                Label("プライベート", systemImage: "lock.fill")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.indigo)
-                    .fixedSize()
+            if !model.isSettingsTabSelected {
+                navigationButtons
+                if model.activeProfile?.isEphemeral == true {
+                    Label("プライベート", systemImage: "lock.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.indigo)
+                        .fixedSize()
+                }
             }
             addressField
-
-            Button { Task { await model.toggleBookmark() } } label: {
-                Image(systemName: model.selectedBookmark == nil ? "star" : "star.fill")
-                    .foregroundStyle(model.selectedBookmark == nil ? Color.secondary : Color.yellow)
-            }
-            .buttonStyle(.plain)
-            .frame(width: 24, height: 24)
-            .disabled(!isBookmarkable || model.activeProfile?.isEphemeral == true)
-            .help(model.selectedBookmark == nil ? "ブックマークに追加" : "ブックマークを削除")
-
-            if let plan = model.cancellableEngineSwitch {
-                Button {
-                    Task { await model.cancelEngineSwitch(plan) }
-                } label: {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text("切替を中止")
-                        Image(systemName: "xmark")
-                    }
-                    .font(.caption)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 7)
-                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+            if model.isSettingsTabSelected {
+                if let profile = model.activeProfile {
+                    ProfileAvatarBadge(profile: profile, size: 24)
+                    Text(profile.displayName(in: model.profiles))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .fixedSize()
-                .buttonStyle(.plain)
-                .help("切り替えを中止して元のページを保持")
             } else {
-                Menu {
-                    ForEach(model.availableEngines, id: \.id) { engine in
-                        Button {
-                            Task { await model.switchEngine(to: engine.id) }
-                        } label: {
-                            if engine.id == model.selectedTab?.engineID {
-                                Label(engine.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(engine.displayName)
-                            }
+                if model.selectedLocalURL == nil {
+                    if isBookmarkable && model.activeProfile?.isEphemeral != true {
+                        Button { Task { await model.toggleBookmark() } } label: {
+                            Image(systemName: model.selectedBookmark == nil ? "star" : "star.fill")
+                                .foregroundStyle(model.selectedBookmark == nil ? Color.secondary : Color.yellow)
                         }
+                        .buttonStyle(.plain)
+                        .frame(width: 24, height: 24)
+                        .help(model.selectedBookmark == nil ? "ブックマークに追加" : "ブックマークを削除")
                     }
-                    Divider()
-                    Text("このタブを選択したブラウザで開き直します")
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: model.selectedTab?.engineID == .chromium ? "circle.hexagongrid" : "safari")
-                        Text(engineShortName)
-                    }
-                    .font(.caption)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 7)
-                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+                    engineControl
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                if model.activeProfile?.isEphemeral != true || model.selectedLocalURL != nil {
+                    Button {
+                        model.openSettingsTab(page: model.selectedLocalURL == nil ? nil : .files)
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 14, weight: .medium))
+                            .frame(width: 30, height: 30)
+                            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("設定を開く")
+                    .help(model.selectedLocalURL == nil ? "設定を開く" : "ローカルファイルの設定を開く")
+                }
             }
-
-            Button {
-                model.openSettingsTab()
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(width: 30, height: 30)
-                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
-            }
-            .buttonStyle(.plain)
-            .disabled(model.activeProfile?.isEphemeral == true)
-            .accessibilityLabel("設定を開く")
-            .help("設定を開く")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 5)
         .background(BrowserChromeStyle.connectedBackground)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("browser.navigationBar")
     }
 
-    private var settingsNavigationBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "gearshape.fill")
-                .foregroundStyle(themeColors.primary)
-                .frame(width: 24, height: 24)
-
-            addressField
-
-            if let profile = model.activeProfile {
-                ProfileAvatarBadge(profile: profile, size: 24)
-                Text(profile.displayName(in: model.profiles))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+    private var navigationButtons: some View {
+        Group {
+            if model.selectedLocalURL != nil {
+                Button { Task { await model.goToParentFolder() } } label: {
+                    Image(systemName: "arrow.up")
+                }
+                .keyboardShortcut(.upArrow, modifiers: .command)
+                .disabled(model.selectedLocalURL?.path == "/")
+                .accessibilityLabel("上のフォルダ")
+                .help("上のフォルダへ移動（⌘↑）")
             }
+            Button { Task { await model.goBack() } } label: { Image(systemName: "chevron.left") }
+                .accessibilityLabel("戻る")
+                .help("戻る")
+                .keyboardShortcut("[", modifiers: .command)
+            Button { Task { await model.goForward() } } label: { Image(systemName: "chevron.right") }
+                .accessibilityLabel("進む")
+                .help("進む")
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(model.selectedLocalURL != nil && !canGoForwardLocally)
+            Button { Task { await model.reload() } } label: { Image(systemName: "arrow.clockwise") }
+                .accessibilityLabel("再読み込み")
+                .help("再読み込み")
+                .keyboardShortcut("r", modifiers: .command)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 5)
-        .background(BrowserChromeStyle.connectedBackground)
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .frame(width: 24, height: 24)
+    }
+
+    @ViewBuilder
+    private var engineControl: some View {
+        if let plan = model.cancellableEngineSwitch {
+            Button {
+                Task { await model.cancelEngineSwitch(plan) }
+            } label: {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("切替を中止")
+                    Image(systemName: "xmark")
+                }
+                .font(.caption)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .fixedSize()
+            .buttonStyle(.plain)
+            .help("切り替えを中止して元のページを保持")
+        } else {
+            Menu {
+                ForEach(model.availableEngines, id: \.id) { engine in
+                    Button {
+                        Task { await model.switchEngine(to: engine.id) }
+                    } label: {
+                        if engine.id == model.selectedTab?.engineID {
+                            Label(engine.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(engine.displayName)
+                        }
+                    }
+                }
+                Divider()
+                Text("このタブを選択したブラウザで開き直します")
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: model.selectedTab?.engineID == .chromium ? "circle.hexagongrid" : "safari")
+                    Text(engineShortName)
+                }
+                .font(.caption)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        }
     }
 
     private var addressField: some View {
@@ -333,10 +361,16 @@ struct BrowserShellView: View {
             Image(systemName: secureIcon)
                 .foregroundStyle(.secondary)
                 .font(.caption)
-            TextField("検索またはURLを入力", text: $model.addressText)
+            TextField("検索語、URL、ローカルパスを入力", text: $model.addressText)
                 .textFieldStyle(.plain)
                 .focused($addressFocused)
-                .onSubmit { Task { await model.navigateAddress() } }
+                .onChange(of: addressFocused) { _, focused in model.isEditingAddress = focused }
+                .onSubmit {
+                    let input = model.addressText
+                    addressFocused = false
+                    Task { await model.navigateAddress(input) }
+                }
+                .onExitCommand { addressFocused = false }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -348,6 +382,12 @@ struct BrowserShellView: View {
         if model.isSettingsTabSelected {
             GargantuaSettingsView()
                 .environmentObject(model)
+        } else if let id = model.selectedTabID, let browser = model.localFiles[id], let url = browser.url {
+            LocalFileBrowserView(url: url, browser: browser, addressFocused: $addressFocused) { destination in
+                Task { await model.openLocalItem(destination, in: id) }
+            } reload: {
+                Task { await model.reload() }
+            }
         } else if model.activeProfile?.isEphemeral == true, model.selectedTab?.url == nil {
             ContentUnavailableView(
                 "プライベートブラウズ",
@@ -433,6 +473,9 @@ struct BrowserShellView: View {
 
     private var secureIcon: String {
         if model.isSettingsTabSelected { return "gearshape.fill" }
+        if let id = model.selectedTabID, let browser = model.localFiles[id], browser.url != nil {
+            return browser.symbol
+        }
         return switch model.selectedTab?.url?.scheme {
         case "https": "lock.fill"
         case "gargantua-dashboard": "house.fill"
@@ -445,8 +488,13 @@ struct BrowserShellView: View {
     }
 
     private var isBookmarkable: Bool {
-        guard let scheme = model.selectedTab?.url?.scheme?.lowercased() else { return false }
+        guard model.selectedLocalURL == nil, let scheme = model.selectedTab?.url?.scheme?.lowercased() else { return false }
         return scheme == "http" || scheme == "https"
+    }
+
+    private var canGoForwardLocally: Bool {
+        guard let id = model.selectedTabID else { return false }
+        return model.localFiles[id]?.canGoForward == true
     }
 
     private var themeColors: BrowserThemeColors {
@@ -497,6 +545,7 @@ private struct MediaPermissionView: View {
 
 private struct TabChip: View {
     let tab: BrowserTab
+    let localBrowser: LocalFileBrowser?
     let isSelected: Bool
     let selectedBackgroundNamespace: Namespace.ID
     let select: () -> Void
@@ -505,10 +554,10 @@ private struct TabChip: View {
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 7) {
-                Image(systemName: tab.engineID == .chromium ? "circle.hexagongrid" : "safari")
+                Image(systemName: symbol)
                     .font(.caption)
                     .foregroundStyle(isSelected ? .primary : .secondary)
-                Text(tab.title.isEmpty ? (tab.url?.host ?? "新しいタブ") : tab.title)
+                Text(localBrowser?.url?.lastPathComponent ?? (tab.title.isEmpty ? (tab.url?.host ?? "新しいタブ") : tab.title))
                     .font(.caption)
                     .lineLimit(1)
             }
@@ -535,6 +584,11 @@ private struct TabChip: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
+    }
+
+    private var symbol: String {
+        if let localBrowser, localBrowser.url != nil { return localBrowser.symbol }
+        return tab.engineID == .chromium ? "circle.hexagongrid" : "safari"
     }
 }
 

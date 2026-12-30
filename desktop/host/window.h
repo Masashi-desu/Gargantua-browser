@@ -36,7 +36,7 @@ class Window final : public CefWindowDelegate,
   void ExecuteCommand(Ref<CefMenuModel> model, int command, cef_event_flags_t flags) override;
   cef_runtime_style_t GetWindowRuntimeStyle() override { return CEF_RUNTIME_STYLE_ALLOY; }
   CefSize GetMinimumSize(Ref<CefView> view) override;
-  void Update();
+  void Update(bool sync_address = false);
   void Refresh();
   void Closed(const std::string& id);
   void RemoveView(const std::string& id);
@@ -49,7 +49,7 @@ class Window final : public CefWindowDelegate,
     return Active(id) && window_ && window_->IsActive() && !window_->IsMinimized();
   }
   void ConfirmExit(std::function<void(bool)> answer);
-  bool Active(const std::string& id) const { return !closing_ && selected_ == id; }
+  bool Active(const std::string& id) const;
   std::shared_ptr<Connection> connection;
  private:
   void Notify(const std::string& message);
@@ -57,9 +57,16 @@ class Window final : public CefWindowDelegate,
   void Select(const std::string& id);
   void Attach(Dict tab, Dict binding);
   void ShowContent();
+  void VisitLocal(const std::string& path, const std::string& cache = {});
+  void ShowLocal(Ref<Page> page);
+  void ReadLocal(Ref<Page> page);
+  void LocalAction(const std::string& id, uint64_t revision, int command, const std::string& path);
+  void RemoveLocalView(Ref<Page> page);
   void SyncHome(Dict cloud);
   Ref<CefBrowserView> custom_home_;
   Ref<CefRequestContext> home_context_;
+  Ref<CefRequestContext> files_context_;
+  bool files_ready_ = false;
   std::string home_version_;
   void Action(int command);
   void FocusAddress();
@@ -79,7 +86,7 @@ class Window final : public CefWindowDelegate,
   Ref<CefRequestContext> context_;
   Ref<CefPanel> strip_, bar_, panel_, home_, edit_;
   Ref<CefTextfield> address_, input_;
-  Ref<CefLabelButton> back_, forward_, reload_, star_, profile_, menu_button_,
+  Ref<CefLabelButton> up_, back_, forward_, reload_, star_, settings_, profile_, menu_button_,
       tabs_, status_, incoming_, edit_title_, confirm_;
   Ref<CefMenuModel> menu_;
   Dict state_;

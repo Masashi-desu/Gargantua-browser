@@ -3,8 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>GargantuaICloudContainer</key><string>$(GARGANTUA_ICLOUD_CONTAINER)</string>
-  <key>GargantuaSyncGroup</key><string>$(AppIdentifierPrefix)org.gargantua.browser.sync</string>
-  <key>GargantuaSyncTeam</key><string>$(DEVELOPMENT_TEAM)</string>
   <key>NSUbiquitousContainers</key>
   <dict>
     <key>iCloud.org.gargantua.browser</key>
@@ -30,6 +28,10 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSDesktopFolderUsageDescription</key><string>選択したデスクトップ上の項目を開く場合や、許可した端末から読み書きする場合に使用します。</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>選択した書類を開く場合や、許可した端末から読み書きする場合に使用します。</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>ダウンロード済みの項目を開く場合や、許可した端末から読み書きする場合に使用します。</string>
+  <key>NSLocalNetworkUsageDescription</key><string>LAN または VPN 経由で、許可した端末との間で共有ファイルを読み書きするために使用します。</string>
   <key>NSCameraUsageDescription</key><string>ユーザーが選択したプロフィールとサイトに明示許可した場合だけ、Webページのカメラ機能に使用します。</string>
   <key>NSMicrophoneUsageDescription</key><string>ユーザーが選択したプロフィールとサイトに明示許可した場合だけ、Webページのマイク機能に使用します。</string>
   <key>CFBundleURLTypes</key>

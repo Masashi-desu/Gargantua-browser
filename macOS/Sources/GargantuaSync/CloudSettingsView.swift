@@ -8,12 +8,10 @@ public struct CloudSettingsView: View {
     let open: (ProfileID, URL) -> Void
     @Environment(\.scenePhase) private var phase
     @State private var showFolder = false
-    @State private var useFolderForICloud = false
-    @State private var enableAfterPicking = false
     @State private var showServer = false
-    @State private var showKey = false
-    @State private var revealed: String?
+    @State private var showSharingSetup = false
     @State private var pairKey = ""
+    @State private var registered = false
     @State private var confirmingPair = false
     @State private var deviceName = ""
     @State private var home: SharedHome?
@@ -28,6 +26,15 @@ public struct CloudSettingsView: View {
     public var body: some View {
         Form {
             status
+            keys
+            if sync.isSecondaryPC {
+                Section("LAN・VPN") {
+                    Text("モバイル端末へのファイル共有は管理 PC で設定してください。")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                DeviceSettings(sync: sync) { showSharingSetup = true }
+            }
             destinations
             Section {
                 ForEach(SyncSection.allCases, id: \.self) { item in
@@ -41,7 +48,6 @@ public struct CloudSettingsView: View {
             } footer: {
                 Text("通常のプロフィール名と外観は常に同期します。プライベート閲覧、Cookie、パスワード、端末の権限は含みません。カスタムホームは HTML やスクリプトを含む公開用ファイルを送信します。")
             }
-            keys
             if sync.enabled {
                 if Set(profiles.map(\.name)).count < profiles.count {
                     Section("同じ名前のプロフィール") {
@@ -62,26 +68,31 @@ public struct CloudSettingsView: View {
         .formStyle(.grouped)
         .navigationTitle("クラウド同期")
         .onAppear { deviceName = sync.configuration.deviceName }
-        .onDisappear { revealed = nil; pairKey = "" }
-        .onChange(of: phase) { _, phase in
-            if phase != .active { revealed = nil; pairKey = "" }
-        }
-        .fileImporter(isPresented: $showFolder, allowedContentTypes: [.folder]) { result in
-            defer { useFolderForICloud = false; enableAfterPicking = false }
-            if let url = try? result.get(), sync.addFolder(url, replacingICloud: useFolderForICloud), enableAfterPicking {
-                sync.setEnabled(true)
+        .task { await sync.refreshPairing() }
+        .task(id: sync.enabled && sync.pairing?.waiting == true && phase == .active) {
+            guard sync.enabled, sync.pairing?.waiting == true, phase == .active else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                if !sync.isSyncing { sync.synchronize() }
             }
         }
+        .onDisappear { pairKey = "" }
+        .onChange(of: phase) { _, phase in
+            if phase != .active { pairKey = "" }
+        }
+        .onChange(of: sync.enabled) { _, _ in registered = false; pairKey = "" }
+        .fileImporter(isPresented: $showFolder, allowedContentTypes: [.folder]) { result in
+            if let url = try? result.get() { sync.addFolder(url) }
+        }
         .sheet(isPresented: $showServer) { ServerEditor(sync: sync) }
-        .alert("同期キーを表示しますか？", isPresented: $showKey) {
-            Button("表示") { revealed = sync.reveal() }
-            Button("キャンセル", role: .cancel) {}
-        } message: { Text("このキーと同期ファイルがあれば閲覧データを復元できます。人に見せないでください。") }
-        .alert("入力したキーを使いますか？", isPresented: $confirmingPair) {
-            Button("キーを設定") { Task { if await sync.pair(pairKey) { pairKey = "" } } }
+        .sheet(isPresented: $showSharingSetup) {
+            FileSharingSetup(sync: sync, initialKey: pairKey) { pairKey = "" }
+        }
+        .alert("この登録コードを使いますか？", isPresented: $confirmingPair) {
+            Button("この端末を登録") { registerInput() }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("以前のキーは端末から削除されます。必要なら先に保管してください。次に同期をオンにすると、この端末のデータと統合します。")
+            Text("この端末の以前のキーを置き換えます。以前の PC で登録を解除するには、その PC でキーを削除してください。")
         }
         .alert("同期先を外しますか？", isPresented: present($removing), presenting: removing) { target in
             Button("外す", role: .destructive) { sync.remove(target) }
@@ -101,25 +112,12 @@ public struct CloudSettingsView: View {
 
     private func name(_ id: ProfileID) -> String { profiles.first { $0.id == id }?.displayName(in: profiles) ?? "プロフィール" }
 
-    private func pickFolder(defaultCloud: Bool = false, thenEnable: Bool = false) {
-        useFolderForICloud = defaultCloud
-        enableAfterPicking = thenEnable
-        showFolder = true
-    }
-
-    private func toggle(_ value: Bool) {
-        if value, !CloudFolder.hasContainer, sync.configuration.usesICloud, sync.configuration.destinations.count == 1 {
-            pickFolder(defaultCloud: true, thenEnable: true)
-        } else {
-            sync.setEnabled(value)
-        }
-    }
-
     private var status: some View {
         Section {
-            Toggle(isOn: Binding(get: { sync.enabled }, set: { toggle($0) })) {
+            Toggle(isOn: Binding(get: { sync.enabled }, set: { sync.setEnabled($0) })) {
                 Label("クラウド同期", systemImage: "icloud")
             }
+            .accessibilityIdentifier("cloud.enabled")
             HStack {
                 TextField("この端末の名前", text: $deviceName).onSubmit { sync.changeName(deviceName) }
                 if deviceName != sync.configuration.deviceName {
@@ -136,7 +134,7 @@ public struct CloudSettingsView: View {
             }
             if let issue = sync.issue { Text(issue).foregroundStyle(.red).font(.callout) }
         } footer: {
-            Text("選んだすべての同期先に暗号化して保存します。別の端末に参加する場合は、同じ同期先とキーを使います。同期をオフにしても保存済みのデータは残ります。")
+            Text("同じ同期先を使い、PC で承認した端末とだけ同期します。同期をオフにしても保存済みのデータは残ります。")
         }
     }
 
@@ -146,12 +144,10 @@ public struct CloudSettingsView: View {
                 HStack {
                     Image(systemName: symbol(target.location)).foregroundStyle(.tint)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(target.label).lineLimit(2)
-                        if target.location == .iCloud, !CloudFolder.hasContainer || sync.failures[target.id] != nil {
-                            Button("iCloud Drive の同期フォルダを選択…") { pickFolder(defaultCloud: true) }
-                                .buttonStyle(.borderless)
-                            Text("同じフォルダをすべての端末で選んでください。")
-                                .font(.caption).foregroundStyle(.secondary)
+                        if target.location == .iCloud {
+                            ICloudDestinationLabel(area: sync.iCloudArea)
+                        } else {
+                            Text(target.label).lineLimit(2)
                         }
                         if case let .webDAV(url, _) = target.location {
                             Text(url.path).lineLimit(1).font(.caption).foregroundStyle(.secondary)
@@ -163,22 +159,33 @@ public struct CloudSettingsView: View {
                         }
                     }
                     Spacer()
-                    Button("外す", role: .destructive) { removing = target }.buttonStyle(.borderless)
-                        .accessibilityLabel("\(target.label) を外す")
+                    if !sync.configuration.isDefaultDestination {
+                        Button("外す", role: .destructive) { removing = target }.buttonStyle(.borderless)
+                            .accessibilityLabel("\(target.label) を外す")
+                    }
                 }
             }
-            if !sync.configuration.usesICloud {
-                Button("iCloud Drive を追加", systemImage: "icloud") {
-                    if CloudFolder.hasContainer { sync.addICloud() } else { pickFolder() }
+            if !sync.configuration.usesICloud, sync.iCloudArea != nil {
+                Button("iCloud を追加", systemImage: "icloud") { sync.addICloud() }
+            }
+            if sync.needsDestination || (sync.configuration.isDefaultDestination && sync.issue != nil) {
+                otherDestinations
+            } else {
+                DisclosureGroup(sync.configuration.isDefaultDestination ? "別の同期先を使う" : "同期先を追加") {
+                    otherDestinations
                 }
             }
-            Button("同期フォルダを選択", systemImage: "folder.badge.plus") {
-                pickFolder(defaultCloud: !CloudFolder.hasContainer)
-            }
-            Button("WebDAV を追加", systemImage: "server.rack") { showServer = true }
-            Text("iCloud Drive、Dropbox、OneDrive などで、同じフォルダを選んでください。フォルダ選択に対応するサービスを使えます。")
-                .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    @ViewBuilder private var otherDestinations: some View {
+        Button("同期フォルダを選択…", systemImage: "folder.badge.plus") { showFolder = true }
+            .accessibilityIdentifier("cloud.chooseFolder")
+        Button("WebDAV を追加…", systemImage: "server.rack") { showServer = true }
+        Text(sync.configuration.isDefaultDestination && !sync.needsDestination
+             ? "指定した同期先だけを使います。同期の開始後に別の同期先を追加することもできます。"
+             : "iCloud Drive、Dropbox、OneDrive などで、ほかの端末と同じ同期フォルダを選べます。")
+            .font(.caption).foregroundStyle(.secondary)
     }
 
     private func symbol(_ location: Destination.Location) -> String {
@@ -189,30 +196,69 @@ public struct CloudSettingsView: View {
         }
     }
 
-    private var keys: some View {
-        Section {
-            if sync.configuration.keyID != nil {
-                if let revealed {
-                    Text(verbatim: revealed).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                        .privacySensitive().fixedSize(horizontal: false, vertical: true)
-                    Button("キーを隠す") { self.revealed = nil }
-                } else {
-                    Button("同期キーを表示", systemImage: "key") { showKey = true }
+    @ViewBuilder private var keys: some View {
+        #if os(macOS)
+        if let pairing = sync.pairing, pairing.client == nil, sync.enabled || !pairing.canJoin {
+            SyncDeviceSettings(sync: sync, plan: pairing)
+        }
+        #endif
+        if let client = sync.pairing?.client {
+            Section("この端末の登録") { ClientStatus(client: client, enabled: sync.enabled) }
+        }
+        if !sync.enabled && sync.pairing?.canJoin != false {
+            Section {
+                #if os(iOS)
+                SyncKeyScanButton(sync: sync, purpose: .register) { _ in
+                    pairKey = ""
+                    registered = true
                 }
+                #endif
+                if registered {
+                    Label("同じ同期先を確認し、クラウド同期をオンにしてください。", systemImage: "checkmark.circle")
+                        .foregroundStyle(.secondary).accessibilityIdentifier("cloud.key.registered")
+                }
+                #if os(macOS)
+                DisclosureGroup("別の PC に参加する") {
+                    Text("管理する PC の「QRコードを表示」から登録コードを確認してください。")
+                        .font(.callout).foregroundStyle(.secondary)
+                    registrationInput
+                }
+                #else
+                DisclosureGroup("登録コードを手入力") { registrationInput }
+                #endif
+            } footer: {
+                #if os(macOS)
+                if sync.pairing?.client == nil {
+                    Text("この Mac で端末を管理するには、クラウド同期をオンにしてください。")
+                } else {
+                    Text("別の PC に参加するときは、その PC の登録コードを入力してください。")
+                }
+                #else
+                Text("登録には PC が必要です。PC で「クラウド同期」→「QRコードを表示」を選んでください。")
+                #endif
             }
-            if !sync.enabled {
-                SecureField("別の端末の同期キー", text: $pairKey)
-                    .autocorrectionDisabled().privacySensitive()
-                Button("入力したキーで参加") {
-                    revealed = nil
-                    if sync.configuration.keyID != nil { confirmingPair = true }
-                    else { Task { if await sync.pair(pairKey) { pairKey = "" } } }
-                }.disabled(pairKey.isEmpty)
+        }
+    }
+
+    @ViewBuilder private var registrationInput: some View {
+        SecureField("PC の登録コード", text: $pairKey)
+            .autocorrectionDisabled().privacySensitive()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            #endif
+            .onChange(of: pairKey) { _, value in if !value.isEmpty { registered = false } }
+        Button("入力したコードで登録") {
+            if sync.configuration.keyID != nil { confirmingPair = true }
+            else { registerInput() }
+        }.disabled(pairKey.isEmpty || sync.changingPairing)
+    }
+
+    private func registerInput() {
+        Task {
+            if await sync.pair(pairKey) {
+                pairKey = ""
+                registered = true
             }
-        } header: {
-            Text("端末の追加と復元")
-        } footer: {
-            Text("初回は同期キーが自動作成されます。iCloud キーチェーンで共有できないときは、同期をオフにして既存端末のキーを入力してください。紛失に備えて安全な場所に保管してください。")
         }
     }
 
@@ -246,6 +292,20 @@ public struct CloudSettingsView: View {
                 Text("別の端末で削除されたプロフィールです。以後は同期しません。不要な場合はプロフィール設定から削除してください。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+struct ICloudDestinationLabel: View {
+    let area: ICloudStorage.Area?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(area?.title ?? "同期先を選択してください")
+                .accessibilityIdentifier("cloud.automaticDestination")
+            Text(area?.detail ?? "このアプリでは iCloud の専用領域を利用できません。同期フォルダか WebDAV を指定してください。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

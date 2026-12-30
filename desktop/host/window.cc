@@ -15,7 +15,8 @@ enum Command {
   kAddress = 1, kBack, kForward, kReload, kNewTab, kCloseTab, kTabs, kNextTab, kPreviousTab,
   kProfile, kStar, kMenu, kPrivate, kFavorites, kHistory, kDownloads, kNewProfile, kRename,
   kDelete, kClear, kOK, kCancel, kPermission, kFullscreen, kQuit, kHome, kRuleAdd, kRules,
-  kChoose, kExitConfirm, kBookmarks, kBookmark, kSync, kRemoteTabs, kSyncCategories, kNumber = 60, kFirstTab = 100
+  kChoose, kExitConfirm, kBookmarks, kBookmark, kSync, kRemoteTabs, kSyncCategories, kDeviceFiles, kUp, kSettings,
+  kNumber = 60, kFirstTab = 100
 };
 constexpr auto kCloud = CefColorSetARGB(255, 245, 247, 253);
 constexpr auto kSurface = CefColorSetARGB(255, 255, 255, 255);
@@ -114,16 +115,20 @@ void Window::OnWindowCreated(Ref<CefWindow> window) {
   auto bar = bar_->SetToBoxLayout(Stack(true, 7, 6));
   bar_->SetBackgroundColor(kSurface);
   window_->AddChildView(bar_);
+  bar_->AddChildView(up_ = Button(kUp, "↑", "上のフォルダ  Alt+↑", 44));
+  up_->SetVisible(false);
   bar_->AddChildView(back_ = Button(kBack, "←", "戻る  Alt+←", 44));
   bar_->AddChildView(forward_ = Button(kForward, "→", "進む  Alt+→", 44));
   bar_->AddChildView(reload_ = Button(kReload, "↻", "更新  Ctrl+R", 44));
   address_ = CefTextfield::CreateTextfield(this);
-  address_->SetPlaceholderText("検索または URL を入力");
+  address_->SetPlaceholderText("検索語、URL、ローカルパスを入力");
   address_->SetAccessibleName("アドレス");
   address_->SetBackgroundColor(kCloud);
   address_->SetFontList("sans-serif, 15px");
   bar_->AddChildView(address_);
   bar->SetFlexForView(address_, 1);
+  bar_->AddChildView(settings_ = Button(kSettings, "設定", "ローカルファイルの設定", 68));
+  settings_->SetVisible(false);
   bar_->AddChildView(star_ = Button(kStar, "☆", "お気に入り  Ctrl+Shift+D", 44));
   bar_->AddChildView(menu_button_ = Button(kMenu, "メニュー", "メニュー", 94));
 
@@ -173,7 +178,7 @@ void Window::OnWindowCreated(Ref<CefWindow> window) {
   brand->SetBackgroundColor(kCloud);
   brand->SetMinimumSize(CefSize(360, 60));
   home_->AddChildView(brand);
-  auto search = Button(kAddress, "検索または URL を入力                       Ctrl+L", "アドレスを入力");
+  auto search = Button(kAddress, "検索語、URL、ローカルパスを入力       Ctrl+L", "アドレスを入力");
   search->SetMinimumSize(CefSize(478, 54));
   search->SetEnabledTextColors(kBlue);
   home_->AddChildView(search);
@@ -211,6 +216,7 @@ void Window::OnWindowCreated(Ref<CefWindow> window) {
   bind(kNextTab, 9);
   bind(kPreviousTab, 9, true);
   bind(kBack, 0x25, false, false, true);
+  bind(kUp, 0x26, false, false, true);
   bind(kForward, 0x27, false, false, true);
   bind(kFullscreen, 0x7A, false, false);
   window_->CenterWindow(CefSize(1140, 760));
@@ -275,6 +281,12 @@ void Window::Select(const std::string& id) {
   if (id != selected_) Run("tab.select", Param("tabId", id));
 }
 
+bool Window::Active(const std::string& id) const {
+  // Background documents cannot prompt, open popups or take over the toolbar.
+  auto page = Current();
+  return !closing_ && selected_ == id && (!page || !page->files.active());
+}
+
 void Window::Apply(Dict state) {
   state_ = state;
   SyncHome(state_->GetDictionary("cloud"));
@@ -315,6 +327,7 @@ void Window::Apply(Dict state) {
     if (index++ >= 4 && !chosen) return;
     auto title = Text(tab, "title");
     if (title.empty()) title = Text(tab, "url");
+    if (auto p = pages_.find(id); p != pages_.end() && p->second->files.active()) title = p->second->files.title;
     auto command = kFirstTab + static_cast<int>(index);
     tab_indices_[command] = id;
     auto item = Button(command, Short(title, 18), title.empty() ? "新しいタブ" : title);
@@ -328,9 +341,11 @@ void Window::Apply(Dict state) {
   strip_->AddChildView(tabs_ = Button(kTabs, std::to_string(count) + " タブ", "タブ一覧", 82));
   strip_->AddChildView(Button(kCloseTab, "×", "タブを閉じる  Ctrl+W", 44));
   if (!active || selected_.empty()) return;
-  if (Current()) {
-    ShowContent();
-    Update();
+  if (auto page = Current()) {
+    if (page->files.active() && !page->files.file &&
+        page->files.show_hidden != state_->GetBool("showHiddenFiles")) {
+      ShowLocal(page);
+    } else Update();
     return;
   }
   if (!pending_.insert(selected_).second) return;
@@ -363,25 +378,32 @@ void Window::Attach(Dict tab, Dict binding) {
 }
 void Window::ShowContent() {
   auto page = Current();
-  bool at_home = !page || (page->url.empty() && !page->loading);
+  const bool local = page && page->files.active();
+  bool at_home = !page || (!local && page->url.empty() && !page->loading);
   home_->SetVisible(at_home && !custom_home_);
   if (custom_home_ && custom_home_->IsValid()) custom_home_->SetVisible(at_home);
   for (auto& [id, p] : pages_) {
-    if (p->view && p->view->IsValid()) p->view->SetVisible(!at_home && id == selected_);
+    if (p->view && p->view->IsValid()) p->view->SetVisible(!local && !at_home && id == selected_);
+    if (p->files.view && p->files.view->IsValid()) p->files.view->SetVisible(local && id == selected_);
   }
   if (window_) window_->Layout();
 }
 
-void Window::Update() {
+void Window::Update(bool sync_address) {
   auto page = Current();
   if (!window_ || closing_ || !page) return;
   const auto& display = page->Address();
-  const auto title = page->title.empty() ? display : page->title;
+  const bool local = page->files.active();
+  const auto title = local ? page->files.title : (page->title.empty() ? display : page->title);
   window_->SetTitle(Short(title, 85) + "  ·  " + profile_name_ + "  —  Gargantua");
-  if (!address_->HasFocus() && address_->GetText().ToString() != display) Replace(address_, display);
-  back_->SetEnabled(page->back);
-  forward_->SetEnabled(page->forward);
-  reload_->SetText(page->loading ? "×" : "↻");
+  if ((sync_address || !address_->HasFocus()) && address_->GetText().ToString() != display) Replace(address_, display);
+  back_->SetEnabled(local || page->back);
+  forward_->SetEnabled(page->files.forward() || (!local && page->forward));
+  reload_->SetText(!local && page->loading ? "×" : "↻");
+  up_->SetVisible(local);
+  up_->SetEnabled(local && !page->files.parent.empty());
+  settings_->SetVisible(local);
+  star_->SetVisible(!local && !page->url.empty());
   bool bookmarked = false;
   Each(state_->GetList("launcherItems"), [&](Dict item) {
     if (Text(item, "url") == page->url) bookmarked = true;
@@ -393,7 +415,11 @@ void Window::Update() {
     if (id != selected_) continue;
     auto tab = strip_->GetViewForID(command);
     if (tab && tab->AsButton() && tab->AsButton()->AsLabelButton()) {
-      tab->AsButton()->AsLabelButton()->SetText(Short(title, 18));
+      auto button = tab->AsButton()->AsLabelButton();
+      const auto hint = title.empty() ? "新しいタブ" : title;
+      button->SetText(Short(title, 18));
+      button->SetTooltipText(hint);
+      button->SetAccessibleName(hint);
     }
   }
   ShowContent();
@@ -410,13 +436,21 @@ void Window::Submit() {
   Status("");
   connection->Call("address.open", Param("text", text),
       [self = Ref<Window>(this), page](Dict result) {
-        if (!self->Active(page->id)) return;
+        if (self->closing_ || page != self->Current()) return;
+        const auto path = Text(result, "localPath");
+        if (!path.empty()) {
+          self->VisitLocal(path, Text(result, "cache"));
+          return;
+        }
         const auto url = Text(result, "url");
         if (url.empty()) {
           Replace(self->address_, page->Address());
           if (result->GetBool("pending")) self->Refresh();
           return;
         }
+        self->RemoveLocalView(page);
+        page->files.paths.clear();
+        page->files.position = 0;
         page->Load(url);
         if (page->view && page->view->IsValid()) page->view->RequestFocus();
         self->address_->SetText(url);
@@ -436,13 +470,18 @@ bool Window::OnKeyboardEvent(Ref<CefTextfield> field, const CefKeyboardInputEven
     auto page = Current();
     if (page) {
       Replace(address_, page->Address());
-      if (page->view) page->view->RequestFocus();
+      if (page->files.view) page->files.view->RequestFocus();
+      else if (page->view && !page->files.active()) page->view->RequestFocus();
     }
     return true;
   }
   return false;
 }
-bool Window::OnAccelerator(Ref<CefWindow>, int command) { Action(command); return true; }
+bool Window::OnAccelerator(Ref<CefWindow>, int command) {
+  if (command == kUp && (!Current() || !Current()->files.active())) return false;
+  Action(command);
+  return true;
+}
 void Window::OnButtonPressed(Ref<CefButton> button) { Action(button->GetID()); }
 void Window::Action(int command) {
   if (!window_ || (closing_ && command != kCancel && command != kOK)) return;
@@ -460,9 +499,29 @@ void Window::Action(int command) {
   }
   switch (command) {
     case kAddress: FocusAddress(); break;
-    case kBack: if (page && page->browser && page->back) page->browser->GoBack(); break;
-    case kForward: if (page && page->browser && page->forward) page->browser->GoForward(); break;
-    case kReload: if (page) { Status(""); page->Reload(); } break;
+    case kUp:
+      if (page && page->files.active() && !page->files.parent.empty()) VisitLocal(page->files.parent);
+      break;
+    case kBack:
+      if (page && page->files.active()) {
+        --page->files.position;
+        ShowLocal(page);
+      } else if (page && page->browser && page->back) {
+        page->files.paths.clear();
+        page->browser->GoBack();
+      }
+      break;
+    case kForward:
+      if (page && page->files.forward()) {
+        ++page->files.position;
+        ShowLocal(page);
+      } else if (page && !page->files.active() && page->browser && page->forward) page->browser->GoForward();
+      break;
+    case kReload:
+      Status("");
+      if (page && page->files.active()) ShowLocal(page);
+      else if (page) page->Reload();
+      break;
     case kNewTab: OpenTab(); break;
     case kCloseTab: if (!selected_.empty()) CloseTab(selected_); break;
     case kNextTab:
@@ -478,7 +537,7 @@ void Window::Action(int command) {
     }
     case kBookmark:
     case kStar:
-      if (page && !page->url.empty()) {
+      if (page && !page->files.active() && !page->url.empty()) {
         auto p = Param("url", page->url);
         p->SetString("title", page->title);
         Run(command == kStar ? "launcher.toggle" : "bookmark.toggle", p);
@@ -490,11 +549,11 @@ void Window::Action(int command) {
       Run("profile.create", p);
       break;
     }
-    case kSync: case kRemoteTabs: case kSyncCategories:
+    case kSync: case kRemoteTabs: case kSyncCategories: case kDeviceFiles:
       if (connection->ephemeral) break;
       [[fallthrough]];
     case kBookmarks: case kFavorites: case kHistory: case kDownloads: case kMenu:
-    case kProfile: case kTabs: case kRules: case kChoose:
+    case kProfile: case kTabs: case kRules: case kChoose: case kSettings:
       // Wait for the last committed event before populating the menu.
       connection->Call("window.state", Object(), [self = Ref<Window>(this), command](Dict state) {
         if (self->closing_) return;
@@ -514,7 +573,7 @@ void Window::Action(int command) {
     case kOK: SubmitEdit(); break;
     case kCancel: DismissEdit(); Status(""); break;
     case kFullscreen: Fullscreen(!window_->IsFullscreen()); break;
-    case kRuleAdd: if (page && WebURL(page->url)) Run("rule.add", Param("url", page->url)); break;
+    case kRuleAdd: if (page && !page->files.active() && WebURL(page->url)) Run("rule.add", Param("url", page->url)); break;
     case kQuit: window_->Close(); break;
     default: break;
   }
@@ -624,7 +683,18 @@ void Window::Menu(int command) {
     return label;
   };
   Ref<CefView> anchor = menu_button_;
-  if (command == kChoose) {
+  if (command == kSettings) {
+    if (settings_->IsVisible()) anchor = settings_;
+    const auto enabled = state_->GetBool("showHiddenFiles");
+    const auto toggle = next++;
+    menu_->AddCheckItem(toggle, "隠しファイルを表示");
+    menu_->SetChecked(toggle, enabled);
+    commands_[toggle] = [this, enabled] {
+      auto p = Object();
+      p->SetBool("enabled", !enabled);
+      connection->Call("files.showHidden", p);
+    };
+  } else if (command == kChoose) {
     anchor = incoming_;
     auto request = Text(state_->GetDictionary("pending"), "id");
     if (request.empty()) return;
@@ -674,6 +744,7 @@ void Window::Menu(int command) {
       const auto id = Text(item, "id");
       auto name = Text(item, "title");
       if (name.empty()) name = Text(item, "url");
+      if (auto p = pages_.find(id); p != pages_.end() && p->second->files.active()) name = p->second->files.title;
       add((id == selected_ ? "✓  " : "    ") + Short(name), [this, id] { Select(id); });
     });
     menu_->AddSeparator();
@@ -706,6 +777,68 @@ void Window::Menu(int command) {
             [this, url] { OpenTab(url); });
       });
     });
+  } else if (command == kDeviceFiles) {
+    auto cloud = state_->GetDictionary("cloud");
+    if (!cloud || !cloud->GetBool("canShareFiles")) return;
+    auto devices = cloud->GetDictionary("devices");
+    if (!devices) return;
+    const bool sharing = devices->GetBool("enabled");
+    add("端末間のファイル共有  ·  LAN / VPN");
+    auto grants = devices->GetList("grants");
+    if (grants && grants->GetSize()) {
+      add("すべての共有許可を取り消す", [this] { Run("cloud.stopSharing", Object()); });
+    }
+    if (cloud->GetBool("deviceIssue")) add("端末情報を同期できません。同期先を確認してください");
+    if (cloud->GetBool("busy")) {
+      add("同期が終わってからもう一度開いてください");
+    } else {
+      add(sharing ? "ファイル共有をオフにする" : "ファイル共有をオンにする…",
+          [this] { Run("cloud.devices", Object()); });
+      if (sharing) {
+        add("この端末の確認コード  ·  " + Text(devices, "code"));
+        add("今すぐ同期", [this] { Run("cloud.now", Object()); });
+        auto peers = devices->GetList("peers");
+        if (!peers || !peers->GetSize()) add("スマートフォンやタブレットでも共有をオンにして同期してください");
+        Each(peers, [&](Dict peer) {
+          menu_->AddSeparator();
+          const auto id = Text(peer, "id");
+          add(Short(Text(peer, "name")) + "  ·  " + id);
+          bool trusted = false;
+          Each(grants, [&](Dict grant) {
+            if (Text(grant, "peer") == id && grant->GetBool("trusted")) trusted = true;
+          });
+          if (trusted) {
+            add("自分の端末  ·  ホームを読み書き  ·  次回も有効");
+          } else {
+            add("自分の端末として登録…  ·  ホームを常に読み書き",
+                [this, id] { Run("cloud.trust", Param("id", id)); });
+          }
+          add("一時共有  ·  フォルダを選択…  ·  読み取りのみ",
+              [this, id] { Run("cloud.share", Param("id", id)); });
+          add("一時共有  ·  フォルダを選択…  ·  読み書き",
+              [this, id] { Run("cloud.shareWritable", Param("id", id)); });
+          if (!trusted) {
+            add("一時共有  ·  ホーム全体…  ·  読み取りのみ",
+                [this, id] { Run("cloud.shareHome", Param("id", id)); });
+            add("一時共有  ·  ホーム全体…  ·  読み書き",
+                [this, id] { Run("cloud.shareWritableHome", Param("id", id)); });
+          }
+          size_t permissions = 0;
+          Each(grants, [&](Dict grant) {
+            if (Text(grant, "peer") != id) return;
+            ++permissions;
+            const std::string label = grant->GetBool("home") ? "ホームフォルダ全体" : Short(Text(grant, "name"));
+            const auto access = grant->GetBool("writable") ? "  ·  読み書き" : "  ·  読み取りのみ";
+            const auto revoke = grant->GetBool("trusted") ? "登録を解除  ·  " : "許可を取り消す  ·  ";
+            add(revoke + label + access,
+                [this, token = Text(grant, "id")] { Run("cloud.revoke", Param("id", token)); });
+          });
+          if (permissions > 1) add("ほかの許可に含まれる項目には引き続きアクセスできます");
+          if (permissions > 1) add("この端末のアクセスをすべて解除",
+              [this, id] { Run("cloud.forget", Param("id", id)); });
+        });
+      }
+    }
   } else if (command == kSyncCategories) {
     auto cloud = state_->GetDictionary("cloud");
     if (!cloud) return;
@@ -721,7 +854,11 @@ void Window::Menu(int command) {
     const bool busy = cloud->GetBool("busy");
     auto folders = cloud->GetList("folders");
     add("クラウド同期  ·  " + Text(cloud, "status"));
-    if (enabled) action("ほかの端末のタブ", kRemoteTabs);
+    if (enabled) {
+      action("ほかの端末のタブ", kRemoteTabs);
+      if (cloud->GetBool("canShareFiles")) action("端末間のファイル共有", kDeviceFiles);
+      else add("モバイル端末へのファイル共有は管理 PC で設定してください");
+    }
     if (!busy) {
       if (enabled || (folders && folders->GetSize())) {
         add(enabled ? "同期をオフにする" : "同期をオンにする…",
@@ -737,8 +874,44 @@ void Window::Menu(int command) {
             [this, id = Text(folder, "id")] { Run("cloud.remove", Param("id", id)); });
       });
       action("同期する項目", kSyncCategories);
-      if (!enabled) add("ほかの端末のキーを入力…", [this] { Run("cloud.pair", Object()); });
-      if (cloud->GetBool("hasKey")) add("同期キーを表示…", [this] { Run("cloud.show", Object()); });
+    }
+    if (!busy || cloud->GetBool("canEditLinks")) {
+      auto links = cloud->GetDictionary("links");
+      if (!busy && !enabled && links && cloud->GetBool("canJoin")) {
+        add("別の PC に参加する…", [this] { Run("cloud.pair", Object()); });
+      }
+      if (cloud->GetBool("hasKey") && links) {
+        menu_->AddSeparator();
+        if (!busy && !enabled) {
+          add("端末ごとの同期キーを確認", [this] { Run("cloud.viewLinks", Object()); });
+        }
+        if (auto client = links->GetDictionary("client")) {
+          const auto status = Text(client, "status");
+          if (status == "revoked") add("キーが削除されました。管理 PC で新しい QRコードを発行してください");
+          else if (status == "rejected") add("登録申請が拒否されました。管理 PC で新しい QRコードを発行してください");
+          else if (status == "expired") add("登録期限が切れました。管理 PC で新しい QRコードを発行してください");
+          else add((status == "approved" ? "承認済み  ·  " : "PC の承認待ち  ·  ") + Text(client, "code"));
+        } else if (auto pending = links->GetDictionary("pending")) {
+          const auto id = Text(pending, "id");
+          add("登録申請  ·  " + Short(Text(pending, "name")) + "  ·  " + Text(pending, "code"));
+          add("確認コードを照合して承認…", [this, id] { Run("cloud.approveDevice", Param("id", id)); });
+          add("登録申請を拒否…", [this, id] { Run("cloud.rejectDevice", Param("id", id)); });
+        } else {
+          if (links->GetType("expires") != VTYPE_NULL) {
+            add("申請待ちの登録コードを無効にする…", [this] { Run("cloud.cancelCode", Object()); });
+          }
+          if (!busy && enabled) {
+            add("QRコードを表示…", [this] { Run("cloud.showQR", Object()); });
+            add("手入力用の登録コードを表示…", [this] { Run("cloud.show", Object()); });
+          }
+        }
+        Each(links->GetList("devices"), [&](Dict device) {
+          add("キーを削除  ·  " + Short(Text(device, "name")) + "  ·  " + Text(device, "code") + "…",
+              [this, id = Text(device, "id")] { Run("cloud.removeKey", Param("id", id)); });
+        });
+      }
+    }
+    if (!busy) {
       if (auto package = cloud->GetDictionary("home")) {
         if (cloud->GetBool("approved")) add("標準のホームに戻す", [this] { Run("cloud.reset", Object()); });
         else add("ホームを確認して適用  ·  " + Short(Text(package, "name")),
@@ -756,7 +929,7 @@ void Window::Menu(int command) {
     }
   } else if (command == kRules) {
     auto page = Current();
-    if (page && WebURL(page->url)) action("このホストを現在のプロフィールで開く", kRuleAdd);
+    if (page && !page->files.active() && WebURL(page->url)) action("このホストを現在のプロフィールで開く", kRuleAdd);
     Each(state_->GetList("urlRules"), [&](Dict item) {
       auto host = item->GetDictionary("pattern")->GetDictionary("host");
       if (!host) return;
@@ -771,11 +944,12 @@ void Window::Menu(int command) {
     menu_->AddSeparator();
     action("お気に入り", kFavorites);
     action("ブックマーク", kBookmarks);
-    if (auto page = Current(); page && WebURL(page->url)) action("ブックマークに追加・解除    Ctrl+D", kBookmark);
+    if (auto page = Current(); page && !page->files.active() && WebURL(page->url)) action("ブックマークに追加・解除    Ctrl+D", kBookmark);
     if (!connection->ephemeral) action("クラウド同期    Ctrl+Shift+S", kSync);
     action("履歴    Ctrl+H", kHistory);
     action("ダウンロード    Ctrl+J", kDownloads);
     if (!connection->ephemeral) action("URL の振り分け", kRules);
+    action("ローカルファイルの設定", kSettings);
     menu_->AddSeparator();
     action("全画面表示    F11", kFullscreen);
     action("ウィンドウを閉じる", kQuit);
@@ -833,6 +1007,7 @@ void Window::ConfirmExit(std::function<void(bool)> answer) {
 void Window::RemoveView(const std::string& id) {
   auto it = pages_.find(id);
   if (it == pages_.end()) return;
+  RemoveLocalView(it->second);
   auto view = std::exchange(it->second->view, nullptr);
   if (view && view->IsValid() && view->IsAttached()) panel_->RemoveChildView(view);
 }
@@ -840,6 +1015,7 @@ void Window::RemoveView(const std::string& id) {
 void Window::Closed(const std::string& id) {
   auto it = pages_.find(id);
   if (it == pages_.end()) return;
+  RemoveLocalView(it->second);
   auto view = it->second->view;
   pages_.erase(it);
   const auto tab = id;
@@ -864,11 +1040,12 @@ void Window::OnWindowDestroyed(Ref<CefWindow>) {
   state_ = nullptr;
   custom_home_ = nullptr;
   home_context_ = nullptr;
+  files_context_ = nullptr;
   context_ = nullptr;
   menu_ = nullptr;
   address_ = nullptr;
   input_ = nullptr;
-  back_ = forward_ = reload_ = star_ = profile_ = menu_button_ = nullptr;
+  up_ = back_ = forward_ = reload_ = star_ = settings_ = profile_ = menu_button_ = nullptr;
   tabs_ = status_ = incoming_ = edit_title_ = confirm_ = nullptr;
   strip_ = bar_ = panel_ = home_ = edit_ = nullptr;
   window_ = nullptr;

@@ -1,4 +1,7 @@
-use crate::{core::cef_version, storage::Storage};
+use crate::{
+    core::cef_version,
+    storage::{StaticView, Storage},
+};
 use gargantua_bridge::transport::{read_frame, write_frame};
 use gargantua_contracts::*;
 use gargantua_runtime::now_ms;
@@ -117,9 +120,9 @@ impl Host {
             "root":self.storage.path,"maxFrameBytes":MAX_FRAME}),
         )
     }
-    pub fn home_cache(&mut self) -> Result<Value> {
+    pub fn view_cache(&mut self, view: StaticView) -> Result<Value> {
         self.storage
-            .home_cache(self.owner)
+            .view_cache(self.owner, view)
             .map(|path| json!(path))
             .map_err(|_| Fault::unavailable())
     }

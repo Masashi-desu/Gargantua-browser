@@ -186,6 +186,7 @@ void Page::Publish(const std::string& state) {
 
 void Page::OnLoadStart(Ref<CefBrowser> source, Ref<CefFrame> frame, TransitionType transition) {
   if (!frame->IsMain() || !WebURL(frame->GetURL().ToString())) return;
+  if (!files.active() && (transition & TT_SOURCE_MASK) != TT_RELOAD) files.paths.clear();
   Begin();
   url = frame->GetURL().ToString();
   title.clear();
@@ -205,6 +206,7 @@ void Page::OnAddressChange(Ref<CefBrowser>, Ref<CefFrame> frame, const CefString
   const bool same_document = !loading && complete_ && url != address.ToString();
   url = address.ToString();
   if (same_document) {
+    if (!files.active()) files.paths.clear();
     Begin();
     complete_ = true;
     Publish("complete");

@@ -3,6 +3,26 @@ import XCTest
 @testable import GargantuaCore
 
 final class BrowserCoreTests: XCTestCase {
+    func testLocalPathsAreOnlyAvailableToTheNativeAddressField() async throws {
+        let state = EngineIndependentBrowserState()
+        let path = "/tmp/資料 A #1 %20.txt"
+        for input in [path, "\"\(path)\"", URL(fileURLWithPath: path).absoluteString] {
+            let destination = try await state.resolveNativeAddress(input)
+            XCTAssertEqual(destination, .localPath(path))
+            let webOnly = try? await state.parseAddress(input)
+            XCTAssertNil(webOnly)
+        }
+        for input in ["file://remote/share", "file:relative", "file:///tmp/%00", "//server/share"] {
+            let destination = try? await state.resolveNativeAddress(input)
+            XCTAssertNil(destination)
+        }
+        for input in ["localhost:8080/path", "example.com", "a regular search"] {
+            let destination = try await state.resolveNativeAddress(input)
+            let expected = try await state.parseAddress(input)
+            XCTAssertEqual(destination, .url(expected))
+        }
+    }
+
     func testGargantuaInternalURLsRoundTripToStableRoutes() throws {
         XCTAssertEqual(
             GargantuaInternalURL.destination(for: GargantuaInternalURL.dashboard),

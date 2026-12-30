@@ -21,6 +21,7 @@ internal class CloudPanel(private val owner: BrowserActivity, private val model:
     private var dialog: AlertDialog? = null
     private var secondary: AlertDialog? = null
     private var rows: LinearLayout? = null
+    private var awaitingCamera = false
     private fun dp(n: Int) = (n * owner.resources.displayMetrics.density).toInt()
     private fun column() = LinearLayout(owner).apply {
         orientation = LinearLayout.VERTICAL
@@ -57,6 +58,7 @@ internal class CloudPanel(private val owner: BrowserActivity, private val model:
     }
 
     fun close() {
+        awaitingCamera = false
         rows = null
         sync.onStatus = null
         secondary?.dismiss()
@@ -74,12 +76,50 @@ internal class CloudPanel(private val owner: BrowserActivity, private val model:
             action(if (options.enabled) "同期をオフにする" else "同期をオンにする") {
                 if (options.enabled) model.submit { cloud.enable(false) }
                 else confirm("選んだ同期先と統合しますか？",
-                    "通常のプロフィールと選んだ項目を暗号化して送信します。ほかの端末に参加する場合は、先に同じキーを設定してください。",
+                    "PC で承認後、通常のプロフィールと選んだ項目を暗号化して同期します。",
                     "同期をオンにする") { model.submit { cloud.enable(true) } }
             }
             if (sync.running) caption("同期中…")
             else if (options.enabled) action("今すぐ同期") { sync.synchronize() }
             sync.error?.let { caption(it) }
+            caption("この端末の登録", true)
+            sync.registration?.let { state ->
+                when (state.status) {
+                    CloudRegistration.Status.REJECTED -> caption("PC で登録申請が拒否されました。新しい QRコードで申請し直してください。")
+                    CloudRegistration.Status.REVOKED -> caption("PC でこの端末のキーが削除されました。再登録には新しい QRコードが必要です。")
+                    CloudRegistration.Status.EXPIRED -> caption("登録期限が切れました。同期をオフにして新しい QRコードを読み取ってください。")
+                    CloudRegistration.Status.APPROVED -> caption("承認済み　" + state.code)
+                    CloudRegistration.Status.PENDING -> {
+                        caption("登録確認コード　" + state.code, true)
+                        caption(if (options.enabled) "PC の「クラウド同期」で確認コードが一致したら承認してください。"
+                            else "同じ同期先を選んで同期をオンにし、PC で承認してください。")
+                    }
+                }
+            }
+            if (!options.enabled) {
+                action("QRコードを読み取る") { requestScan() }
+                action("PC の登録コードを入力") {
+                    val field = input("登録コード", secret = true)
+                    edit("PC の登録コード", field) {
+                        val key = field.text.toString()
+                        field.text.clear()
+                        if (options.key == null) registerKey(key)
+                        else confirmReplacement(key)
+                    }
+                }
+            }
+            if (!options.enabled) caption("登録には PC が必要です。PC の「クラウド同期」で QRコードを表示してください。")
+            if (options.enabled) {
+                caption("端末間のファイル共有", true)
+                caption("LAN または接続済みの VPN で PC のファイルを開きます。端末名と公開鍵などを暗号化して同期します。")
+                if (sync.devices.enabled) {
+                    caption("ファイル共有の確認コード　" + sync.devices.code)
+                    caption("PC でコードを照合し、「自分の端末として登録」を選ぶと次回からホームを読み書きできます。")
+                    action("ほかの端末のファイル") { close(); owner.deviceFolders() }
+                    action("ファイル共有をオフにする") { model.submit { cloud.fileSharing(false) } }
+                } else action("ファイル共有をオンにする") { model.submit { cloud.fileSharing(true) } }
+                sync.deviceIssue?.let { caption(it) }
+            }
             caption("同期先", true)
             for (target in options.targets) {
                 caption(target.label, true)
@@ -111,32 +151,64 @@ internal class CloudPanel(private val owner: BrowserActivity, private val model:
                 val name = input("端末名").apply { setText(options.name) }
                 edit("この端末の名前", name) { model.submit { cloud.name(name.text.toString()) } }
             }
-            caption("端末の追加と復元", true)
-            if (options.key != null) action("同期キーを表示") {
-                val field = TextView(owner).apply {
-                    typeface = Typeface.MONOSPACE
-                    setTextIsSelectable(true)
-                    text = options.key
-                    setPadding(dp(20), dp(12), dp(20), dp(12))
-                }
-                secondary = AlertDialog.Builder(owner).setTitle("同期キー")
-                    .setMessage("このキーは他人に渡さず、安全な場所に保管してください。")
-                    .setView(field).setPositiveButton("閉じる", null).create().apply {
-                        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                        show()
-                    }
-            }
-            if (!options.enabled) action("別の端末のキーを入力") {
-                val field = input("G1-…", secret = true)
-                edit("別の端末の同期キー", field) {
-                    val key = field.text.toString()
-                    if (options.key == null) model.submit { cloud.pair(key) }
-                    else confirm("同期キーを切り替えますか？", "元のキーを先に保管してください。この端末のデータは残ります。",
-                        "切り替える") { model.submit { cloud.pair(key) } }
-                }
-            }
-            caption("最初の端末では同期をオンにするとキーが作成されます。ほかの端末に参加するときは同期をオフにしてキーを入力してください。")
             if (options.enabled) renderLibrary()
+        }
+    }
+
+    private fun canScan() = dialog?.isShowing == true && model.ready && !model.profile.privateMode &&
+        !owner.isFinishing && !owner.isDestroyed && !sync.options.enabled
+
+    private fun requestScan() {
+        if (!canScan() || awaitingCamera) return
+        awaitingCamera = true
+        owner.requestSyncCamera()
+    }
+
+    fun cameraPermission(allowed: Boolean) {
+        if (!awaitingCamera) return
+        awaitingCamera = false
+        if (!canScan()) return
+        if (!allowed) {
+            cameraUnavailable("「設定」で Gargantua のカメラへのアクセスを許可するか、PC の登録コードを手入力してください。")
+            return
+        }
+        secondary = SyncKeyCamera(owner).show { value ->
+            if (canScan()) {
+                if (value == null) cameraUnavailable("カメラの状態を確認するか、PC の登録コードを手入力してください。")
+                else checkScannedKey(value)
+            }
+        }
+    }
+
+    private fun cameraUnavailable(message: String) {
+        secondary = AlertDialog.Builder(owner).setTitle("カメラを使用できません")
+            .setMessage(message).setPositiveButton("閉じる", null).show()
+    }
+
+    private fun checkScannedKey(value: String) {
+        val panel = dialog
+        model.submit {
+            val valid = cloud.validScannedKey(value)
+            if (!canScan() || panel !== dialog || screen !== owner || secondary?.isShowing == true) return@submit
+            if (!valid) {
+                confirm("登録コードを確認できません", "PC の Gargantua で表示した QRコードを 1 つだけ映してください。",
+                    "もう一度読み取る") { requestScan() }
+            } else if (cloud.options.key != null) confirmReplacement(value)
+            else confirm("登録コードを読み取りました", "ご自身の PC に表示したコードであることを確認してください。同じ同期先で同期をオンにし、PC で確認コードを照合して承認してください。",
+                "この端末を登録") { registerKey(value) }
+        }
+    }
+
+    private fun confirmReplacement(key: String) {
+        confirm("同期キーを切り替えますか？", "この端末の以前のキーを置き換えます。以前の登録を解除するには、その PC でキーを削除してください。",
+            "切り替える") { registerKey(key) }
+    }
+
+    private fun registerKey(key: String) {
+        if (!canScan()) return
+        model.submit {
+            cloud.pair(key)
+            screen?.notice("同じ同期先で同期をオンにし、PC で登録を承認してください。")
         }
     }
 
@@ -209,7 +281,8 @@ internal class CloudPanel(private val owner: BrowserActivity, private val model:
 
     private fun confirm(title: String, message: String, label: String, run: () -> Unit) {
         secondary = AlertDialog.Builder(owner).setTitle(title).setMessage(message)
-            .setNegativeButton("キャンセル", null).setPositiveButton(label) { _, _ -> run() }.show()
+            .setNegativeButton("キャンセル", null).setPositiveButton(label) { _, _ -> run() }
+            .setOnDismissListener { if (secondary === it) secondary = null }.show()
     }
     private fun edit(title: String, form: View, save: () -> Unit) {
         secondary = AlertDialog.Builder(owner).setTitle(title).setView(ScrollView(owner).apply { addView(form) })

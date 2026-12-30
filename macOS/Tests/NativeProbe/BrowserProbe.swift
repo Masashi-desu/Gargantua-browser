@@ -3,8 +3,10 @@ import Darwin
 import Foundation
 import GargantuaCore
 import GargantuaEngine
+import GargantuaFiles
 import GargantuaRuntime
 import GargantuaSync
+import SwiftUI
 import WebKit
 
 /// Exercises the actual app coordinator without the user's window, profile or credentials.
@@ -72,8 +74,18 @@ struct BrowserProbe {
         model.addressText = url.appending(path: "first-private").absoluteString
         await model.navigateAddress()
         try await wait("private first launch", model) { model.selectedTab?.loadingState == .complete }
+        model.addressText = URL(fileURLWithPath: home).deletingLastPathComponent().path
+        await model.navigateAddress()
+        guard model.selectedLocalURL != nil else { throw Failure("Private local view did not open") }
+        model.openSettingsTab()
+        guard model.showsPrivateFileSettings, !model.isSettingsTabSelected, !model.showProfileChooser else {
+            throw Failure("Private files should only expose the local display preference")
+        }
         await model.closeTab(initial)
         try check(model)
+        guard model.localFiles.isEmpty, !model.showsPrivateFileSettings else {
+            throw Failure("Private file state retained after close")
+        }
         let clean = try await runtime.core.checkedSnapshot()
         guard model.showProfileChooser, model.activeProfileID == nil, clean.profiles.isEmpty,
               clean.history.isEmpty, clean.tabs.isEmpty, clean.windows.isEmpty else {
@@ -100,7 +112,7 @@ struct BrowserProbe {
         guard state.profiles.isEmpty && state.tabs.isEmpty && state.history.isEmpty else {
             throw Failure("Profile cleanup left browser records")
         }
-        print("PASS: Native browser coordinator, cloud opt-in and home exclusions, WebKit, CEF renderer recovery, cancellation, timeout, title changes, source navigation, one-time engine choice, redirect rollback, POST protection, private cleanup and Rust service crash recovery")
+        print("PASS: Native browser coordinator, local file browsing, cloud opt-in and home exclusions, WebKit, CEF renderer recovery, cancellation, timeout, title changes, source navigation, one-time engine choice, redirect rollback, POST protection, private cleanup and Rust service crash recovery")
     }
 
     static func check(_ model: BrowserAppModel) throws {
@@ -175,6 +187,7 @@ struct BrowserProbe {
             if engine == .chromium {
                 try await verifyRendererLoss(model, window: window, chromium: tabID)
             }
+            try await verifyLocalFiles(model, tabID: tabID, window: window)
             let page = try await model.selectedSession?.evaluateJavaScript("document.title")
             guard page == .string("Native Probe"), model.selectedTabID == tabID,
                   model.snapshot.history.map(\.id) == [visit], model.selectedTab?.url == address,
@@ -233,6 +246,152 @@ struct BrowserProbe {
             try await verifySwitchRefusals(model, address: address, source: source)
         }
         try await verifyUnavailableEngine(model, window: window, runtime: runtime)
+    }
+
+    private struct FileMenuProbe: View {
+        let folder: URL
+        let browser: LocalFileBrowser
+        @FocusState private var addressFocused: Bool
+
+        var body: some View {
+            LocalFileBrowserView(url: folder, browser: browser, addressFocused: $addressFocused,
+                                 open: { _ in }, reload: {})
+        }
+    }
+
+    /// Ask the actual table and its background for their menus without
+    /// displaying a menu, launching Finder or modifying the clipboard.
+    private static func verifyFileMenus(_ model: BrowserAppModel, tabID: TabID, window: NSWindow) async throws {
+        guard let parent = window.contentView, let browser = model.localFiles[tabID],
+              let folder = browser.url else { throw Failure("No folder to inspect") }
+        let host = NSHostingView(rootView: FileMenuProbe(folder: folder, browser: browser))
+        host.frame = parent.bounds
+        parent.addSubview(host)
+        defer { host.removeFromSuperview() }
+        func table(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            for child in view.subviews {
+                if let found = table(in: child) { return found }
+            }
+            return nil
+        }
+        try await wait("file list", model) {
+            host.layoutSubtreeIfNeeded()
+            return table(in: host)?.numberOfRows == 1
+        }
+        guard let list = table(in: host) else { throw Failure("Missing file list") }
+        let row = list.rect(ofRow: 0)
+        for (file, y) in [(true, row.midY), (false, row.maxY + 40)] {
+            let point = list.convert(NSPoint(x: row.midX, y: y), to: nil)
+            guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1),
+                  let menu = list.menu(for: event) ?? host.menu(for: event) else {
+                throw Failure("Missing file or background context menu")
+            }
+            menu.update()
+            let titles = menu.items.map(\.title)
+            guard titles.contains("Finder で表示"), titles.contains("パスをコピー"),
+                  titles.contains("開く") == file, titles.contains("既定のアプリで開く") == file else {
+                throw Failure("Incorrect actions in the file or background context menu")
+            }
+        }
+    }
+
+    static func verifyLocalFiles(_ model: BrowserAppModel, tabID: TabID, window: NSWindow) async throws {
+        guard let home = ProcessInfo.processInfo.environment["GARGANTUA_HOME"],
+              let sessionID = model.selectedSession?.sessionID, let runtime = model.runtime else {
+            throw Failure("Missing disposable home or engine")
+        }
+        let manager = FileManager.default
+        let folder = URL(fileURLWithPath: home).deletingLastPathComponent()
+            .appendingPathComponent("資料 #\(UUID())", isDirectory: true)
+        let child = folder.appendingPathComponent("Folder", isDirectory: true)
+        let file = child.appendingPathComponent("日本語 # %20 ?.txt")
+        try manager.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: folder) }
+        let empty = LocalFileBrowser()
+        guard empty.resolve("~", home: folder).path == folder.path,
+              empty.resolve("~/Folder", home: folder).path == child.path,
+              empty.resolve("./Folder", home: folder).path == child.path else {
+            throw Failure("Home-relative paths did not resolve from a web page")
+        }
+        try Data("local".utf8).write(to: file)
+        try Data().write(to: folder.appendingPathComponent(".hidden"))
+        let before = try await runtime.core.checkedSnapshot()
+        model.addressText = folder.path
+        await model.navigateAddress()
+        try check(model)
+        guard case let .directory(entries) = model.localFiles[tabID]?.content,
+              entries.map(\.name) == ["Folder", ".hidden"], entries[1].isHidden,
+              model.localFiles[tabID]?.entries(showHidden: false)?.map(\.name) == ["Folder"],
+              model.localFiles[tabID]?.entries(showHidden: true)?.count == 2,
+              model.selectedSession == nil, model.addressText == folder.path else {
+            throw Failure("Local listing or visible address is incorrect")
+        }
+        model.openSettingsTab()
+        guard model.isSettingsTabSelected, model.settingsPage == .files,
+              model.addressText == GargantuaInternalURL.settings(.files).absoluteString else {
+            throw Failure("Missing file preferences in Settings")
+        }
+        model.closeSettingsTab()
+        guard model.addressText == folder.path else { throw Failure("Lost local path when closing Settings") }
+        await model.openLocalItem(entries[0].url, in: tabID)
+        guard case let .directory(children) = model.localFiles[tabID]?.content,
+              children.first?.name == file.lastPathComponent else { throw Failure("Child folder did not open") }
+        try await verifyFileMenus(model, tabID: tabID, window: window)
+        model.addressText = "./" + file.lastPathComponent
+        await model.navigateAddress()
+        guard case .file(.text("local")) = model.localFiles[tabID]?.content, model.addressText == file.path else {
+            throw Failure("Relative file address did not open")
+        }
+        await model.goBack()
+        guard model.selectedLocalURL?.path == child.path else { throw Failure("Back to child failed") }
+        await model.goForward()
+        guard model.selectedLocalURL?.path == file.path else { throw Failure("Forward to file failed") }
+        await model.goToParentFolder()
+        guard model.selectedLocalURL?.path == child.path else { throw Failure("Parent folder failed") }
+        await model.goBack()
+        guard model.selectedLocalURL?.path == file.path else { throw Failure("Back after Up failed") }
+        try manager.removeItem(at: file)
+        await model.reload()
+        guard case .unavailable = model.localFiles[tabID]?.content else { throw Failure("Missing file not reported") }
+        try Data("again".utf8).write(to: file)
+        model.addressText = file.absoluteString
+        await model.navigateAddress()
+        guard case .file(.text("again")) = model.localFiles[tabID]?.content, model.addressText == file.path else {
+            throw Failure("Encoded file URL did not open")
+        }
+        let html = child.appendingPathComponent("test.html")
+        let markup = "<img src='/not-a-request'><script>window.close()</script>"
+        try Data(markup.utf8).write(to: html)
+        model.addressText = "./test.html"
+        await model.navigateAddress()
+        guard case let .file(.text(source)) = model.localFiles[tabID]?.content, source == markup else {
+            throw Failure("Active markup was not presented as plain text")
+        }
+        let binary = child.appendingPathComponent("data.bin")
+        try Data([0, 1, 2]).write(to: binary)
+        let link = child.appendingPathComponent("link")
+        try manager.createSymbolicLink(at: link, withDestinationURL: file)
+        let escape = child.appendingPathComponent("outside")
+        try manager.createSymbolicLink(at: escape, withDestinationURL: folder)
+        guard case .file(.unsupported) = await LocalFileBrowser.load(binary),
+              case .file(.text("again")) = await LocalFileBrowser.load(link),
+              case .unavailable = await LocalFileBrowser.load(escape, within: child),
+              case .unavailable = await LocalFileBrowser.load(URL(fileURLWithPath: "/dev/null")) else {
+            throw Failure("Unexpected binary file, symlink or device preview")
+        }
+        await model.goBack()
+        let after = try await runtime.core.checkedSnapshot()
+        guard before.tabs == after.tabs, before.history == after.history, before.bookmarks == after.bookmarks else {
+            throw Failure("Local view changed web state")
+        }
+        for _ in 0..<3 { await model.goBack() }
+        guard model.selectedSession?.sessionID == sessionID, model.selectedLocalURL == nil,
+              model.addressText == model.selectedTab?.url?.absoluteString else {
+            throw Failure("Back from a local directory did not restore the original page")
+        }
     }
 
     static func verifyLateTitle(

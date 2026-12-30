@@ -56,6 +56,10 @@ void OnUI(std::function<void()> action, int delay_ms) {
   else CefPostTask(TID_UI, new Work(std::move(action)));
 }
 
+void OnFileThread(std::function<void()> action) {
+  CefPostTask(TID_FILE_USER_VISIBLE, new Work(std::move(action)));
+}
+
 bool Connection::WriteFrame(const std::string& data) {
   if (data.empty() || data.size() > kMaxRequest) return false;
   const uint32_t n = static_cast<uint32_t>(data.size());

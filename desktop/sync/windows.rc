@@ -6,8 +6,19 @@ STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMEN
 CAPTION "Gargantua クラウド同期"
 FONT 9, "Yu Gothic UI"
 BEGIN
-    LTEXT "ほかの端末の同期キーを入力してください。元のキーは先に保管してください。", 101, 12, 10, 336, 25
+    LTEXT "管理する PC に表示した登録コードを入力してください。", 101, 12, 10, 336, 25
     EDITTEXT 102, 12, 39, 336, 18, ES_AUTOHSCROLL | WS_TABSTOP
     PUSHBUTTON "キャンセル", IDCANCEL, 204, 72, 68, 19
     DEFPUSHBUTTON "OK", IDOK, 280, 72, 68, 19
+END
+
+200 DIALOGEX 0, 0, 288, 248
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Gargantua 端末登録用のQRコード"
+FONT 9, "Yu Gothic UI"
+BEGIN
+    CTEXT "モバイルの Gargantua で「クラウド同期」を開き、\n「QRコードを読み取る」を選んでください。", 201, 10, 10, 268, 26
+    CONTROL "", 202, "Static", SS_OWNERDRAW, 46, 39, 196, 150
+    CTEXT "発行から10分間、1台のみ有効です。60秒後に閉じます。", 203, 8, 198, 272, 14
+    DEFPUSHBUTTON "閉じる", IDOK, 110, 220, 68, 18
 END

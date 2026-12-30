@@ -22,7 +22,7 @@ def uid():
 @contextlib.contextmanager
 def core(exe, *args):
     with subprocess.Popen([exe, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
-        def call(method, **params):
+        def call(method, expected_error=None, **params):
             tag = uid()
             body = json.dumps(dict(jsonrpc="2.0", id=tag, method=method, params=params, meta=dict(
                 requestId=tag, traceId=uid(), protocolVersion=1, deadlineUnixMs=int(time.time()*1000)+30000
@@ -31,10 +31,14 @@ def core(exe, *args):
             child.stdin.flush()
             length = int.from_bytes(child.stdout.read(4), "big")
             reply = json.loads(child.stdout.read(length))
-            assert reply.get("id") == tag and "result" in reply, method
+            if expected_error and "error" in reply:
+                kind = reply["error"]["data"]["kind"]
+                assert reply.get("id") == tag and expected_error == kind, (method, kind)
+                return {"error": kind}
+            assert reply.get("id") == tag and "result" in reply, (method, reply.get("error"))
             return reply["result"]
 
-        call("system.hello", minVersion=1, maxVersion=1, nonce=uid(), requiredFeatures=["sync.v1"])
+        call("system.hello", minVersion=1, maxVersion=1, nonce=uid(), requiredFeatures=["sync.v1", "sync.pair.v2"])
         yield call
         child.stdin.close()
         assert child.wait(timeout=10) == 0
@@ -54,22 +58,35 @@ class LocalSite(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def register(pc, secret, client, name):
+    invite = pc("sync.key.qr", key=secret)
+    joined = client("sync.key.join", code=invite["code"], deviceName=name)
+    request = client("sync.pair.status", key=joined["key"])["client"]["request"]
+    pending = pc("sync.pair.receive", key=secret, **request)["pending"]
+    assert pending["code"] == joined["code"]
+    permit = pc("sync.pair.approve", key=secret, device=pending["id"],
+                replacing=pending["replacing"], code=joined["code"])
+    decision = next(q for q in permit["posts"] if q["fileName"] == request["fileName"])
+    assert client("sync.pair.check", key=joined["key"], **decision)["client"]["status"] == "approved"
+    return pending, joined["key"]
+
+
 def exercise(app, engine, root, base):
     profile = root / "data"
     profile.mkdir(mode=0o700)
     folder = root / "shared"
     folder.mkdir()
-    with core(engine, "--database", profile / "Browser.sqlite3") as local:
+    sections = ["home", "bookmarks", "favorites"]
+    with core(engine, "--database", profile / "Browser.sqlite3") as local, core(engine, "--memory") as remote:
         owner = local("profile.create", name="Sync test", engineId="org.gargantua.engine.chromium")
         secret = local("sync.key")["key"]
-    sections = ["home", "bookmarks", "favorites"]
-    with core(engine, "--memory") as remote:
+        _, client_key = register(local, secret, remote, "Other")
         remote("profile.add", value=owner)
         remote("bookmark.add", profileId=owner["id"], title="test", url="https://example.org/")
         html = f"""<style>a {{position:fixed;inset:0;background:#155aca}}</style>
             <a href="{base}/opened">Open</a><img src="{base}/forbidden">
             <script>location.href='{base}/script'</script>"""
-        params = dict(key=secret, deviceName="Other", sections=sections)
+        params = dict(key=client_key, deviceName="Other", sections=sections)
         remote("sync.home.stage", **params, profileId=owner["id"], value=dict(
             name="Test page", files={"index.html": base64.b64encode(html.encode()).decode()}))
         data = remote("sync.export", **params)
@@ -79,7 +96,7 @@ def exercise(app, engine, root, base):
     account = uid()
     helper = app.with_name("gargantua-sync")
     subprocess.run([helper, "store"], input=f"{account}\n{secret}\n", text=True, check=True)
-    config = dict(account=account, device=uid(), enabled=True, sections=sections,
+    config = dict(registrationID=account, device=uid(), enabled=True, sections=sections,
                   folders=[dict(id=uid(), path=str(folder))], approved={owner["id"]: version})
     (profile / "CloudSync.json").write_text(json.dumps(config))
     env = dict(os.environ, GARGANTUA_HOME=str(profile))

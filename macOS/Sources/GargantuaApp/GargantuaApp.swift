@@ -48,7 +48,7 @@ struct GargantuaApplication: App {
                     }
                 }
                 .keyboardShortcut("i", modifiers: [.command, .option])
-                .disabled(model.selectedTabID == nil || model.isSettingsTabSelected)
+                .disabled(model.selectedTabID == nil || model.isSettingsTabSelected || model.selectedLocalURL != nil)
             }
         }
     }

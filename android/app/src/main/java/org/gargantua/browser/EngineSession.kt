@@ -63,7 +63,7 @@ internal class EngineSession private constructor(
     private var generation = binding.getLong("surfaceGeneration")
     private var sequence = 0L
     private var closed = false
-    private val visible get() = !closed && model.active === this
+    private val visible get() = !closed && model.active === this && model.files.path == null
     private val screen get() = model.screen?.takeIf { visible }
 
     init {
@@ -138,9 +138,12 @@ internal class EngineSession private constructor(
         val valid = !closed && webUrl(request.uri)
         if (valid && request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
             if (request.hasUserGesture && visible) model.submit {
-                if (active === this@EngineSession) newTab(request.uri)
+                if (active === this@EngineSession && files.path == null) newTab(request.uri)
             }
             return GeckoResult.fromValue(AllowOrDeny.DENY)
+        }
+        if (valid && visible && request.hasUserGesture && model.files.canGoForward) {
+            model.submit { if (active === this@EngineSession && files.path == null) files.leave() }
         }
         return GeckoResult.fromValue(if (valid) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
     }

@@ -20,6 +20,7 @@ IS_WINDOWS = sys.platform == "win32"
 class Site(http.server.BaseHTTPRequestHandler):
     posted = 0
     replayed = 0
+    local_requests = 0
 
     def do_POST(self) -> None:
         if self.path != "/posted":
@@ -33,6 +34,8 @@ class Site(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"<!doctype html><title>post-result</title><p>Recorded</p>")
 
     def do_GET(self) -> None:
+        if self.path == "/from-local-file":
+            Site.local_requests += 1
         if self.path == "/favicon.ico":
             self.send_error(404)
             return
@@ -183,6 +186,63 @@ def windows_close_own_window(pid: int) -> bool:
     return any(closed)
 
 
+def local_files(root, base):
+    with tempfile.TemporaryDirectory(prefix="local docs-") as folder:
+        directory = Path(folder)
+        child = directory / "Child folder"
+        child.mkdir()
+        hidden = directory / ".Hidden"
+        hidden.mkdir()
+        document = child / "display #1.html"
+        document.write_text(f'<img src="{base}/from-local-file"><script>location="{base}/from-local-file"</script>')
+        original = rows(root, "tabs")
+        history = rows(root, "history")
+        navigate(folder)
+        focus(directory.name)
+        # The listing begins immediately below the navigation bar. Its first
+        # focusable item is the first visible folder, before the footer links.
+        time.sleep(0.8)
+        xdo("key", "--delay", "90", "Tab", "Return")
+        focus(child.name)
+        key("alt+Up")
+        focus(directory.name)
+        # In local tabs Settings follows the address field, where the star
+        # normally sits. The setting must refresh this directory in place.
+        for enabled in ("1", "0"):
+            time.sleep(0.5)
+            key("ctrl+l")
+            xdo("key", "--delay", "120", "Tab", "Return", "Home", "Return")
+            pref = root / "ShowHiddenFiles"
+            wait_for("local file preference", lambda: pref.is_file() and pref.read_text() == enabled)
+            time.sleep(0.6)
+            xdo("key", "--delay", "90", "Tab", "Return")
+            focus(hidden.name if enabled == "1" else child.name)
+            key("alt+Left")
+            focus(directory.name)
+        key("alt+Left")
+        focus(child.name)
+        navigate("./display #1.html")
+        focus(document.name)
+        time.sleep(0.8)
+        navigate(document.as_uri())
+        focus(document.name)
+        key("ctrl+d")
+        key("ctrl+r")
+        key("alt+Left")
+        focus(child.name)
+        key("alt+Right")
+        focus(document.name)
+        navigate(str(child / "missing-item"))
+        focus("missing-item")
+        for name in (document.name, child.name, directory.name, "test-site"):
+            key("alt+Left")
+            focus(name)
+        assert not Site.local_requests, "local preview made a request"
+        assert rows(root, "tabs") == original and rows(root, "history") == history
+        assert not rows(root, "bookmarks")
+        assert directory.name.encode() not in (root / "Browser.sqlite3").read_bytes()
+
+
 def linux_flow(app, root, base):
     focus("test-site")
     first, = children(app.pid)
@@ -193,6 +253,7 @@ def linux_flow(app, root, base):
     key("ctrl+w")
     wait_for("only the external tab remains", lambda: len(rows(root, "tabs")) == 1)
     focus("test-site")
+    local_files(root, base)
     key("ctrl+d")
     wait_for("bookmark", lambda: len(rows(root, "bookmarks")) == 1)
     # External URLs with no approved default must stay uncommitted until
@@ -222,8 +283,15 @@ def linux_flow(app, root, base):
     assert len(rows(root, "profiles")) == 1
     assert len(rows(root, "tabs")) == 1
     assert len(children(app.pid)) == 2
-    key("ctrl+w")
-    wait_for("private engine data erased", lambda: not list((root / "Transient").iterdir()))
+    with tempfile.TemporaryDirectory(prefix="private-local-") as private:
+        item = Path(private) / "private-file.txt"
+        item.write_text("private preview")
+        navigate(item.as_uri())
+        focus(item.name)
+        wait_for("isolated file view", lambda: list(root.glob("Transient/*/GargantuaFiles-*")))
+        key("ctrl+w")
+        wait_for("private engine data erased", lambda: not list((root / "Transient").iterdir()))
+        assert item.name.encode() not in (root / "Browser.sqlite3").read_bytes()
     wait_for("original host unchanged", lambda: children(app.pid) == {first})
     assert b"not-persistent-947" not in (root / "Browser.sqlite3").read_bytes()
     focus("test-site")
@@ -330,6 +398,8 @@ def run(exe: Path):
                         process.wait(timeout=10)
             if not IS_WINDOWS:
                 assert Site.posted == 1 and Site.replayed == 0
+                assert not Site.local_requests
+                assert not list(home.glob("Chromium/*/GargantuaFiles-*"))
             print("PASS: real CEF page, activation, persistence, shutdown and restart")
         finally:
             site.shutdown()

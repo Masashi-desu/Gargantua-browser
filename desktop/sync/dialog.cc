@@ -18,6 +18,20 @@
 namespace {
 constexpr int kError = 2;
 constexpr int kCancel = 1;
+// Version 5 with the quiet zone supplied by sync.key.qr.
+constexpr int kSide = 45;
+constexpr int kDisplayMs = 60000;
+
+template <typename Fill>
+void DrawCode(const std::string& modules, int width, int height, Fill fill) {
+  const int scale = (std::min)(width, height) / kSide;
+  const int left = (width - scale * kSide) / 2, top = (height - scale * kSide) / 2;
+  for (int y = 0; y < kSide; ++y) {
+    for (int x = 0; x < kSide; ++x) {
+      if (modules[y * kSide + x] == '1') fill(left + x * scale, top + y * scale, scale);
+    }
+  }
+}
 
 bool Account(const std::string& id) {
   return id.size() == 36 && std::all_of(id.begin(), id.end(), [](unsigned char c) {
@@ -25,8 +39,13 @@ bool Account(const std::string& id) {
   });
 }
 bool Secret(const std::string& key) {
-  return key.size() == 51 && key.substr(0, 3) == "G1-" &&
+  return key.size() == 51 && (key.substr(0, 3) == "P2-" || key.substr(0, 3) == "M2-") &&
          key.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_") == std::string::npos;
+}
+
+bool Invitation(const std::string& value) {
+  return value.size() == 57 && value.substr(0, 3) == "G2-" &&
+         value.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_") == std::string::npos;
 }
 
 #ifdef _WIN32
@@ -70,12 +89,12 @@ int Credential(const std::string& op, const std::string& account, std::string& k
   return CredWriteW(&item, 0) ? 0 : kError;
 }
 
-int ChooseFolder() {
+int ChooseFolder(bool share) {
   if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return kError;
   IFileOpenDialog* dialog = nullptr;
   int status = kError;
   if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
-    dialog->SetTitle(L"Gargantua の同期先フォルダを追加");
+    dialog->SetTitle(share ? L"一時共有するフォルダを選択" : L"Gargantua の同期先フォルダを追加");
     dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
     const HRESULT result = dialog->Show(nullptr);
     IShellItem* item = nullptr;
@@ -102,13 +121,15 @@ INT_PTR CALLBACK KeyDialog(HWND dialog, UINT message, WPARAM param, LPARAM data)
     if (key->empty()) {
       SendDlgItemMessageW(dialog, 102, EM_SETPASSWORDCHAR, 0x25cf, 0);
     } else {
-      SetDlgItemTextW(dialog, 101, L"このキーで別の端末を追加できます。第三者には渡さないでください。");
+      SetDlgItemTextW(dialog, 101, L"発行から10分間、1台のみ有効です。登録後に確認コードを照合してください。");
       SetDlgItemTextW(dialog, 102, Wide(*key).c_str());
       SendDlgItemMessageW(dialog, 102, EM_SETREADONLY, TRUE, 0);
       ShowWindow(GetDlgItem(dialog, IDCANCEL), SW_HIDE);
+      if (!SetTimer(dialog, 1, kDisplayMs, nullptr)) EndDialog(dialog, kError);
     }
     return TRUE;
   }
+  if (message == WM_TIMER && param == 1) { EndDialog(dialog, 0); return TRUE; }
   if (message == WM_CLOSE) { EndDialog(dialog, kCancel); return TRUE; }
   if (message != WM_COMMAND) return FALSE;
   if (LOWORD(param) == IDCANCEL) { EndDialog(dialog, kCancel); return TRUE; }
@@ -119,7 +140,7 @@ INT_PTR CALLBACK KeyDialog(HWND dialog, UINT message, WPARAM param, LPARAM data)
     GetDlgItemTextW(dialog, 102, value, 65);
     *key = UTF8(value);
     SecureZeroMemory(value, sizeof(value));
-    if (!Secret(*key)) { key->clear(); MessageBeep(MB_ICONWARNING); return TRUE; }
+    if (!Invitation(*key)) { key->clear(); MessageBeep(MB_ICONWARNING); return TRUE; }
     std::cout << *key;
   }
   EndDialog(dialog, 0);
@@ -130,6 +151,41 @@ int AskKey(std::string& key) {
   return static_cast<int>(DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(100),
       nullptr, KeyDialog, reinterpret_cast<LPARAM>(&key)));
 }
+
+INT_PTR CALLBACK QRDialog(HWND dialog, UINT message, WPARAM param, LPARAM data) {
+  if (message == WM_INITDIALOG) {
+    SetWindowLongPtrW(dialog, DWLP_USER, data);
+    if (!SetTimer(dialog, 1, kDisplayMs, nullptr)) EndDialog(dialog, kError);
+    return TRUE;
+  }
+  if (message == WM_DRAWITEM && param == 202) {
+    const auto* item = reinterpret_cast<DRAWITEMSTRUCT*>(data);
+    const auto* modules = reinterpret_cast<const std::string*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    if (!modules) return FALSE;
+    const RECT& bounds = item->rcItem;
+    FillRect(item->hDC, &bounds, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+    const auto black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    DrawCode(*modules, bounds.right - bounds.left, bounds.bottom - bounds.top, [&](int x, int y, int size) {
+      RECT rect{bounds.left + x, bounds.top + y, bounds.left + x + size, bounds.top + y + size};
+      FillRect(item->hDC, &rect, black);
+    });
+    return TRUE;
+  }
+  if (message == WM_CLOSE || (message == WM_TIMER && param == 1) ||
+      (message == WM_ACTIVATE && LOWORD(param) == WA_INACTIVE) ||
+      (message == WM_COMMAND && (LOWORD(param) == IDCANCEL || LOWORD(param) == IDOK))) {
+    KillTimer(dialog, 1);
+    EndDialog(dialog, 0);
+    return TRUE;
+  }
+  return FALSE;
+}
+
+int ShowQR(const std::string& modules) {
+  return static_cast<int>(DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(200),
+      nullptr, QRDialog, reinterpret_cast<LPARAM>(&modules)));
+}
+
 int Confirm(const std::string& message) {
   return MessageBoxW(nullptr, Wide(message).c_str(), L"Gargantua クラウド同期",
                      MB_OKCANCEL | MB_ICONINFORMATION | MB_DEFBUTTON2) == IDOK ? 0 : kCancel;
@@ -158,8 +214,8 @@ int Credential(const std::string& op, const std::string& account, std::string& k
   if (error) g_error_free(error);
   return success ? 0 : kError;
 }
-int ChooseFolder() {
-  auto* dialog = gtk_file_chooser_dialog_new("Gargantua の同期先フォルダを追加", nullptr,
+int ChooseFolder(bool share) {
+  auto* dialog = gtk_file_chooser_dialog_new(share ? "一時共有するフォルダを選択" : "Gargantua の同期先フォルダを追加", nullptr,
       GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "キャンセル", GTK_RESPONSE_CANCEL,
       "追加", GTK_RESPONSE_ACCEPT, nullptr);
   int result = kCancel;
@@ -180,8 +236,8 @@ int AskKey(std::string& key) {
   auto* content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
   gtk_container_set_border_width(GTK_CONTAINER(content), 20);
   gtk_box_set_spacing(GTK_BOX(content), 12);
-  auto* prompt = gtk_label_new(enter ? "ほかの端末の同期キーを入力してください。元のキーは先に保管してください。"
-                                     : "このキーで別の端末を追加できます。第三者には渡さないでください。");
+  auto* prompt = gtk_label_new(enter ? "管理する PC に表示した登録コードを入力してください。"
+                                     : "発行から10分間、1台のみ有効です。登録後に確認コードを照合してください。");
   auto* entry = gtk_entry_new();
   gtk_entry_set_width_chars(GTK_ENTRY(entry), 64);
   gtk_entry_set_max_length(GTK_ENTRY(entry), 64);
@@ -192,16 +248,63 @@ int AskKey(std::string& key) {
   gtk_container_add(GTK_CONTAINER(content), entry);
   gtk_widget_show_all(dialog);
   int result = kCancel;
+  const guint timer = enter ? 0 : g_timeout_add(kDisplayMs, [](gpointer widget) -> gboolean {
+    gtk_dialog_response(GTK_DIALOG(widget), GTK_RESPONSE_OK);
+    return G_SOURCE_CONTINUE;
+  }, dialog);
   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
     if (enter) {
       key = gtk_entry_get_text(GTK_ENTRY(entry));
-      if (Secret(key)) std::cout << key;
+      if (Invitation(key)) std::cout << key;
     }
-    result = Secret(key) ? 0 : kError;
+    result = Invitation(key) ? 0 : kError;
   }
+  if (timer) g_source_remove(timer);
   gtk_widget_destroy(dialog);
   return result;
 }
+gboolean PaintQR(GtkWidget* widget, cairo_t* context, gpointer data) {
+  cairo_set_source_rgb(context, 1, 1, 1);
+  cairo_paint(context);
+  cairo_set_source_rgb(context, 0, 0, 0);
+  DrawCode(*static_cast<const std::string*>(data), gtk_widget_get_allocated_width(widget),
+           gtk_widget_get_allocated_height(widget), [&](int x, int y, int size) {
+             cairo_rectangle(context, x, y, size, size);
+           });
+  cairo_fill(context);
+  return TRUE;
+}
+
+int ShowQR(std::string& modules) {
+  auto* dialog = gtk_dialog_new_with_buttons("Gargantua 端末登録用のQRコード", nullptr,
+      GTK_DIALOG_MODAL, "閉じる", GTK_RESPONSE_CLOSE, nullptr);
+  auto* content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+  gtk_container_set_border_width(GTK_CONTAINER(content), 20);
+  gtk_box_set_spacing(GTK_BOX(content), 14);
+  gtk_container_add(GTK_CONTAINER(content), gtk_label_new(
+      "モバイルの Gargantua で「クラウド同期」を開き、\n「QRコードを読み取る」を選んでください。"));
+  auto* image = gtk_drawing_area_new();
+  gtk_widget_set_size_request(image, 270, 270);
+  gtk_widget_set_halign(image, GTK_ALIGN_CENTER);
+  g_signal_connect(image, "draw", G_CALLBACK(PaintQR), &modules);
+  gtk_container_add(GTK_CONTAINER(content), image);
+  gtk_container_add(GTK_CONTAINER(content), gtk_label_new(
+      "発行から10分間、1台のみ有効です。60秒後に閉じます。"));
+  g_signal_connect(dialog, "focus-out-event", G_CALLBACK(+[](GtkWidget* widget, GdkEventFocus*, gpointer) -> gboolean {
+    gtk_dialog_response(GTK_DIALOG(widget), GTK_RESPONSE_CLOSE);
+    return FALSE;
+  }), nullptr);
+  const guint timer = g_timeout_add(kDisplayMs, [](gpointer widget) -> gboolean {
+    gtk_dialog_response(GTK_DIALOG(widget), GTK_RESPONSE_CLOSE);
+    return G_SOURCE_CONTINUE;
+  }, dialog);
+  gtk_widget_show_all(dialog);
+  gtk_dialog_run(GTK_DIALOG(dialog));
+  g_source_remove(timer);
+  gtk_widget_destroy(dialog);
+  return 0;
+}
+
 int Confirm(const std::string& message) {
   auto* dialog = gtk_message_dialog_new(nullptr, GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION,
                                         GTK_BUTTONS_OK_CANCEL, "%s", message.c_str());
@@ -233,8 +336,11 @@ int main(int argc, char** argv) {
 #ifndef _WIN32
   if (!gtk_init_check(nullptr, nullptr)) return kError;
 #endif
-  if (op == "folder") return ChooseFolder();
+  if (op == "folder" || op == "share-folder") return ChooseFolder(op == "share-folder");
   if (op == "confirm" && !data.empty()) return Confirm(data);
-  if ((op == "show" && Secret(data)) || (op == "pair" && data.empty())) return AskKey(data);
+  if (op == "qr" && data.size() == kSide * kSide && data.find_first_not_of("01") == std::string::npos) {
+    return ShowQR(data);
+  }
+  if ((op == "show" && Invitation(data)) || (op == "pair" && data.empty())) return AskKey(data);
   return kError;
 }

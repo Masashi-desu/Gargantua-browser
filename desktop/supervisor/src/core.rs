@@ -1,7 +1,7 @@
 //! One authority across all windows. Each child owns one authenticated pipe.
 //! All entity checks execute on the supervisor thread, immediately before dispatch.
 use gargantua_contracts::*;
-use gargantua_domain::{address, web_url};
+use gargantua_domain::{NativeAddress, native_address, web_url};
 use gargantua_runtime::{Runtime, now_ms};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -71,7 +71,7 @@ impl Browser {
             "system.hello",
             json!({"minVersion": VERSION, "maxVersion":VERSION,
             "nonce": Uuid::new_v4(), "requiredFeatures":["browser.v1","profiles.private",
-                "surface.generations","operations","route.choices","media.one-use","recovery.v1","sync.v1"]}),
+                "surface.generations","operations","route.choices","media.one-use","recovery.v1","sync.v1","sync.pair.v2"]}),
         )?;
         browser.call("runtime.recover", json!({}))?;
         browser.call("engine.register", json!({"value":{
@@ -289,7 +289,13 @@ impl Browser {
             "window.close" => return Ok(Reply::effect(Effect::Close)),
             "tab.open" => self.open_tab(owner, p["url"].as_str(), key)?,
             "address.open" => {
-                let url = address(text(&p["text"])?)?;
+                let url = match native_address(text(&p["text"])?)? {
+                    NativeAddress::LocalPath(path) => {
+                        // The native host owns the view. Never route or persist this input.
+                        return Ok(Reply::value(json!({"localPath":path})));
+                    }
+                    NativeAddress::Url(url) => url,
+                };
                 web_url(&url)?;
                 if self.profile(owner)?.is_ephemeral {
                     return Ok(Reply::value(json!({"url":url})));
@@ -414,6 +420,30 @@ mod tests {
                 deadline_unix_ms: now_ms() + 30000,
                 idempotency_key: Some(id),
             },
+        }
+    }
+
+    #[test]
+    fn local_address_stays_out_of_the_browser_state() {
+        let mut browser = Browser::open(None).unwrap();
+        let owner = browser.first().unwrap();
+        let private = browser.create("Private", true, Uuid::new_v4()).unwrap();
+        for profile in [owner, private] {
+            let before = browser.window(profile).unwrap();
+            let result = browser
+                .dispatch(profile, request("address.open", json!({"text":"~/資料 A"})))
+                .unwrap();
+            assert_eq!(result.data, json!({"localPath":"~/資料 A"}));
+            assert!(matches!(result.effect, Effect::None));
+            assert_eq!(browser.window(profile).unwrap(), before);
+            assert!(
+                browser
+                    .dispatch(
+                        profile,
+                        request("address.open", json!({"text":"file://host/share"}))
+                    )
+                    .is_err()
+            );
         }
     }
 

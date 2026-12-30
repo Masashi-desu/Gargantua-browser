@@ -46,6 +46,13 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
     private var homeOwner: String? = null
     internal val runtime by lazy { GeckoRuntime.getDefault(application) }
     private val selection = application.getSharedPreferences("browser.window", Context.MODE_PRIVATE)
+    internal val files = LocalTabs(this, application, viewModelScope)
+    internal var showsHidden: Boolean
+        get() = selection.getBoolean("showHiddenFiles", false)
+        set(value) {
+            selection.edit { putBoolean("showHiddenFiles", value) }
+            screen?.render()
+        }
     private val mailbox = Mutex()
     private val staging = File(application.cacheDir, "gargantua-transfers")
     internal var transferringProfile: String? = null
@@ -117,7 +124,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
         submit {
             if (screen !== activity || !ready) return@submit
             cloud.visibility(visible)
-            active?.renewSurface(visible)
+            active?.renewSurface(visible && files.path == null)
             if (visible && receiver != null) checkIncoming()
         }
     }
@@ -129,6 +136,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
     internal suspend fun refresh(syncChanges: Boolean = true) {
         val value = bridge.command("state.snapshot", "limit" to 2000)
         state = withContext(Dispatchers.Default) { Snapshot.parse(value) }
+        files.retain(state.tabs)
         if (syncChanges) cloud.localChange()
     }
 
@@ -192,7 +200,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
         if (!ready) return
         for (tab in state.tabs) {
             val page = sessions[tab.id] ?: continue
-            if (page === active || page.loading || tab.profile == transferringProfile) continue
+            if (page === active || page.loading || tab.profile == transferringProfile || files.location(tab.id) != null) continue
             if (tab.url != page.committed || (tab.url != null && !tab.replay)) continue
             sessions.remove(tab.id)
             page.release()
@@ -243,25 +251,50 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
             }
             active = null
             val page = sessions[tab.id] ?: EngineSession.create(this, tab, profile).also { sessions[tab.id] = it }
-            if (!page.fresh) page.renewSurface()
+            val local = files.location(tab.id) != null
+            if (!page.fresh || local) page.renewSurface(!local)
             active = page
-            page.session.setActive(true)
+            page.session.setActive(!local)
             if (page.fresh) {
                 page.fresh = false
                 if (tab.url != null && tab.replay) page.navigate(tab.url, transition)
                 else if (tab.url != null) screen?.notice("フォームを自動再送できません。アドレスを確認して開き直してください。")
             }
+            files.load()
+        } else screen?.render()
+    }
+
+    internal suspend fun submitAddress(input: String) {
+        try {
+            if (input.startsWith("gargantua://devices", ignoreCase = true)) {
+                require(!profile.privateMode) { "通常のプロフィールで開いてください。" }
+                if (input.trimEnd('/').equals("gargantua://devices", true)) screen?.deviceFolders()
+                else files.open(DeviceFolder.parse(input, cloud.devices, files.path?.device))
+                return
+            }
+            val result = bridge.command("address.resolve", "text" to input)
+            val path = result.text("localPath")
+            if (path != null) files.address(path) else openWeb(result.getString("url"))
+        } catch (error: Exception) {
+            // Do not leave the rejected input above an unrelated page.
+            screen?.render()
+            throw error
         }
-        screen?.render()
     }
 
     internal suspend fun address(input: String) {
-        val url = bridge.call("address.parse", fields("text" to input)) as String
+        openWeb(bridge.call("address.parse", fields("text" to input)) as String)
+    }
+
+    private suspend fun openWeb(url: String) {
         val decision = bridge.command("route.resolve", "url" to url, "currentProfileId" to profileId)
         val result = decision.optJSONObject("resolved") ?: error("同じ優先度の URL ルールが競合しています。")
         val target = result.getString("profileID")
         require(result.text("engineID") in listOf(null, ENGINE_ID)) { "指定されたエンジンを利用できません。" }
-        if (target == profileId) active?.navigate(url) else openInProfile(target, url, "typed")
+        if (target == profileId) {
+            files.leave()
+            active?.navigate(url)
+        } else openInProfile(target, url, "typed")
     }
 
     internal suspend fun receive(url: String) {
@@ -326,7 +359,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
 
     internal suspend fun toggleFavorite() {
         val current = active ?: return
-        if (current.profile.privateMode) return
+        if (current.profile.privateMode || files.path != null) return
         val url = current.committed ?: return
         bridge.call("launcher.toggle", fields("profileId" to profileId, "url" to url, "title" to current.title), uuid())
         refresh()
@@ -335,7 +368,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
 
     internal suspend fun toggleBookmark() {
         val current = active ?: return
-        if (current.profile.privateMode) return
+        if (current.profile.privateMode || files.path != null) return
         val url = current.committed ?: return
         bridge.call("bookmark.toggle", fields("profileId" to profileId, "url" to url, "title" to current.title), uuid())
         refresh()
@@ -437,6 +470,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
     internal fun current(page: EngineSession) = sessions[page.tab.id] === page
 
     override fun onCleared() {
+        files.clearTransfer()
         cloud.visibility(false)
         attached.clear()
         sessions.values.forEach { it.dispose() }

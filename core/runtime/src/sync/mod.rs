@@ -2,8 +2,11 @@
 //! file is a replica, not a database backup. No I/O with a provider happens in
 //! the core transaction. Read every destination before publishing to any.
 mod crypto;
+mod files;
+pub(super) use files::FileSharing;
 mod merge;
 mod model;
+mod pairing;
 mod project;
 
 use super::*;
@@ -224,23 +227,45 @@ impl Ledger {
 
 impl Context<'_> {
     pub(super) fn sync(&mut self, method: &str, p: &Value) -> Result<Value> {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         if method == "sync.key" {
-            return Vault::generate();
+            return pairing::host::create(self.db);
+        }
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        if matches!(method, "sync.key" | "sync.key.qr") {
+            return Err(unknown());
+        }
+        if method == "sync.key.validate" {
+            return pairing::validate(string(&p["code"])?);
+        }
+        if method == "sync.key.join" {
+            return pairing::join(self.db, p);
         }
         let vault = Vault::new(string(&p["key"])?)?;
+        if method == "sync.key.qr" || method.starts_with("sync.pair.") {
+            return pairing::handle(self.db, &vault, method, p);
+        }
+        let (channel, peer) =
+            if matches!(method, "sync.export" | "sync.import") || p.get("link").is_some() {
+                pairing::channel(self.db, &vault, p)?
+            } else {
+                (None, None)
+            };
+        let wire = channel.as_ref().unwrap_or(&vault);
         let slot = format!("sync.v1.{}", vault.id);
-        let stored = self.db.setting::<Option<String>>(&slot)?;
-        let mut ledger = match stored.as_deref() {
-            Some(data) => vault.open::<Ledger>(&slot, data)?,
-            None => Ledger::fresh(),
-        };
+        let stored = self
+            .db
+            .setting::<Option<String>>(&slot)?
+            .ok_or_else(Fault::denied)?;
+        let mut ledger = vault.open::<Ledger>(&slot, &stored)?;
         let original = serde_json::to_vec(&ledger)?;
         let mut sections = decode::<Option<Sections>>(&p["sections"])?.unwrap_or_default();
         sections.insert(Kind::Profile);
         let device = ledger.device;
-        let name = vault.filename(device);
+        let name = wire.filename(device);
         let output = match method {
-            "sync.identity" => json!({"deviceId":device,"prefix":vault.prefix(),"fileName":name}),
+            "sync.identity" => json!({"deviceId":device,"prefix":wire.prefix(),"fileName":name,
+                "fileExchange": self.db.setting::<Option<String>>(&files::slot(&vault))?.is_some()}),
             "sync.library" => ledger.library(&sections)?,
             "sync.home" | "sync.home.stage" => {
                 let stage = method == "sync.home.stage";
@@ -249,7 +274,11 @@ impl Context<'_> {
             }
             "sync.import" | "sync.export" => {
                 let incoming = if method == "sync.import" {
-                    Some(Wire::read(&vault, p)?)
+                    let file = Wire::read(wire, p)?;
+                    if file.device != device && peer.is_some_and(|id| id != file.device) {
+                        return Err(Fault::denied());
+                    }
+                    Some(file)
                 } else {
                     None
                 };
@@ -273,13 +302,13 @@ impl Context<'_> {
                         records: replica.records()?,
                     })?;
                     replica.finish();
-                    json!({"fileName":name,"version":crypto::digest(&bytes),"payload":vault.seal(&name,&bytes)?})
+                    json!({"fileName":name,"version":crypto::digest(&bytes),"payload":wire.seal(&name,&bytes)?})
                 }
             }
             _ => return Err(unknown()),
         };
         let updated = serde_json::to_vec(&ledger)?;
-        if stored.is_none() || updated != original {
+        if updated != original {
             self.db.set_setting(&slot, &vault.seal(&slot, &updated)?)?;
         }
         Ok(output)

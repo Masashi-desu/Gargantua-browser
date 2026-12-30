@@ -137,6 +137,24 @@ public struct BrowserStateSnapshot: Hashable, Codable, Sendable {
     }
 }
 
+/// Only a native address field can request this result. Local paths must never
+/// be handed to a renderer, stored as visits or treated as external URLs.
+public enum NativeAddress: Decodable, Sendable, Equatable {
+    case url(URL)
+    case localPath(String)
+
+    private enum CodingKeys: CodingKey { case url, localPath }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        if values.contains(.localPath) {
+            self = .localPath(try values.decode(String.self, forKey: .localPath))
+        } else {
+            self = .url(try values.decode(URL.self, forKey: .url))
+        }
+    }
+}
+
 /// Typed shell adapter. Rust owns all mutable browser state and the database transaction.
 /// The last successful snapshot is a read-only fallback for a temporarily disconnected UI.
 public actor EngineIndependentBrowserState {
@@ -529,6 +547,10 @@ public actor EngineIndependentBrowserState {
 
     public func parseAddress(_ text: String) async throws -> URL {
         try await request("address.parse", ["text": .init(text)])
+    }
+
+    public func resolveNativeAddress(_ text: String) async throws -> NativeAddress {
+        try await request("address.resolve", ["text": .init(text)])
     }
 
     public func resolveEngine(

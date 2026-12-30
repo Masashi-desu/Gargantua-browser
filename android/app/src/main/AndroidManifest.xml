@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
@@ -9,6 +10,11 @@
     <application android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:label="Gargantua"
                  android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules"
                  android:theme="@style/BrowserTheme" android:usesCleartextTraffic="true">
+        <provider android:name="androidx.core.content.FileProvider"
+                  android:authorities="${applicationId}.documents" android:exported="false"
+                  android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/local_documents" />
+        </provider>
         <activity android:name=".BrowserActivity" android:exported="true"
                   android:launchMode="singleTask" android:windowSoftInputMode="adjustResize">
             <intent-filter>

@@ -35,15 +35,122 @@ pub fn web_url(input: &str) -> Result<Url> {
     }
     Ok(url)
 }
-/// Address-bar text is the only input that may turn into a search. Renderer events,
-/// handoff records and external opens must already be valid URLs.
+
+/// Local paths are instructions to the native shell. They are never engine URLs.
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NativeAddress {
+    Url(String),
+    LocalPath(String),
+}
+
+/// Web-only input, including dashboard search fields. Do not
+/// disclose a path to the search provider if the caller cannot display it.
 pub fn address(input: &str) -> Result<String> {
+    match native_address(input)? {
+        NativeAddress::Url(url) => Ok(url),
+        NativeAddress::LocalPath(_) => Err(Fault::invalid("Use the native address bar.")),
+    }
+}
+
+pub fn native_address(input: &str) -> Result<NativeAddress> {
     let input = input.trim();
     if input.is_empty() || input.len() > MAX_URL || input.chars().any(char::is_control) {
         return Err(Fault::invalid(
             "The address or search is empty, too long or malformed.",
         ));
     }
+    // Finder/Explorer and terminals may copy a path with surrounding quotes.
+    // Keep quotes in ordinary searches and preserve literal %, # and ? in paths.
+    let path = input
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| input.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(input);
+    if let Some(path) = local_path(path)? {
+        return Ok(NativeAddress::LocalPath(path));
+    }
+    web_address(input).map(NativeAddress::Url)
+}
+
+fn local_path(input: &str) -> Result<Option<String>> {
+    let invalid = || Fault::invalid("Expected a local path on this device.");
+    let relative = matches!(input, "~" | "." | "..")
+        || ["~/", "./", "../"].iter().any(|s| input.starts_with(s));
+    let windows_relative = ["~\\", ".\\", "..\\"].iter().any(|s| input.starts_with(s));
+    if relative || (cfg!(windows) && windows_relative) {
+        if cfg!(windows) && input.contains(':') {
+            return Err(invalid());
+        }
+        return Ok(Some(input.to_owned()));
+    }
+    let path = if input
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+    {
+        let rest = &input[5..];
+        if !rest.starts_with('/') || rest.contains('\\') {
+            return Err(invalid());
+        }
+        // Check before URL normalization can collapse a leading double slash.
+        if let Some(authority) = rest.strip_prefix("//") {
+            let (host, path) = authority.split_once('/').ok_or_else(invalid)?;
+            if (!host.is_empty() && !host.eq_ignore_ascii_case("localhost"))
+                || path.starts_with('/')
+            {
+                return Err(invalid());
+            }
+        }
+        let url = Url::parse(input).map_err(|_| invalid())?;
+        if url.host_str().is_some()
+            || url.path().starts_with("//")
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || (cfg!(windows) && !url.path().trim_start_matches('/').contains('/'))
+        {
+            return Err(invalid());
+        }
+        // Decode exactly once. Encoded separators must not change path structure.
+        for escape in url.path().split('%').skip(1) {
+            let hex = escape.get(..2).ok_or_else(invalid)?;
+            if !hex.bytes().all(|b| b.is_ascii_hexdigit())
+                || hex.eq_ignore_ascii_case("2f")
+                || (cfg!(windows) && hex.eq_ignore_ascii_case("5c"))
+            {
+                return Err(invalid());
+            }
+        }
+        url.to_file_path()
+            .map_err(|_| invalid())?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| invalid())?
+    } else if input.starts_with(['/', '\\']) || windows_relative || drive_path(input) {
+        input.to_owned()
+    } else {
+        return Ok(None);
+    };
+    // Exclude UNC, device paths and paths specific to another OS. A typo or
+    // unsupported path must never fall through to search.
+    let local = if cfg!(windows) {
+        drive_path(&path) && !path[2..].contains(':')
+    } else {
+        path.starts_with('/') && !path.starts_with("//")
+    };
+    if !local || path.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    Ok(Some(path))
+}
+
+fn drive_path(input: &str) -> bool {
+    matches!(
+        input.as_bytes(),
+        [b'a'..=b'z' | b'A'..=b'Z', b':', b'/' | b'\\', ..]
+    )
+}
+
+fn web_address(input: &str) -> Result<String> {
     let first = input.split(['/', '?', '#']).next().unwrap_or_default();
     if input.contains("://") {
         return Ok(web_url(input)?.into());
@@ -95,6 +202,7 @@ pub fn navigable(s: &str) -> Result<()> {
                     | "database"
                     | "workspace"
                     | "extensions"
+                    | "files"
                     | "routing"
                     | "automation"
                     | "sync"
@@ -223,6 +331,100 @@ pub fn route(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_native_address_bar_can_resolve_paths() {
+        for path in ["~", "~/資料 A", ".", "../a#b", "./a%20b"] {
+            for input in [
+                path.to_owned(),
+                format!("  \"{path}\"  "),
+                format!("'{path}'"),
+            ] {
+                assert_eq!(
+                    native_address(&input).unwrap(),
+                    NativeAddress::LocalPath(path.into())
+                );
+                assert!(address(&input).is_err());
+            }
+        }
+        for bad in [
+            "file:relative",
+            "file://server/share",
+            "file:////server/share",
+            "file://localhost//server/share",
+            "file://user@localhost/etc",
+            "file:///tmp/a?b",
+            "file:///tmp/a#b",
+            "file:///tmp/%00",
+            "file:///tmp/%0a",
+            "file:///tmp/%ff",
+            "file:///tmp/%2fetc",
+            "file:///tmp/%zz",
+            "file:///tmp/%",
+            "//server/share",
+            r"\\server\share",
+            r"\\?\C:\Windows",
+            "javascript:alert(1)",
+        ] {
+            assert!(native_address(bad).is_err(), "{bad}");
+            assert!(address(bad).is_err(), "{bad}");
+        }
+        for (text, expected) in [
+            ("example.org/a", "https://example.org/a"),
+            ("http://localhost:8000/", "http://localhost:8000/"),
+            ("a/b c", "https://www.google.com/search?q=a%2Fb+c"),
+            ("a ~ b", "https://www.google.com/search?q=a+%7E+b"),
+            (
+                "\"exact phrase\"",
+                "https://www.google.com/search?q=%22exact+phrase%22",
+            ),
+        ] {
+            assert_eq!(
+                native_address(text).unwrap(),
+                NativeAddress::Url(expected.into())
+            );
+            assert_eq!(address(text).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn file_urls_decode_once_and_native_paths_are_literal() {
+        #[cfg(unix)]
+        let (root, path, encoded) = ("/", "/tmp/猫 #?%20", "/tmp/%E7%8C%AB%20%23%3F%2520");
+        #[cfg(windows)]
+        let (root, path, encoded) = (r"C:\", r"C:\tmp\猫 #%20", "/C:/tmp/%E7%8C%AB%20%23%2520");
+        assert_eq!(
+            native_address(root).unwrap(),
+            NativeAddress::LocalPath(root.into())
+        );
+        for input in [
+            path.into(),
+            format!("file://{encoded}"),
+            format!("FILE://localhost{encoded}"),
+        ] {
+            assert_eq!(
+                native_address(&input).unwrap(),
+                NativeAddress::LocalPath(path.into())
+            );
+            assert!(address(&input).is_err());
+            assert!(web_url(&input).is_err());
+            assert!(navigable(&input).is_err());
+            assert!(profile_url(&input, Uuid::new_v4()).is_err());
+        }
+        for input in [r"C:\Users\Name\New Folder", "C:/Users/Name/test.txt"] {
+            assert_eq!(native_address(input).is_ok(), cfg!(windows));
+            assert!(address(input).is_err());
+        }
+        #[cfg(windows)]
+        for input in [
+            r"C:\file:stream",
+            r"~\C:\file",
+            "file:///C:",
+            "file:///C:/%5cfile",
+        ] {
+            assert!(native_address(input).is_err(), "{input}");
+        }
+    }
 
     #[test]
     fn require_a_real_authority_and_bound_the_serialized_address() {

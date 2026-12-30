@@ -42,8 +42,8 @@ internal class CloudTree(private val resolver: ContentResolver, location: String
 
     override fun list() = scan().keys.toList()
 
-    private fun bytes(uri: Uri): ByteArray = checkNotNull(resolver.openInputStream(uri)).use { it.bounded() }
-    override fun read(name: String): CloudFile = CloudFile(bytes(entries.getValue(name).uri))
+    private fun bytes(uri: Uri, limit: Int = CLOUD_LIMIT): ByteArray = checkNotNull(resolver.openInputStream(uri)).use { it.bounded(limit) }
+    override fun read(name: String): CloudFile = CloudFile(bytes(entries.getValue(name).uri, cloudLimit(name)))
 
     private fun create(name: String): Uri = checkNotNull(
         DocumentsContract.createDocument(resolver, parent, "application/octet-stream", name)
@@ -57,7 +57,7 @@ internal class CloudTree(private val resolver: ContentResolver, location: String
     private fun rename(uri: Uri, name: String) = checkNotNull(DocumentsContract.renameDocument(resolver, uri, name))
 
     override fun write(name: String, data: ByteArray, replacing: CloudSignature?) {
-        require(syncName.matches(name) && data.size in 1..CLOUD_LIMIT)
+        require(syncName.matches(name) && data.size in 1..cloudLimit(name))
         val live = scan()[name]
         if (live == null && replacing == null) {
             val fresh = create(name)

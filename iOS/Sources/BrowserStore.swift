@@ -3,16 +3,17 @@ import SwiftUI
 import WebKit
 import GargantuaBridge
 import GargantuaCore
+import GargantuaFiles
 import GargantuaSync
 import GargantuaWebKit
 
 enum Panel: String, Identifiable {
-    case tabs, profiles, favorites, history, downloads, settings, routing
+    case tabs, profiles, favorites, history, downloads, settings, routing, devices
     var id: String { rawValue }
 }
 
 enum ShellIssue: LocalizedError {
-    case unavailable, noTarget, lastProfile, unsafeRestore, wrongProfile, badAddress
+    case unavailable, noTarget, lastProfile, unsafeRestore, wrongProfile, badAddress, outsideFolder
     var errorDescription: String? {
         switch self {
         case .unavailable: "このページを開けるブラウザエンジンがありません。"
@@ -20,6 +21,7 @@ enum ShellIssue: LocalizedError {
         case .lastProfile: "通常プロフィールを少なくとも 1 つ残してください。"
         case .unsafeRestore: "フォーム送信の可能性があるページです。アドレス欄から開き直してください。"
         case .wrongProfile: "このページを開くプロフィールを特定できません。URL ルールを確認してください。"
+        case .outsideFolder: "この場所を開くには、メニューの「フォルダを開く」からフォルダを選択してください。"
         case .badAddress: "HTTP または HTTPS のアドレスを指定してください。"
         }
     }
@@ -34,7 +36,7 @@ final class BrowserStore: ObservableObject {
         didSet {
             if oldValue !== page {
                 oldValue?.setVisible(false)
-                page?.setVisible(true)
+                page?.setVisible(!showingFiles)
             }
         }
     }
@@ -46,6 +48,12 @@ final class BrowserStore: ObservableObject {
     @Published private(set) var incoming: EngineIndependentBrowserState.AddressChoice?
     private var receiver: ProfileID?
     private var pendingExpiry: Task<Void, Never>?
+    let documents: LocalFolder
+    @Published var localFiles: [TabID: MobileFiles] = [:]
+    var fileReads: [TabID: Task<Void, Never>] = [:]
+    @Published var showsHidden: Bool {
+        didSet { defaults.set(showsHidden, forKey: LocalFileBrowser.hiddenFilesKey) }
+    }
     @Published var address = ""
     @Published var editing = false
 
@@ -72,7 +80,9 @@ final class BrowserStore: ObservableObject {
     var isPrivate: Bool { profile?.isEphemeral == true }
     var isFavorite: Bool { page?.committedURL.map { url in favorites.contains { $0.url == url } } ?? false }
 
-    init(root: URL? = nil, defaults: UserDefaults = .standard) {
+    init(root: URL? = nil, defaults: UserDefaults = .standard, documents: URL = LocalFileBrowser.home) {
+        self.documents = LocalFolder(documents: documents)
+        showsHidden = defaults.bool(forKey: LocalFileBrowser.hiddenFilesKey)
         let root = root ?? URL.applicationSupportDirectory.appending(path: "Gargantua", directoryHint: .isDirectory)
         self.defaults = defaults
         databaseURL = root.appending(path: "Browser.sqlite3")
@@ -143,6 +153,7 @@ final class BrowserStore: ObservableObject {
     func refresh(syncChanges: Bool = true) async throws {
         guard let core else { throw ShellIssue.unavailable }
         snapshot = try await core.checkedSnapshot()
+        for id in localFiles.keys where !snapshot.tabs.contains(where: { $0.id == id }) { clearFiles(id) }
         if syncChanges { cloud?.localChange() }
     }
 
@@ -259,7 +270,7 @@ final class BrowserStore: ObservableObject {
         editing = false
         if let existing = sessions[tab.id] {
             page = existing
-            address = existing.committedURL?.absoluteString ?? ""
+            address = displayAddress
             return
         }
         let store = stores[profile.id] ?? WebKitProfileStorage.makeStore(
@@ -272,7 +283,7 @@ final class BrowserStore: ObservableObject {
         )
         sessions[tab.id] = session
         page = session
-        address = tab.url?.absoluteString ?? ""
+        address = files?.address ?? tab.url?.absoluteString ?? ""
         if let url = tab.url {
             guard tab.replaySafety == .safeGET else { message = ShellIssue.unsafeRestore.localizedDescription; return }
             session.open(url, transition: transition)
@@ -281,7 +292,15 @@ final class BrowserStore: ObservableObject {
 
     func submit(_ text: String) async throws {
         guard let core else { throw ShellIssue.unavailable }
-        try await navigate(core.parseAddress(text))
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed.lowercased().hasPrefix("gargantua://devices") {
+            try await submitDevicePath(typed)
+            return
+        }
+        switch try await core.resolveNativeAddress(text) {
+        case let .url(url): try await navigate(url)
+        case let .localPath(path): try openLocalPath(path)
+        }
     }
 
     func navigate(_ url: URL) async throws {
@@ -296,6 +315,7 @@ final class BrowserStore: ObservableObject {
             guard let page else { throw ShellIssue.noTarget }
             editing = false
             panel = nil
+            clearFiles(page.tab.id)
             page.open(url)
         }
     }
@@ -372,7 +392,7 @@ final class BrowserStore: ObservableObject {
     }
 
     func toggleFavorite() async throws {
-        guard let page, let url = page.committedURL, let profileID, !isPrivate, let connection else {
+        guard let page = visiblePage, let url = page.committedURL, let profileID, !isPrivate, let connection else {
             throw ShellIssue.noTarget
         }
         try await connection.perform("launcher.toggle", [
@@ -388,7 +408,7 @@ final class BrowserStore: ObservableObject {
     }
 
     func toggleBookmark() async throws {
-        guard let page, let url = page.committedURL, let profileID, !isPrivate, let core else {
+        guard let page = visiblePage, let url = page.committedURL, let profileID, !isPrivate, let core else {
             throw ShellIssue.noTarget
         }
         try await core.toggleBookmark(profileID: profileID, url: url, title: page.title)

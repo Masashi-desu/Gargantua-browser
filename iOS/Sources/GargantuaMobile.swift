@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 import GargantuaCore
 import GargantuaSync
@@ -7,6 +8,10 @@ import GargantuaSync
 struct GargantuaMobile: App {
     @StateObject private var browser = BrowserStore()
     @Environment(\.scenePhase) private var phase
+    init() {
+        DevicePreview.discardInterruptedPreviews()
+    }
+
     var body: some Scene {
         WindowGroup {
             BrowserRoot(browser: browser)
@@ -21,7 +26,7 @@ struct GargantuaMobile: App {
                     if state != .active { browser.page?.cancelPrompt() }
                     if state == .background { browser.cloud?.suspend() }
                     if state == .active { browser.cloud?.resume() }
-                    browser.page?.setVisible(state == .active)
+                    browser.visiblePage?.setVisible(state == .active)
                 }
                 .overlay {
                     if phase != .active, browser.isPrivate {
@@ -82,23 +87,32 @@ struct BrowserPage: View {
     let regular: Bool
     @Binding var sidebar: Bool
     @FocusState private var focus: Bool
+    @State private var choosingFolder = false
     @Environment(\.colorScheme) private var colorScheme
 
-    private var hasPage: Bool { session.committedURL != nil || session.loading || session.failure != nil }
+    private var hasPage: Bool { browser.showingFiles || session.committedURL != nil || session.loading || session.failure != nil }
+    private var loading: Bool { !browser.showingFiles && session.loading }
     var body: some View {
         VStack(spacing: 0) {
             if regular || hasPage {
                 HStack(spacing: 8) {
-                    if regular {
+                    if regular && !focus {
                         Button("サイドバー", systemImage: "sidebar.left") { sidebar.toggle() }
                         historyButtons
                     }
                     addressBar
                     if !focus {
-                        Button(browser.isFavorite ? "お気に入りを解除" : "お気に入りに追加",
-                               systemImage: browser.isFavorite ? "star.fill" : "star") {
-                            browser.run { try await browser.toggleFavorite() }
-                        }.disabled(session.committedURL == nil || browser.isPrivate)
+                        if browser.showingFiles {
+                            Button("ファイルの設定", systemImage: "gearshape") {
+                                browser.panel = browser.files?.folder.device != nil ? .devices : .settings
+                            }
+                                .frame(minWidth: 40, minHeight: 44)
+                        } else if session.committedURL != nil && !browser.isPrivate {
+                            Button(browser.isFavorite ? "お気に入りを解除" : "お気に入りに追加",
+                                   systemImage: browser.isFavorite ? "star.fill" : "star") {
+                                browser.run { try await browser.toggleFavorite() }
+                            }
+                        }
                         if regular { actions }
                     }
                 }
@@ -106,26 +120,11 @@ struct BrowserPage: View {
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 Divider()
             }
-            ZStack {
-                WebContent(view: session.view)
-                if !hasPage {
-                    StartPage(browser: browser, regular: regular) {
-                        if !regular { addressBar }
-                    }
-                }
-                if let failure = session.failure {
-                    Color(uiColor: .systemBackground)
-                    ContentUnavailableView {
-                        Label("ページを表示できません", systemImage: "globe")
-                    } description: { Text(failure) } actions: {
-                        Button("再読み込み") { session.view.reload() }.buttonStyle(.bordered)
-                    }
-                }
-                if session.loading {
-                    VStack(spacing: 0) { ProgressView().progressViewStyle(.linear); Spacer() }
-                        .allowsHitTesting(false)
-                }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let state = browser.files, let url = state.browser.url {
+                LocalFileView(store: browser, state: state, url: url) { choosingFolder = true }
+            } else {
+                webPage
+            }
             if !regular && !focus {
                 Divider()
                 HStack {
@@ -135,11 +134,16 @@ struct BrowserPage: View {
                 }
                 .labelStyle(.iconOnly)
                 .font(.title3)
-                .padding(.horizontal, 20).padding(.vertical, 6)
+                .padding(.horizontal, 16).padding(.vertical, 6)
             }
         }
         .buttonStyle(.borderless)
         .background(Color(uiColor: .systemBackground))
+        .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
+            guard browser.page === session else { return }
+            do { try browser.openFolder(result.get()) }
+            catch { browser.message = error.localizedDescription }
+        }
         .confirmationDialog(session.prompt?.title ?? "", isPresented: Binding(
             get: { session.prompt != nil },
             set: { _ in }
@@ -149,17 +153,46 @@ struct BrowserPage: View {
         } message: { prompt in Text(prompt.detail) }
         .onChange(of: focus) { _, active in
             browser.editing = active
-            if !active { browser.address = session.committedURL?.absoluteString ?? "" }
+            if !active { browser.address = browser.displayAddress }
         }
         .onChange(of: browser.editing) { _, value in if !value { focus = false } }
         .onDisappear { session.cancelPrompt() }
     }
 
+    private var webPage: some View {
+        ZStack {
+            WebContent(view: session.view)
+            if !hasPage {
+                StartPage(browser: browser, regular: regular) {
+                    if !regular { addressBar }
+                }
+            }
+            if let failure = session.failure {
+                Color(uiColor: .systemBackground)
+                ContentUnavailableView {
+                    Label("ページを表示できません", systemImage: "globe")
+                } description: { Text(failure) } actions: {
+                    Button("再読み込み") { session.view.reload() }.buttonStyle(.bordered)
+                }
+            }
+            if session.loading {
+                VStack(spacing: 0) { ProgressView().progressViewStyle(.linear); Spacer() }
+                    .allowsHitTesting(false)
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var addressIcon: String {
+        if focus || !hasPage { return "magnifyingglass" }
+        if let state = browser.files, state.browser.url != nil { return state.folder.device == nil ? state.browser.symbol : "desktopcomputer" }
+        return session.committedURL?.scheme == "https" ? "lock.fill" : "exclamationmark.triangle"
+    }
+
     private var addressBar: some View {
         HStack(spacing: 8) {
-            Image(systemName: focus || !hasPage ? "magnifyingglass" : session.committedURL?.scheme == "https" ? "lock.fill" : "exclamationmark.triangle")
+            Image(systemName: addressIcon)
                 .foregroundStyle(.secondary).font(.callout)
-            TextField("検索または URL を入力", text: $browser.address)
+            TextField("検索、URL またはパスを入力", text: $browser.address)
                 .focused($focus)
                 .keyboardType(.webSearch).textInputAutocapitalization(.never)
                 .autocorrectionDisabled().submitLabel(.go)
@@ -169,12 +202,21 @@ struct BrowserPage: View {
                     browser.run { try await browser.submit(text) }
                 }
                 .accessibilityIdentifier("browser.address")
+                .foregroundStyle(!focus && browser.showingFiles && browser.files?.folder.device != nil ? Color.clear : Color.primary)
+                .overlay(alignment: .leading) {
+                    if !focus, let files = browser.files, files.folder.device != nil, let title = files.title {
+                        Text(verbatim: title).lineLimit(1).truncationMode(.middle).allowsHitTesting(false)
+                    }
+                }
+            if !focus, browser.showingFiles, let route = browser.files?.network {
+                Text(route).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            }
             if focus {
                 Button("消去", systemImage: "xmark.circle.fill") { browser.address = "" }
                     .foregroundStyle(.secondary)
             } else if hasPage {
-                Button(session.loading ? "停止" : "再読み込み", systemImage: session.loading ? "xmark" : "arrow.clockwise") {
-                    if session.loading { session.view.stopLoading() } else { session.view.reload() }
+                Button(loading ? "停止" : "再読み込み", systemImage: loading ? "xmark" : "arrow.clockwise") {
+                    browser.reloadOrStop()
                 }
             }
         }
@@ -189,27 +231,46 @@ struct BrowserPage: View {
     }
 
     @ViewBuilder private var historyButtons: some View {
-        Button("戻る", systemImage: "chevron.left") { session.view.goBack() }
-            .keyboardShortcut("[", modifiers: .command).disabled(!session.back).frame(minWidth: 40, minHeight: 44)
+        if browser.showingFiles {
+            Button("上のフォルダ", systemImage: "arrow.up") {
+                if let parent = browser.files?.parent { browser.openLocalItem(parent) }
+            }
+            .keyboardShortcut(.upArrow, modifiers: .command)
+            .disabled(browser.files?.parent == nil)
+            .frame(minWidth: 40, minHeight: 44)
+            .accessibilityIdentifier("files.up")
+            if !regular { Spacer(minLength: 0) }
+        }
+        Button("戻る", systemImage: "chevron.left") { browser.goBack() }
+            .keyboardShortcut("[", modifiers: .command).disabled(!browser.showingFiles && !session.back)
+            .frame(minWidth: 40, minHeight: 44)
         if !regular { Spacer() }
-        Button("進む", systemImage: "chevron.right") { session.view.goForward() }
-            .keyboardShortcut("]", modifiers: .command).disabled(!session.forward).frame(minWidth: 40, minHeight: 44)
+        Button("進む", systemImage: "chevron.right") { browser.goForward() }
+            .keyboardShortcut("]", modifiers: .command)
+            .disabled(browser.files?.browser.canGoForward != true && (browser.showingFiles || !session.forward))
+            .frame(minWidth: 40, minHeight: 44)
     }
 
     @ViewBuilder private var actions: some View {
-        Button("新しいタブ", systemImage: "plus") { browser.run { try await browser.newTab() } }
-            .keyboardShortcut("t").frame(minWidth: 40, minHeight: 44)
-        if !regular { Spacer() }
-        Button {
-            browser.panel = .tabs
-        } label: {
-            Text("\(browser.tabs.count)").font(.subheadline.weight(.semibold))
-                .frame(minWidth: 23, minHeight: 23)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(lineWidth: 1.7))
-        }.accessibilityLabel("タブ \(browser.tabs.count) 件").frame(minWidth: 40, minHeight: 44)
-        if !regular { Spacer() }
+        if !regular || !sidebar {
+            Button("新しいタブ", systemImage: "plus") { browser.run { try await browser.newTab() } }
+                .keyboardShortcut("t").frame(minWidth: 40, minHeight: 44)
+            if !regular { Spacer() }
+            Button {
+                browser.panel = .tabs
+            } label: {
+                Text("\(browser.tabs.count)").font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 23, minHeight: 23)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(lineWidth: 1.7))
+            }.accessibilityLabel("タブ \(browser.tabs.count) 件").frame(minWidth: 40, minHeight: 44)
+            if !regular { Spacer() }
+        }
         Menu {
-            if let url = session.committedURL, !browser.isPrivate {
+            Button("フォルダを開く", systemImage: "folder") { choosingFolder = true }
+            if !browser.isPrivate {
+                Button("ほかの端末のファイル", systemImage: "desktopcomputer") { browser.panel = .devices }
+            }
+            if !browser.showingFiles, let url = session.committedURL, !browser.isPrivate {
                 Button(browser.bookmarks.contains { $0.url == url } ? "ブックマークを外す" : "ブックマークに追加",
                        systemImage: "bookmark") { browser.run { try await browser.toggleBookmark() } }
                 ShareLink(item: url) { Label("ページを共有", systemImage: "square.and.arrow.up") }

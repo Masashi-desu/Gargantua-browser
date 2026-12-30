@@ -31,7 +31,9 @@ ABI=arm64-v8a
 
 ## クラウド同期
 
-通常プロフィールの「設定 → クラウド同期」で、[OS の同期フォルダ](app/src/main/java/org/gargantua/browser/CloudTree.kt) または [HTTPS WebDAV](app/src/main/java/org/gargantua/browser/CloudDAV.kt) を追加します。[Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files) では利用者が選択したツリーの許可を保持します。iCloud を使う Apple 端末とつなぐには、両方で利用できるフォルダや WebDAV を Apple 端末にも追加し、同じ同期キーで参加します。[設定と復元手順](../docs/04-data/04-handoff/README.md)を参照してください。
+通常プロフィールの「設定 → クラウド同期」で、[OS の同期フォルダ](app/src/main/java/org/gargantua/browser/CloudTree.kt) または [HTTPS WebDAV](app/src/main/java/org/gargantua/browser/CloudDAV.kt) を追加します。[Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files) では利用者が選択したツリーの許可を保持します。iCloud を使う Apple 端末とつなぐには、両方で利用できるフォルダや WebDAV を Apple 端末にも追加し、同じ同期先を使います。「QRコードを読み取る」で PC の登録コードを読み取り、「この端末を登録」を押して同期をオンにします。PC で確認コードを照合して承認すると同期が始まります。カメラが使えなければ PC の登録コードを入力できます。Android からの発行はできません。[設定と復元手順](../docs/04-data/04-handoff/README.md)を参照してください。
+
+[ほかの端末のファイル](app/src/main/java/org/gargantua/browser/DeviceFiles.kt) から PC を選びます。Android 17 以降は接続時にローカルネットワークの許可を求めます。画面下部の[ファイル操作](app/src/main/java/org/gargantua/browser/DeviceCommands.kt)から、PC へのファイル追加・置き換え、テキスト編集、フォルダ作成ができます。項目を長押しすると、名前変更、PC 内の移動・コピー、PC のゴミ箱への移動ができます。「端末に保存…」でファイル名やフォルダの保存先を選びます。大きな UTF-8 テキストは下のページ番号で移動し、「このページを編集」で開いた箇所を書き換えます。[接続と共有の手順](../docs/04-data/04-handoff/README.md) を参照してください。
 
 [CloudManager](app/src/main/java/org/gargantua/browser/CloudManager.kt) は前面にある間だけ同期します。[端末の鍵保管庫](app/src/main/java/org/gargantua/browser/CloudStorage.kt)で設定や確認済みのホームを暗号化し、バックアップ対象外に置きます。ホームはブラウザセッションと分離した静的なビューに表示します。[同期テスト](app/src/androidTest/java/org/gargantua/browser/CloudTests.kt)と [フォルダ操作テスト](app/src/androidTest/java/org/gargantua/browser/CloudTreeTests.kt) は一時データとテスト用のプロバイダを使います。
 
@@ -40,5 +42,6 @@ ABI=arm64-v8a
 - [BrowserActivity](app/src/main/java/org/gargantua/browser/BrowserActivity.kt) と [BrowserPanels](app/src/main/java/org/gargantua/browser/BrowserPanels.kt) が OS の画面、戻る操作、プロフィールと設定を所有します。HTTP(S) の外部リンクは `route.open` で処理します。
 - [BrowserModel](app/src/main/java/org/gargantua/browser/BrowserModel.kt) は画面再作成をまたいでセッションを持ち、[EngineSession](app/src/main/java/org/gargantua/browser/EngineSession.kt) が GeckoView の通知をコアへ渡します。プロフィール別の `contextId` とプライベートモードを設定します。保存先はアプリの `noBackupFilesDir/Gargantua/Browser.sqlite3` です。
 - [CoreBridge](app/src/main/java/org/gargantua/browser/CoreBridge.kt) は [JNI](app/src/main/cpp/core_jni.c) と [C ABI](../core/bridge/include/gargantua_core.h) を通して Rust に要求します。Web の通信・描画・ダウンロード本体はこの接続を通りません。同期操作ではキー、暗号化ファイル、確認用のホームを内部接続だけで扱います。
+- [LocalTabs](app/src/main/java/org/gargantua/browser/LocalTabs.kt) はタブ内の移動履歴をメモリに保持します。[LocalFiles](app/src/main/java/org/gargantua/browser/LocalFiles.kt) はアプリの書類フォルダか「フォルダを開く」で選んだ場所を `~` として読み取ります。選択先ではプロバイダーが返す文書 ID を使います。一覧とプレビューは [LocalFileView](app/src/main/java/org/gargantua/browser/LocalFileView.kt) に表示し、長押しで外部アプリに渡すときは対象ファイルの読み取りだけを許可します。
 - [PlatformBroker](app/src/main/java/org/gargantua/browser/PlatformBroker.kt) はシステムのファイル選択と権限ダイアログを扱います。ダウンロードは通常プロフィールで 1 件ずつ処理し、受信後に本人が選んだ保存先にコピーします。保存先の URI を DB に残しません。プロバイダーへの書き込み自体が失敗した場合、OS 側に空または未完成のファイルが残る可能性があります。
 - [端末テスト](app/src/androidTest/java/org/gargantua/browser/BrowserTests.kt) は HTTP のループバック配信、Cookie 分離、戻る操作、画面の再作成、保存中の操作、外部 URL の選択、再起動、メモリ解放後の GET の復帰とフォームの POST が一度だけ送られることを検査します。

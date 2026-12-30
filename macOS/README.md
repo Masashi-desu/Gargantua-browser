@@ -13,13 +13,22 @@ macOS 版は SwiftUI / AppKit の UI で、WebKit と Chromium をプロフィ�
 
 標準エンジンを利用できない構成では、新規タブで今回だけ使うエンジンを選べます。保存していたタブや標準設定を変更しません。切り替えの読み込み中は「切替を中止」で元の画面を維持できます。30 秒以内に候補の読み込みが完了しない場合も元の画面に留まります。
 
+## ローカルファイル
+
+⌘L でアドレス欄にパスを入力します。ローカルタブでは「戻る」の左の「↑」または ⌘↑ で親フォルダへ移動できます。歯車から「グローバル → ローカルファイル」の表示設定を開きます。プライベートタブではこの項目だけが表示されます。Finder での表示やパスのコピーは一覧とプレビューの右クリックメニューから選べます。
+
+[iPhone・iPad と共通の処理](Sources/GargantuaFiles/) がパス、メモリ内の移動履歴、一覧、下部のパンくずを扱います。[Mac の表示](Sources/GargantuaApp/LocalFileBrowserView.swift) は AppKit のテキスト表示と Quick Look を使います。
+
 ## クラウド同期
 
-「設定 → グローバル → クラウド同期」で有効にします。[Apple 共通の UI と同期処理](Sources/GargantuaSync/) は、iCloud Drive、OS の同期フォルダ、HTTPS WebDAV を組み合わせて使えます。初期状態では iCloud Drive が選択され、送受信はオフです。キーと WebDAV のパスワードはキーチェーンで管理します。ホームの共有は別にオンにします。[操作手順と対象データ](../docs/04-data/04-handoff/README.md)を確認してください。
+「設定 → グローバル → クラウド同期」で有効にします。[Apple 共通の UI と同期処理](Sources/GargantuaSync/) は、iCloud Drive、OS の同期フォルダ、HTTPS WebDAV を組み合わせて使えます。初期状態では同期はオフです。クラウド同期をオンにして「QRコードを表示」から端末を追加します。キーと WebDAV のパスワードはキーチェーンで管理します。ホームの共有は別にオンにします。[操作手順と対象データ](../docs/04-data/04-handoff/README.md)を確認してください。
 
-- 通常のプレビュー版と `Gargantua Signed Development` は追加のクラウド権限を必要としません。初回に iCloud Drive の専用フォルダを選び、別端末では同じフォルダと同期キーを使います。
-- 自動で専用コンテナを使うには、[Apple の iCloud 設定](https://developer.apple.com/documentation/xcode/configuring-icloud-services)で Mac と iOS の App ID に同じ `iCloud.org.gargantua.browser` と iCloud Documents を割り当てます。[共有のキーチェーンアクセスグループ](https://developer.apple.com/documentation/security/ksecattraccessgroup)は `$(AppIdentifierPrefix)org.gargantua.browser.sync` です。同じ署名プレフィックスで [権限ファイル](Packaging/Gargantua.iCloud.entitlements) を許可するプロビジョニングが必要です。
-- 署名可能な開発用チームを既存のローカル署名設定に指定し、Xcode では `Gargantua iCloud Development` スキームを使います。専用の `iCloudDebug` 構成が権限ファイルと `GARGANTUA_ICLOUD_CONTAINER` を設定します。iCloud キーチェーンの共有を利用できれば参加済み端末のキーを取得できます。利用できない場合は手動で入力できます。
+[端末間のファイル共有](Sources/GargantuaSync/DeviceSettings.swift) で確認コードを照合します。「自分の端末として登録…」でホーム内の読み書きを次回起動後も許可できます。「一時共有…」では終了までの間、フォルダ単位またはホーム全体で読み取りのみ・読み書きを選べます。読み書きには名前変更・移動・Mac のゴミ箱への移動も含まれます。[接続と共有の手順](../docs/04-data/04-handoff/README.md) を参照してください。
+
+- フォルダ選択なしで iPhone・iPad と同期する開発時は `Gargantua iCloud Development` を使います。アプリ専用の同期ファイルはコンテナ内の `Sync/` に保存します。
+- 自動で専用コンテナを使うには、[Apple の iCloud 設定](https://developer.apple.com/documentation/xcode/configuring-icloud-services)で Mac と iOS の App ID に同じ `iCloud.org.gargantua.browser` と iCloud Documents を割り当てます。キーは端末内のキーチェーンで保管します。 [権限ファイル](Packaging/Gargantua.iCloud.entitlements) を許可するプロビジョニングが必要です。
+- 署名可能な開発用チームを既存のローカル署名設定に指定します。専用の `iCloudDebug` 構成が権限ファイルと `GARGANTUA_ICLOUD_CONTAINER` を設定します。同期先は自動で選択されます。端末の登録には Mac の「クラウド同期 → 端末ごとの同期キー → QRコードを表示」を使います。端末名と確認コードを照合して承認します。登録済みの端末の「キーを削除」は同期をオフにした状態でも使えます。
+- 通常のプレビュー版と `Gargantua Signed Development` はコンテナ権限を要求しません。新規設定では既存の個人用 iCloud Drive を確認できる場合に限り、直下の「Gargantua Sync」を自動で用意します。iPhone・iPad は「別の同期先を使う」でこのフォルダを選び、Mac の QRコードを読み取ります。既存の同期先やアカウントが利用できなくなっても別の場所に切り替えません。
 
 `swift test --filter GargantuaSyncTests` はテスト用のキーストア、一時フォルダと模擬 WebDAV を使います。先に `make rust` で最新のコアを用意してください。
 

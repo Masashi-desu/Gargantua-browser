@@ -9,10 +9,12 @@
 /* Begin PBXBuildFile section */
 		0D2B78AADFF6422F6F8E229B /* Gargantua.icns in Resources */ = {isa = PBXBuildFile; fileRef = 244BB7CB50CC11B0CB450815 /* Gargantua.icns */; };
 		0E1AC58FC828FA2C6854AC1E /* GargantuaSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCB7EC0542EED6ABC505A20B /* GargantuaSettingsView.swift */; };
-		19611C12059902BBE66FD349 /* GargantuaRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 39BCCCE6285F794285D34ECB /* GargantuaRuntime */; };
+		19611C12059902BBE66FD349 /* GargantuaEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 2F26C99E8E72FE6FBB066F2D /* GargantuaEngine */; };
+		1C51A56880836241A9B35260 /* LocalFileBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DB7539A6D29041AD8B1AF53 /* LocalFileBrowserView.swift */; };
 		33D73EBA77DF2FA2319460D6 /* ProfileBookmarkManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DB3C436774F908F302E6516 /* ProfileBookmarkManagerView.swift */; };
-		463E4578F276A6683942CCB6 /* GargantuaExtensions in Frameworks */ = {isa = PBXBuildFile; productRef = E97DD57FFB7E1B09B3FA2911 /* GargantuaExtensions */; };
-		474FB0363E00FA9EB07E78CE /* GargantuaDashboard in Frameworks */ = {isa = PBXBuildFile; productRef = 34DDD9E6833BA858B4765377 /* GargantuaDashboard */; };
+		33E6DD3203C30C5B102E6227 /* GargantuaWorkspace in Frameworks */ = {isa = PBXBuildFile; productRef = 517E7F2E2D819787FC783847 /* GargantuaWorkspace */; };
+		463E4578F276A6683942CCB6 /* GargantuaDashboard in Frameworks */ = {isa = PBXBuildFile; productRef = 34DDD9E6833BA858B4765377 /* GargantuaDashboard */; };
+		474FB0363E00FA9EB07E78CE /* GargantuaAutomation in Frameworks */ = {isa = PBXBuildFile; productRef = D9C81DB922FEF38129F4AE2B /* GargantuaAutomation */; };
 		5A3A1B3AC7F8E94AABF8CE18 /* ManagementSettingsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A22BB38120EE48FDA2F5B7A /* ManagementSettingsViews.swift */; };
 		607A667C5799C567C0BA1328 /* DefaultDashboard in Resources */ = {isa = PBXBuildFile; fileRef = 832E6A00C2B708B9B175A1E8 /* DefaultDashboard */; };
 		65F1D9D4D6FF2A14FCCFE54E /* ProfileChooserViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0395FA5D11CF0517AE288C7 /* ProfileChooserViews.swift */; };
@@ -20,16 +22,16 @@
 		8965C8DD4AFE39EBD856A4FE /* ProfileAppearanceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C402F419B1D90C3750D9A9AD /* ProfileAppearanceViews.swift */; };
 		8DAD9C19049F32E7E762F9B2 /* GargantuaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 041F8EAF59EA62990DD8E9A3 /* GargantuaApp.swift */; };
 		9DE42A688B4AFDBD0CEE2745 /* EngineContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B6355D69523FBDFB129F0DA /* EngineContentView.swift */; };
-		AF5CF575767FA126A76F94B4 /* GargantuaNetworkService in Frameworks */ = {isa = PBXBuildFile; productRef = F0879B65ED2F58ED38A6650F /* GargantuaNetworkService */; };
+		AF5CF575767FA126A76F94B4 /* GargantuaRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 39BCCCE6285F794285D34ECB /* GargantuaRuntime */; };
 		BE258C146BACA4BEDBADFD30 /* BrowserAppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E006B812E35DCC8AD33077A /* BrowserAppModel.swift */; };
 		C1E61279D3A42840B7295F20 /* DatabaseRelationshipDiagram.swift in Sources */ = {isa = PBXBuildFile; fileRef = 845BDEAAB351F178918DB629 /* DatabaseRelationshipDiagram.swift */; };
-		C26F46FA0D98C58F4F604712 /* GargantuaWorkspace in Frameworks */ = {isa = PBXBuildFile; productRef = 517E7F2E2D819787FC783847 /* GargantuaWorkspace */; };
-		CF9EC2C73312BEEE3F285B48 /* GargantuaData in Frameworks */ = {isa = PBXBuildFile; productRef = 0F6E3B7073FA86DCA2EECE5D /* GargantuaData */; };
-		D29C50F5C2FA11C584FCF2F0 /* GargantuaEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 2F26C99E8E72FE6FBB066F2D /* GargantuaEngine */; };
-		E3A2B85D5F16CB0D41710A0A /* GargantuaSync in Frameworks */ = {isa = PBXBuildFile; productRef = 11E98974F2DBEF908324A8DA /* GargantuaSync */; };
-		EA161304D2E0E655EF9C77F4 /* GargantuaAutomation in Frameworks */ = {isa = PBXBuildFile; productRef = D9C81DB922FEF38129F4AE2B /* GargantuaAutomation */; };
+		C26F46FA0D98C58F4F604712 /* GargantuaExtensions in Frameworks */ = {isa = PBXBuildFile; productRef = E97DD57FFB7E1B09B3FA2911 /* GargantuaExtensions */; };
+		CF9EC2C73312BEEE3F285B48 /* GargantuaWebKit in Frameworks */ = {isa = PBXBuildFile; productRef = E16C347CD447D506D31C53B3 /* GargantuaWebKit */; };
+		D29C50F5C2FA11C584FCF2F0 /* GargantuaData in Frameworks */ = {isa = PBXBuildFile; productRef = 0F6E3B7073FA86DCA2EECE5D /* GargantuaData */; };
+		E3A2B85D5F16CB0D41710A0A /* GargantuaFiles in Frameworks */ = {isa = PBXBuildFile; productRef = AD3C8C056EE3C900DAD4B974 /* GargantuaFiles */; };
+		EA161304D2E0E655EF9C77F4 /* GargantuaNetworkService in Frameworks */ = {isa = PBXBuildFile; productRef = F0879B65ED2F58ED38A6650F /* GargantuaNetworkService */; };
 		EBCA2BCB940BABE107E2D641 /* GargantuaCore in Frameworks */ = {isa = PBXBuildFile; productRef = 250318B184EB8B9C73DEDFC5 /* GargantuaCore */; };
-		F2552665D088479AD7C3F882 /* GargantuaWebKit in Frameworks */ = {isa = PBXBuildFile; productRef = E16C347CD447D506D31C53B3 /* GargantuaWebKit */; };
+		F2552665D088479AD7C3F882 /* GargantuaSync in Frameworks */ = {isa = PBXBuildFile; productRef = 11E98974F2DBEF908324A8DA /* GargantuaSync */; };
 		F900727A578F8D60AF7B27A2 /* WorkspaceEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19506FADABFEC639639DBBD3 /* WorkspaceEditorView.swift */; };
 /* End PBXBuildFile section */
 
@@ -61,6 +63,7 @@
 		493320772A5F97226D58F7DB /* verify-custom-cef-conformance.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "verify-custom-cef-conformance.py"; sourceTree = "<group>"; };
 		49C85302490C5C4C3F2BFE81 /* GargantuaCEFBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GargantuaCEFBridge.h; sourceTree = "<group>"; };
 		4D856034036332FAB0EDAEC7 /* project.yml */ = {isa = PBXFileReference; lastKnownFileType = text.yaml; path = project.yml; sourceTree = "<group>"; };
+		4DB7539A6D29041AD8B1AF53 /* LocalFileBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalFileBrowserView.swift; sourceTree = "<group>"; };
 		553DE4F5B6849FE8667FF795 /* brand-cef-keychain.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "brand-cef-keychain.sh"; sourceTree = "<group>"; };
 		56793190B8C478A59814A7CF /* verify-cef-artifact-manifest.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "verify-cef-artifact-manifest.py"; sourceTree = "<group>"; };
 		5AB6E844CC7D1BBAFB64760B /* build-custom-cef.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-custom-cef.sh"; sourceTree = "<group>"; };
@@ -129,16 +132,17 @@
 			buildActionMask = 2147483647;
 			files = (
 				EBCA2BCB940BABE107E2D641 /* GargantuaCore in Frameworks */,
-				E3A2B85D5F16CB0D41710A0A /* GargantuaSync in Frameworks */,
-				F2552665D088479AD7C3F882 /* GargantuaWebKit in Frameworks */,
-				CF9EC2C73312BEEE3F285B48 /* GargantuaData in Frameworks */,
-				D29C50F5C2FA11C584FCF2F0 /* GargantuaEngine in Frameworks */,
-				19611C12059902BBE66FD349 /* GargantuaRuntime in Frameworks */,
-				AF5CF575767FA126A76F94B4 /* GargantuaNetworkService in Frameworks */,
-				EA161304D2E0E655EF9C77F4 /* GargantuaAutomation in Frameworks */,
-				474FB0363E00FA9EB07E78CE /* GargantuaDashboard in Frameworks */,
-				463E4578F276A6683942CCB6 /* GargantuaExtensions in Frameworks */,
-				C26F46FA0D98C58F4F604712 /* GargantuaWorkspace in Frameworks */,
+				E3A2B85D5F16CB0D41710A0A /* GargantuaFiles in Frameworks */,
+				F2552665D088479AD7C3F882 /* GargantuaSync in Frameworks */,
+				CF9EC2C73312BEEE3F285B48 /* GargantuaWebKit in Frameworks */,
+				D29C50F5C2FA11C584FCF2F0 /* GargantuaData in Frameworks */,
+				19611C12059902BBE66FD349 /* GargantuaEngine in Frameworks */,
+				AF5CF575767FA126A76F94B4 /* GargantuaRuntime in Frameworks */,
+				EA161304D2E0E655EF9C77F4 /* GargantuaNetworkService in Frameworks */,
+				474FB0363E00FA9EB07E78CE /* GargantuaAutomation in Frameworks */,
+				463E4578F276A6683942CCB6 /* GargantuaDashboard in Frameworks */,
+				C26F46FA0D98C58F4F604712 /* GargantuaExtensions in Frameworks */,
+				33E6DD3203C30C5B102E6227 /* GargantuaWorkspace in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -155,6 +159,7 @@
 				1B6355D69523FBDFB129F0DA /* EngineContentView.swift */,
 				041F8EAF59EA62990DD8E9A3 /* GargantuaApp.swift */,
 				FCB7EC0542EED6ABC505A20B /* GargantuaSettingsView.swift */,
+				4DB7539A6D29041AD8B1AF53 /* LocalFileBrowserView.swift */,
 				7A22BB38120EE48FDA2F5B7A /* ManagementSettingsViews.swift */,
 				C402F419B1D90C3750D9A9AD /* ProfileAppearanceViews.swift */,
 				8DB3C436774F908F302E6516 /* ProfileBookmarkManagerView.swift */,
@@ -362,6 +367,7 @@
 			name = Gargantua;
 			packageProductDependencies = (
 				250318B184EB8B9C73DEDFC5 /* GargantuaCore */,
+				AD3C8C056EE3C900DAD4B974 /* GargantuaFiles */,
 				11E98974F2DBEF908324A8DA /* GargantuaSync */,
 				E16C347CD447D506D31C53B3 /* GargantuaWebKit */,
 				0F6E3B7073FA86DCA2EECE5D /* GargantuaData */,
@@ -474,6 +480,7 @@
 				9DE42A688B4AFDBD0CEE2745 /* EngineContentView.swift in Sources */,
 				8DAD9C19049F32E7E762F9B2 /* GargantuaApp.swift in Sources */,
 				0E1AC58FC828FA2C6854AC1E /* GargantuaSettingsView.swift in Sources */,
+				1C51A56880836241A9B35260 /* LocalFileBrowserView.swift in Sources */,
 				5A3A1B3AC7F8E94AABF8CE18 /* ManagementSettingsViews.swift in Sources */,
 				8965C8DD4AFE39EBD856A4FE /* ProfileAppearanceViews.swift in Sources */,
 				33D73EBA77DF2FA2319460D6 /* ProfileBookmarkManagerView.swift in Sources */,
@@ -921,6 +928,10 @@
 		517E7F2E2D819787FC783847 /* GargantuaWorkspace */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = GargantuaWorkspace;
+		};
+		AD3C8C056EE3C900DAD4B974 /* GargantuaFiles */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = GargantuaFiles;
 		};
 		D9C81DB922FEF38129F4AE2B /* GargantuaAutomation */ = {
 			isa = XCSwiftPackageProductDependency;

@@ -6,6 +6,9 @@ import androidx.core.net.toUri
 import android.text.InputType
 import android.text.format.Formatter
 import android.widget.EditText
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 internal class BrowserPanels(private val owner: BrowserActivity, private val model: BrowserModel) {
@@ -44,9 +47,11 @@ internal class BrowserPanels(private val owner: BrowserActivity, private val mod
     fun menu() {
         val profile = model.profile
         val active = model.active ?: return
-        val url = active.committed
+        val url = active.committed.takeIf { model.files.path == null }
         choose(profile.name, buildList {
             add(Action("新しいタブ") { model.submit { newTab() } })
+            add(Action("フォルダを開く") { owner.chooseLocalFolder() })
+            if (!profile.privateMode) add(Action("ほかの端末のファイル") { devices() })
             add(Action("このタブを閉じる") { model.submit { closeTab(active.tab.id) } })
             add(Action("プロフィール") { profiles() })
             if (!profile.privateMode) add(Action("プライベートで開く") { model.submit { createProfile("プライベート", true) } })
@@ -101,9 +106,8 @@ internal class BrowserPanels(private val owner: BrowserActivity, private val mod
         choose("タブ  ·  " + model.profile.name, buildList {
             add(Action("＋  新しいタブ") { model.submit { newTab() } })
             model.tabs.forEach { tab ->
-                add(Action((if (active.id == tab.id) "✓  " else "") + tab.title.ifBlank {
-                    tab.url ?: "新しいタブ"
-                }.take(96)) { model.submit { selectTab(tab.id) } })
+                val title = model.files.location(tab.id)?.item?.name ?: tab.title.ifBlank { tab.url ?: "新しいタブ" }
+                add(Action((if (active.id == tab.id) "✓  " else "") + title.take(96)) { model.submit { selectTab(tab.id) } })
             }
             if (!model.profile.privateMode && model.cloud.options.enabled) {
                 add(Action("ほかの端末のタブ") { owner.cloudPanel.show() })
@@ -162,10 +166,64 @@ internal class BrowserPanels(private val owner: BrowserActivity, private val mod
         })
     }
 
-    private fun settings() {
+    fun devices() {
+        if (!model.ready || model.profile.privateMode) return
+        val state = model.cloud.devices
+        if (!state.enabled) {
+            current = dialog("ほかの端末のファイル")
+                .setMessage("「クラウド同期」でこの端末を PC に登録し、両端末で「端末間のファイル共有」をオンにしてください。")
+                .setPositiveButton("クラウド同期") { _, _ -> owner.cloudPanel.show() }
+                .setNegativeButton("閉じる", null).show()
+            return
+        }
+        choose("ほかの端末のファイル", buildList {
+            state.peers.forEach { computer ->
+                val routes = computer.routes.ifEmpty { "共有待ち" }
+                add(Action(computer.name + "　" + routes + "\n" + computer.id) {
+                    owner.withNetworkPermission { connect(computer) }
+                })
+            }
+            add(Action("今すぐ同期") { model.cloud.synchronize(); owner.cloudPanel.show() })
+            add(Action("共有設定と確認コード\n" + state.code) { owner.cloudPanel.show() })
+        })
+    }
+
+    private fun connect(computer: Computer) {
+        val tab = model.active?.tab?.id ?: return
+        val progress = dialog(computer.name).setMessage("PC に接続中…")
+            .setNegativeButton("キャンセル", null).show()
+        current = progress
+        val worker = owner.lifecycleScope.launch {
+            try {
+                val response = model.cloud.deviceClient.fetch(computer.id)
+                if (current !== progress || model.profile.privateMode || model.active?.tab?.id != tab) return@launch
+                progress.setOnDismissListener(null)
+                choose(computer.name + " · " + response.network, response.entries.map { item ->
+                    val name = item.getString("name")
+                    val writable = item.optBoolean("writable")
+                    val folder = DeviceFolder(computer.id, item.getString("share"), computer.name + " / " + name, writable)
+                    Action(name + if (writable) "　読み書き" else "　読み取りのみ") { model.submit { if (active?.tab?.id == tab) files.open(folder.root(), true) } }
+                }, "PC で自分の端末として登録するか、一時共有を選んでください。")
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (e: Exception) {
+                if (current !== progress) return@launch
+                progress.setOnDismissListener(null)
+                current = dialog(computer.name).setMessage(e.message ?: "接続できません。")
+                    .setPositiveButton("再接続") { _, _ -> owner.withNetworkPermission { connect(computer) } }
+                    .setNegativeButton("戻る") { _, _ -> devices() }.show()
+            }
+        }
+        progress.setOnDismissListener { worker.cancel() }
+    }
+
+    fun settings() {
         val p = model.profile
         val js = p.settings.optJSONObject("settings")?.optBoolean("javascript", true) ?: true
         choose("設定  ·  " + p.name, buildList {
+            add(Action((if (model.showsHidden) "✓  " else "") + "隠しファイルを表示") {
+                model.showsHidden = !model.showsHidden
+                settings()
+            })
             add(Action("プロフィール名を変更") {
                 input("名前を変更", "名前", p.name) { model.submit { updateProfile(p.id, name = it) } }
             })

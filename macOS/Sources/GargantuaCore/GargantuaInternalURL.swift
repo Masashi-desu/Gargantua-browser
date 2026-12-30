@@ -18,6 +18,7 @@ public enum InternalSettingsPage: String, CaseIterable, Codable, Hashable, Senda
     case database
     case workspace
     case extensions
+    case files
     case routing
     case automation
     case sync

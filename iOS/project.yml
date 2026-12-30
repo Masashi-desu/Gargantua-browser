@@ -45,6 +45,8 @@ targets:
       - package: GargantuaPackage
         product: GargantuaCore
       - package: GargantuaPackage
+        product: GargantuaFiles
+      - package: GargantuaPackage
         product: GargantuaSync
       - package: GargantuaPackage
         product: GargantuaWebKit
@@ -65,6 +67,16 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.gargantua.browser.mobile.tests
         GENERATE_INFOPLIST_FILE: YES
+    postBuildScripts:
+      - name: Prepare paired sync test data
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          cd "$SRCROOT/.."
+          export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+          unset IPHONEOS_DEPLOYMENT_TARGET
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          cargo run --locked --quiet -p gargantua-runtime --example mobile_sync_fixture -- "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 schemes:
   GargantuaMobile:
     build:

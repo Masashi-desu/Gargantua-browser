@@ -3,8 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>GargantuaICloudContainer</key><string>$(GARGANTUA_ICLOUD_CONTAINER)</string>
-  <key>GargantuaSyncGroup</key><string>$(AppIdentifierPrefix)org.gargantua.browser.sync</string>
-  <key>GargantuaSyncTeam</key><string>$(DEVELOPMENT_TEAM)</string>
   <key>NSUbiquitousContainers</key>
   <dict>
     <key>iCloud.org.gargantua.browser</key>
@@ -49,7 +47,8 @@
   </array>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
-  <key>NSCameraUsageDescription</key><string>許可したサイトでビデオ通話などにカメラを使用します。</string>
+  <key>NSLocalNetworkUsageDescription</key><string>LAN または VPN 経由で、許可した端末との間で共有ファイルを読み書きするために使用します。</string>
+  <key>NSCameraUsageDescription</key><string>PC に表示した端末登録用の QRコードを読み取るときと、許可したサイトでビデオ通話などをするときにカメラを使用します。</string>
   <key>NSMicrophoneUsageDescription</key><string>許可したサイトで音声通話などにマイクを使用します。</string>
 </dict>
 </plist>

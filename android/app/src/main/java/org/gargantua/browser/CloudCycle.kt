@@ -11,7 +11,8 @@ import java.io.InputStream
 import java.security.MessageDigest
 
 internal const val CLOUD_LIMIT = 20 * 1024 * 1024
-internal val syncName = Regex("gargantua-[a-f0-9]{32}-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\\.gcs")
+internal val syncName = Regex("gargantua-[a-f0-9]{32}-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\\.(?:gcs|gfd)")
+internal fun cloudLimit(name: String) = if (name.endsWith(".gfd")) 16 * 1024 else CLOUD_LIMIT
 internal fun InputStream.bounded(limit: Int = CLOUD_LIMIT): ByteArray {
     val output = ByteArrayOutputStream()
     val buffer = ByteArray(32768)
@@ -52,10 +53,18 @@ internal fun CloudSettings.params() = fields(
 internal class CloudReceipt(val signature: CloudSignature, val version: String)
 internal typealias CloudReceipts = Map<String, Map<String, CloudReceipt>>
 
+internal class CloudRegistration(client: JSONObject) {
+    val code = client.getString("code").uppercase().chunked(4).joinToString(" ")
+    enum class Status { PENDING, APPROVED, REJECTED, REVOKED, EXPIRED }
+    val status = Status.valueOf(client.getString("status").uppercase())
+    val ended get() = status == Status.REVOKED || status == Status.REJECTED
+    val waiting get() = status == Status.PENDING
+}
+
 internal class CloudCycle(private val core: CoreBridge, private val open: (CloudTarget) -> CloudTransport) {
-    private class Ready(val id: String, val transport: CloudTransport, val own: CloudReceipt?)
+    private class Ready(val id: String, val transport: CloudTransport, val own: CloudReceipt?, val cards: Set<String>)
     class Result(val issues: Map<String, String>, val successful: Set<String>, val changed: Boolean,
-                 val library: JSONObject, val receipts: CloudReceipts)
+                 val library: JSONObject, val receipts: CloudReceipts, val deviceIssue: String?)
 
     suspend fun run(options: CloudSettings, previous: CloudReceipts = emptyMap()): Result = withContext(Dispatchers.IO) {
         require(options.enabled && options.targets.isNotEmpty())
@@ -68,13 +77,31 @@ internal class CloudCycle(private val core: CoreBridge, private val open: (Cloud
         val receipts = mutableMapOf<String, MutableMap<String, CloudReceipt>>()
         val success = mutableSetOf<String>()
         var changed = false
+        val client = core.command("sync.pair.status", "key" to options.key).getJSONObject("client")
+        val providers = mutableMapOf<String, Pair<CloudTransport, List<String>>>()
+        // Read every provider's decision before importing any browsing data.
+        // A stale approval must not override a revocation on another provider.
         for (target in options.targets) {
             currentCoroutineContext().ensureActive()
             try {
                 val provider = open(target)
-                val available = provider.list().filter(syncName::matches)
+                val all = provider.list().filter(syncName::matches)
+                val state = registration(options, client, provider, all)
+                if (state.ended) { providers.clear(); break }
+                if (state.status != CloudRegistration.Status.APPROVED) continue
+                providers[target.id] = provider to all
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                issues[target.id] = cloudError(e)
+            }
+        }
+        for (target in options.targets) {
+            currentCoroutineContext().ensureActive()
+            val (provider, all) = providers[target.id] ?: continue
+            try {
+                val available = all.filter { it.endsWith(".gcs") }
+                val cards = all.filter { it.endsWith(".gfd") && it.startsWith(prefix) }.toSet()
                 val names = available.filter { it.startsWith(prefix) }.toSortedSet()
-                if (names.isEmpty() && available.isNotEmpty()) throw CloudIssue("別の端末の同期キーを入力してください。")
                 if (names.size > 64 || (names.size == 64 && filename !in names)) {
                     throw CloudIssue("同期ファイルが多すぎます。専用フォルダを使用してください。")
                 }
@@ -102,7 +129,7 @@ internal class CloudCycle(private val core: CoreBridge, private val open: (Cloud
                     checked[name] = CloudReceipt(signature, versions.getValue(fingerprint))
                 }
                 receipts[target.id] = checked
-                ready.add(Ready(target.id, provider, checked[filename]))
+                ready.add(Ready(target.id, provider, checked[filename], cards))
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 issues[target.id] = cloudError(e)
@@ -133,6 +160,56 @@ internal class CloudCycle(private val core: CoreBridge, private val open: (Cloud
                 for (target in ready) issues[target.id] = cloudError(e)
             }
         }
-        Result(issues, success, changed, core.call("sync.library", options.params()) as JSONObject, receipts)
+        var deviceIssue: String? = null
+        if (identity.optBoolean("fileExchange")) {
+            for (target in ready.filter { it.id in success }) {
+                try { exchange(target, options, filename.removeSuffix(".gcs") + ".gfd") }
+                catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    deviceIssue = cloudError(e)
+                }
+            }
+        }
+        Result(issues, success, changed, core.call("sync.library", options.params()) as JSONObject, receipts, deviceIssue)
+    }
+
+    private suspend fun registration(options: CloudSettings, client: JSONObject, provider: CloudTransport,
+                                     names: List<String>): CloudRegistration {
+        val state = CloudRegistration(client)
+        if (state.ended) return state
+        val request = client.getJSONObject("request")
+        val name = request.getString("fileName")
+        require(syncName.matches(name) && name.endsWith(".gfd"))
+        val body = request.getString("payload")
+        if (name in names) {
+            val file = provider.read(name)
+            require(file.bytes.size <= cloudLimit(name))
+            val response = String(file.bytes, Charsets.UTF_8)
+            if (body != response) {
+                val result = core.command("sync.pair.check", "key" to options.key, "fileName" to name, "payload" to response)
+                return CloudRegistration(result.getJSONObject("client"))
+            }
+        } else if (state.waiting) {
+            currentCoroutineContext().ensureActive()
+            provider.write(name, body.toByteArray(), null)
+        }
+        return state
+    }
+
+    private suspend fun exchange(target: Ready, options: CloudSettings, own: String) {
+        require(target.cards.size < 64 || (target.cards.size == 64 && own in target.cards))
+        val cards = JSONArray()
+        var previous: CloudSignature? = null
+        for (name in target.cards) {
+            currentCoroutineContext().ensureActive()
+            val file = target.transport.read(name)
+            require(file.bytes.size <= cloudLimit(name))
+            cards.put(fields("fileName" to name, "payload" to String(file.bytes, Charsets.UTF_8)))
+            if (name == own) previous = file.signature
+        }
+        val result = core.call("sync.files.exchange", options.params().put("files", cards)) as JSONObject
+        require(result.getString("fileName") == own)
+        currentCoroutineContext().ensureActive()
+        result.text("payload")?.let { target.transport.write(own, it.toByteArray(), previous) }
     }
 }
