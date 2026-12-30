@@ -38,11 +38,26 @@ pid=
 owned() {
     adb -s "$ANDROID_SERIAL" emu avd name </dev/null 2>/dev/null | tr -d '\r' | grep -Fxq "$NAME"
 }
+emulator_running() {
+    # Only signal the child started below, even if its PID gets reused.
+    [ -n "$pid" ] && [ "$(ps -p "$pid" -o ppid= 2>/dev/null | tr -d '[:space:]')" = "$$" ]
+}
 cleanup() {
-    if [ -n "$pid" ]; then
-        if owned; then adb -s "$ANDROID_SERIAL" emu kill || true; fi
-        kill "$pid" 2>/dev/null || true
-        wait "$pid" || true
+    if emulator_running; then
+        if ! owned || ! adb -s "$ANDROID_SERIAL" emu kill; then
+            if emulator_running; then kill "$pid" 2>/dev/null || true; fi
+        fi
+        # QEMU can acknowledge shutdown and then hang on headless runners.
+        remaining=15
+        while [ "$remaining" -gt 0 ] && emulator_running; do
+            sleep 1
+            remaining=$((remaining - 1))
+        done
+        if emulator_running; then
+            echo "Stopping unresponsive test emulator $NAME" >&2
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
+        wait "$pid" 2>/dev/null || true
     fi
     rm -rf "$TEMP"
 }
