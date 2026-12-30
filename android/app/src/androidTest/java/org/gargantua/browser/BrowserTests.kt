@@ -1,5 +1,6 @@
 package org.gargantua.browser
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.content.ComponentCallbacks2
 import android.net.Uri
@@ -295,23 +296,34 @@ class BrowserTests {
     private fun ActivityScenario<BrowserActivity>.assertFileMenuOnLongPress(name: String) {
         val runner = InstrumentationRegistry.getInstrumentation()
         val ui = runner.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val target = runner.targetContext.packageName
+        val info = checkNotNull(ui.serviceInfo)
+        val originalFlags = info.flags
+        // A system overlay can take focus while the list or its popup is visible.
+        info.flags = originalFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        ui.serviceInfo = info
         fun find(label: String): AccessibilityNodeInfo {
-            val limit = SystemClock.elapsedRealtime() + 8_000
+            val limit = SystemClock.elapsedRealtime() + 20_000
             while (SystemClock.elapsedRealtime() < limit) {
-                val matches = ui.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)
-                matches?.firstOrNull {
-                    it.packageName == runner.targetContext.packageName && it.isVisibleToUser && it.text?.toString() == label
-                }?.let { return it }
+                for (window in ui.windows) {
+                    val root = window.root ?: continue
+                    if (root.packageName != target) continue
+                    root.findAccessibilityNodeInfosByText(label).firstOrNull {
+                        it.packageName == target && it.isVisibleToUser && it.text?.toString() == label
+                    }?.let { return it }
+                }
                 SystemClock.sleep(80)
             }
-            error("Missing file action or row: $label")
+            error("Missing file action or row: $label, active package: ${ui.rootInActiveWindow?.packageName}")
         }
-        var node = find(name)
-        while (!node.isLongClickable) node = checkNotNull(node.parent)
-        check(node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
         try {
+            var node = find(name)
+            while (!node.isLongClickable) node = checkNotNull(node.parent)
+            check(node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
             find("ほかのアプリで開く")
         } finally {
+            info.flags = originalFlags
+            ui.serviceInfo = info
             onActivity { it.closeContextMenu() }
         }
     }

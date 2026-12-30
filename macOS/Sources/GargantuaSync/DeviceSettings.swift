@@ -10,7 +10,7 @@ struct DeviceSettings: View {
 
     var body: some View {
         Section {
-            Toggle(isOn: Binding(get: { state.enabled }, set: toggle)) {
+            Toggle(isOn: Binding(get: { state.enabled }, set: { toggle($0) })) {
                 Label("端末間のファイル共有", systemImage: "folder.badge.person.crop")
             }
             .disabled(sync.editingDevices || sync.preparingFileSharing)

@@ -77,9 +77,9 @@ struct Listing {
   bool file = false;
   std::optional<size_t> count;
 
-  std::string Link(const fs::path& path, bool file = false) {
+  std::string Link(const fs::path& path, bool target_is_file = false) {
     auto token = std::string(kRoot) + std::to_string(links.size());
-    links.emplace(token, Target{Utf8(path), file});
+    links.emplace(token, Target{Utf8(path), target_is_file});
     return token;
   }
 

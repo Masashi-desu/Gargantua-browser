@@ -32,7 +32,7 @@ Ubuntu 24.04 の例です。専用環境でのみシステムインストール�
 
 ```sh
 sudo apt-get install build-essential cmake ninja-build python3 libgtk-3-dev libsecret-1-dev pkg-config libx11-dev \
-  libnss3 libasound2t64 libgbm1 libxss1 libxtst6 apparmor xvfb xauth xdotool dbus-x11 gnome-keyring fonts-noto-cjk
+  libnss3 libasound2t64 libgbm1 libxss1 libxtst6 apparmor xvfb xauth xdotool xclip dbus-x11 gnome-keyring fonts-noto-cjk
 cmake -S desktop -B desktop/build -G Ninja
 cmake --build desktop/build --parallel 4
 sudo cmake --install desktop/build --prefix /opt/gargantua

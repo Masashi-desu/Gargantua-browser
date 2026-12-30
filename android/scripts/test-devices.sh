@@ -79,6 +79,9 @@ device() {
     adb -s "$ANDROID_SERIAL" "$@" </dev/null
 }
 suite() {
+    # The accessibility test needs a visible activity on this disposable AVD.
+    device shell input keyevent KEYCODE_WAKEUP
+    device shell wm dismiss-keyguard
     device shell wm size
     device shell wm density
     device shell am instrument -w org.gargantua.browser.test/androidx.test.runner.AndroidJUnitRunner > "$TEMP/tests"

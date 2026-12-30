@@ -186,6 +186,22 @@ def windows_close_own_window(pid: int) -> bool:
     return any(closed)
 
 
+def wait_local_text(expected, *, absent=None):
+    # The native window title changes before the isolated CEF view has loaded.
+    # Read the actual selection on the disposable Xvfb display, discarding any
+    # previous copy even when navigating back to the same directory.
+    clipboard = ["xclip", "-selection", "clipboard"]
+    subprocess.run([*clipboard, "-in"], input=b"", check=True)
+
+    def rendered():
+        xdo("key", "--clearmodifiers", "--delay", "30", "ctrl+a", "ctrl+c")
+        result = subprocess.run([*clipboard, "-out"], capture_output=True, text=True, timeout=2)
+        return expected in result.stdout and (absent is None or absent not in result.stdout)
+
+    wait_for("local view containing " + expected, rendered)
+    key("ctrl+Home")
+
+
 def local_files(root, base):
     with tempfile.TemporaryDirectory(prefix="local docs-") as folder:
         directory = Path(folder)
@@ -194,14 +210,15 @@ def local_files(root, base):
         hidden = directory / ".Hidden"
         hidden.mkdir()
         document = child / "display #1.html"
-        document.write_text(f'<img src="{base}/from-local-file"><script>location="{base}/from-local-file"</script>')
+        source = f'<img src="{base}/from-local-file"><script>location="{base}/from-local-file"</script>'
+        document.write_text(source)
         original = rows(root, "tabs")
         history = rows(root, "history")
         navigate(folder)
         focus(directory.name)
         # The listing begins immediately below the navigation bar. Its first
         # focusable item is the first visible folder, before the footer links.
-        time.sleep(0.8)
+        wait_local_text(child.name, absent=hidden.name)
         xdo("key", "--delay", "90", "Tab", "Return")
         focus(child.name)
         key("alt+Up")
@@ -209,12 +226,15 @@ def local_files(root, base):
         # In local tabs Settings follows the address field, where the star
         # normally sits. The setting must refresh this directory in place.
         for enabled in ("1", "0"):
-            time.sleep(0.5)
+            wait_local_text(child.name)
             key("ctrl+l")
             xdo("key", "--delay", "120", "Tab", "Return", "Home", "Return")
             pref = root / "ShowHiddenFiles"
             wait_for("local file preference", lambda: pref.is_file() and pref.read_text() == enabled)
-            time.sleep(0.6)
+            if enabled == "1":
+                wait_local_text(hidden.name)
+            else:
+                wait_local_text(child.name, absent=hidden.name)
             xdo("key", "--delay", "90", "Tab", "Return")
             focus(hidden.name if enabled == "1" else child.name)
             key("alt+Left")
@@ -223,7 +243,7 @@ def local_files(root, base):
         focus(child.name)
         navigate("./display #1.html")
         focus(document.name)
-        time.sleep(0.8)
+        wait_local_text(source)
         navigate(document.as_uri())
         focus(document.name)
         key("ctrl+d")
