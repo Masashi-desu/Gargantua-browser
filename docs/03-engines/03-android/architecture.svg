@@ -1,73 +1,77 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 480" width="880" height="480" role="img" aria-labelledby="title desc" xml:lang="ja">
+<svg id="light" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 480" width="880" height="480" role="img" aria-labelledby="title desc" xml:lang="ja">
   <title id="title">Android の画面とセッションを分ける</title>
   <desc id="desc">矢印は利用側から依存先を指します。Android シェル → Kotlin バインディング（論理タブの復元）。Android シェル → 描画ブリッジ（表示面の再接続）。Kotlin バインディング → Rust コア（タブとセッションの照会）。描画ブリッジ → GeckoView（新しい表示世代を指定）。</desc>
-  <defs>
+  <defs id="dark">
+    <style id="palette">
+      @media screen and (prefers-color-scheme: dark) { :root:not(:target) { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e } }
+      #dark:target, #dark:target ~ * { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e }
+    </style>
     <style>text{font-family:"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif}path{stroke-linecap:round;stroke-linejoin:round}</style>
-    <marker id="depend" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M1 1 11 6 1 11" stroke="#505d79" stroke-width="2.2" fill="none"/></marker>
-    <pattern id="grid" patternUnits="userSpaceOnUse" width="16" height="16"><circle cx="1" cy="1" r=".9" fill="#e1e5f2"/></pattern>
+    <marker id="depend" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M1 1 11 6 1 11" stroke="var(--muted,#635d59)" stroke-width="2.2" fill="none"/></marker>
+    <pattern id="grid" patternUnits="userSpaceOnUse" width="16" height="16"><circle cx="1" cy="1" r=".9" fill="var(--line,#21160922)"/></pattern>
   </defs>
-  <rect x="0" y="0" width="880" height="480" rx="14" fill="#f8f9fd" stroke="none"/>
+  <rect x="0" y="0" width="880" height="480" rx="14" fill="var(--paper,#faf9f7)" stroke="none"/>
   <rect x="0" y="58" width="880" height="422" rx="14" fill="url(#grid)" stroke="none"/>
   <g id="legend">
-    <text id="t17" x="28" y="40" font-size="22" font-weight="600" fill="#202745" text-anchor="start">Android の画面とセッションを分ける</text>
-    <text id="t15" x="618" y="38" font-size="16" font-weight="500" fill="#505d79" text-anchor="middle">利用側</text>
-    <path d="M652 32H697" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
-    <text id="t16" x="738" y="38" font-size="16" font-weight="500" fill="#505d79" text-anchor="middle">依存先</text>
+    <text id="t17" x="28" y="40" font-size="22" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">Android の画面とセッションを分ける</text>
+    <text id="t15" x="618" y="38" font-size="16" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">利用側</text>
+    <path d="M652 32H697" fill="none" stroke="var(--muted,#635d59)" stroke-width="2" marker-end="url(#depend)"/>
+    <text id="t16" x="738" y="38" font-size="16" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">依存先</text>
   </g>
   <g id="module-1-1">
-    <rect x="78" y="68" width="724" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
-    <rect x="104" y="90" width="40" height="40" rx="10" fill="#e9f1ff" stroke="none"/>
-    <path transform="translate(112 98)" d="M2 4h20v16H2zM2 9h20M8 9v11M5 6.5h.2" stroke="#325cb8" stroke-width="1.8" fill="none"/>
-    <text id="t1" x="160" y="118" font-size="22" font-weight="600" fill="#202745" text-anchor="start">Android シェル</text>
-    <path d="M415 91v38" fill="none" stroke="#e3e6f0" stroke-width="2"/>
-    <text id="t2" x="438" y="117" font-size="18" font-weight="400" fill="#505d79" text-anchor="start">画面の再作成・戻る・入力</text>
+    <rect x="78" y="68" width="724" height="84" rx="14" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <rect x="104" y="90" width="40" height="40" rx="10" fill="var(--hover,#4428140c)" stroke="none"/>
+    <path transform="translate(112 98)" d="M2 4h20v16H2zM2 9h20M8 9v11M5 6.5h.2" stroke="var(--muted,#635d59)" stroke-width="1.8" fill="none"/>
+    <text id="t1" x="160" y="118" font-size="22" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">Android シェル</text>
+    <path d="M415 91v38" fill="none" stroke="var(--edge,#d5d0ca)" stroke-width="2"/>
+    <text id="t2" x="438" y="117" font-size="18" font-weight="400" fill="var(--muted,#635d59)" text-anchor="start">画面の再作成・戻る・入力</text>
   </g>
   <g id="dependency-1-1">
-    <path d="M227.5 153v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
-    <rect x="155" y="167" width="145" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
-    <text id="t3" x="227.5" y="188" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">論理タブの復元</text>
+    <path d="M227.5 153v62" fill="none" stroke="var(--muted,#635d59)" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="155" y="167" width="145" height="30" rx="8" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t3" x="227.5" y="188" font-size="17.5" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">論理タブの復元</text>
   </g>
   <g id="dependency-1-2">
-    <path d="M652.5 153v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
-    <rect x="580" y="167" width="145" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
-    <text id="t4" x="652.5" y="188" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">表示面の再接続</text>
+    <path d="M652.5 153v62" fill="none" stroke="var(--muted,#635d59)" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="580" y="167" width="145" height="30" rx="8" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t4" x="652.5" y="188" font-size="17.5" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">表示面の再接続</text>
   </g>
   <g id="module-2-1">
-    <rect x="24" y="220" width="407" height="84" rx="14" fill="#5947bd" stroke="#5947bd" stroke-width="1.5"/>
-    <rect x="41" y="242" width="40" height="40" rx="10" fill="#7464ce" stroke="none"/>
-    <path transform="translate(49 250)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="#ffffff" stroke-width="1.8" fill="none"/>
-    <text id="t5" x="94" y="256" font-size="20" font-weight="600" fill="#ffffff" text-anchor="start">Kotlin バインディング</text>
-    <text id="t6" x="94" y="282" font-size="16.5" font-weight="400" fill="#f1efff" text-anchor="start">FFI でコマンドと状態を変換</text>
+    <rect x="24" y="220" width="407" height="84" rx="14" fill="var(--brand,#8b441b)" stroke="var(--brand,#8b441b)" stroke-width="1.5"/>
+    <rect x="41" y="242" width="40" height="40" rx="10" fill="var(--line,#21160922)" stroke="none"/>
+    <path transform="translate(49 250)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="var(--paper,#faf9f7)" stroke-width="1.8" fill="none"/>
+    <text id="t5" x="94" y="256" font-size="20" font-weight="600" fill="var(--paper,#faf9f7)" text-anchor="start">Kotlin バインディング</text>
+    <text id="t6" x="94" y="282" font-size="16.5" font-weight="400" fill="var(--paper,#faf9f7)" text-anchor="start">FFI でコマンドと状態を変換</text>
   </g>
   <g id="module-2-2">
-    <rect x="449" y="220" width="407" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
-    <rect x="466" y="242" width="40" height="40" rx="10" fill="#eee9ff" stroke="none"/>
-    <path transform="translate(474 250)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="#6345be" stroke-width="1.8" fill="none"/>
-    <text id="t7" x="519" y="256" font-size="20" font-weight="600" fill="#202745" text-anchor="start">描画ブリッジ</text>
-    <text id="t8" x="519" y="282" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">画面の寿命に合わせて参照を更新</text>
+    <rect x="449" y="220" width="407" height="84" rx="14" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <rect x="466" y="242" width="40" height="40" rx="10" fill="var(--selected,#d47e3124)" stroke="none"/>
+    <path transform="translate(474 250)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="var(--brand,#8b441b)" stroke-width="1.8" fill="none"/>
+    <text id="t7" x="519" y="256" font-size="20" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">描画ブリッジ</text>
+    <text id="t8" x="519" y="282" font-size="16.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="start">画面の寿命に合わせて参照を更新</text>
   </g>
   <g id="dependency-2-1">
-    <path d="M227.5 305v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
-    <rect x="120" y="319" width="215" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
-    <text id="t9" x="227.5" y="340" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">タブとセッションの照会</text>
+    <path d="M227.5 305v62" fill="none" stroke="var(--muted,#635d59)" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="120" y="319" width="215" height="30" rx="8" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t9" x="227.5" y="340" font-size="17.5" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">タブとセッションの照会</text>
   </g>
   <g id="dependency-2-2">
-    <path d="M652.5 305v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
-    <rect x="554" y="319" width="197" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
-    <text id="t10" x="652.5" y="340" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">新しい表示世代を指定</text>
+    <path d="M652.5 305v62" fill="none" stroke="var(--muted,#635d59)" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="554" y="319" width="197" height="30" rx="8" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t10" x="652.5" y="340" font-size="17.5" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">新しい表示世代を指定</text>
   </g>
   <g id="module-3-1">
-    <rect x="24" y="372" width="407" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
-    <rect x="41" y="394" width="40" height="40" rx="10" fill="#edeaff" stroke="none"/>
-    <path transform="translate(49 402)" d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" stroke="#5744bd" stroke-width="1.8" fill="none"/>
-    <text id="t11" x="94" y="408" font-size="20" font-weight="600" fill="#202745" text-anchor="start">Rust コア</text>
-    <text id="t12" x="94" y="434" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">確定済みの通常タブ・現在の世代</text>
+    <rect x="24" y="372" width="407" height="84" rx="14" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <rect x="41" y="394" width="40" height="40" rx="10" fill="var(--selected,#d47e3124)" stroke="none"/>
+    <path transform="translate(49 402)" d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" stroke="var(--brand,#8b441b)" stroke-width="1.8" fill="none"/>
+    <text id="t11" x="94" y="408" font-size="20" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">Rust コア</text>
+    <text id="t12" x="94" y="434" font-size="16.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="start">確定済みの通常タブ・現在の世代</text>
   </g>
   <g id="module-3-2">
-    <rect x="449" y="372" width="407" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
-    <rect x="466" y="394" width="40" height="40" rx="10" fill="#fef0de" stroke="none"/>
-    <path transform="translate(474 402)" d="M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20" stroke="#b05620" stroke-width="1.8" fill="none"/>
-    <text id="t13" x="519" y="408" font-size="20" font-weight="600" fill="#202745" text-anchor="start">GeckoView</text>
-    <text id="t14" x="519" y="434" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">端末上で稼働する閲覧セッション</text>
+    <rect x="449" y="372" width="407" height="84" rx="14" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <rect x="466" y="394" width="40" height="40" rx="10" fill="var(--selected,#d47e3124)" stroke="none"/>
+    <path transform="translate(474 402)" d="M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20" stroke="var(--brand,#8b441b)" stroke-width="1.8" fill="none"/>
+    <text id="t13" x="519" y="408" font-size="20" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">GeckoView</text>
+    <text id="t14" x="519" y="434" font-size="16.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="start">端末上で稼働する閲覧セッション</text>
   </g>
 </svg>

@@ -8,6 +8,7 @@ import { once } from 'node:events'
 import { catalog, renderMarkdown } from './catalog.mjs'
 import { renderPage } from './page.mjs'
 import { docsServer } from './serve.mjs'
+import { dark, light, withPalette } from './diagrams.mjs'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'gargantua-docs-'))
@@ -113,8 +114,48 @@ test('every article, navigation link, fragment and local asset resolves', async 
 })
 
 test('duplicate section titles produce distinct anchors', () => {
-  const { headings } = renderMarkdown({ source: '## 結果\n\n## 結果\n' })
+  const { headings, sections, html } = renderMarkdown({ source: '## 結果\n\n## 結果\n\n### 結果\n' })
   assert.deepEqual(headings.map(h => h.id), ['結果', '結果-2'])
+  assert.deepEqual(sections.map(h => h.id), ['結果', '結果-2', '結果-3'])
+  assert.match(html, /<h3 id="結果-3">結果<\/h3>/)
+})
+
+test('the project guides link to real documentation sections after a page moves', () => {
+  const { pages, images } = catalog(fileURLToPath(new URL('../../docs/', import.meta.url)))
+  for (const file of ['README.md', 'CONTRIBUTING.md', 'core/README.md', 'desktop/README.md',
+    'android/README.md', 'macOS/README.md', 'iOS/README.md']) {
+    const source = readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
+    const links = [...source.matchAll(/\]\(((?:\.\.?\/)*docs\/[^)]*)\)/g)]
+    for (const [, ref] of links) {
+      const target = new URL(ref, 'https://example.org/' + file)
+      const path = target.pathname.replace(/^\/docs\//, '/')
+      if (images.has(path) && !target.hash) continue
+      const page = pages.get(path.replace(/README\.md$/, ''))
+      const id = decodeURIComponent(target.hash.slice(1))
+      assert.ok(page && (!id || page.article.sections.some(s => s.id === id)), file + ' → ' + ref)
+    }
+    assert.ok(links.some(([, ref]) => ref.includes('/04-agents/')), file)
+  }
+})
+
+test('the docs use the product palette, current brand art and bundled provider icons', async t => {
+  const url = await listen(t)
+  const read = name => readFileSync(new URL('../../pages/' + name, import.meta.url), 'utf8')
+  const product = read('style.css')
+  const docs = await (await fetch(url + '/style.css')).text()
+  for (const [src, dest] of [['ink', 'heading'], ['muted', 'muted'], ['tint', 'brand'], ['background', 'paper']]) {
+    const token = src === 'background' ? src : '--' + src
+    const value = product.match(new RegExp(token + ':\\s*(#[a-f0-9]+)'))[1]
+    assert.match(docs, new RegExp('--' + dest + ':\\s*' + value))
+  }
+  for (const [src, dest] of [['mark.svg', 'logo.svg'], ['favicon.svg', 'favicon.svg']]) {
+    assert.equal(await (await fetch(url + '/' + dest)).text(), read(src))
+  }
+  for (const [, path] of docs.matchAll(/url\("(providers\/[^"]+)"\)/g)) {
+    const response = await fetch(url + '/' + path)
+    assert.equal(response.headers.get('content-type'), 'image/svg+xml')
+    assert.equal(await response.text(), readFileSync(new URL('../../design/' + path, import.meta.url), 'utf8'))
+  }
 })
 
 test('every design has a named dependency diagram and sequence with a text equivalent', () => {
@@ -138,6 +179,53 @@ test('every design has a named dependency diagram and sequence with a text equiv
     }
   }
   assert.deepEqual(used, new Set(images.keys()))
+})
+
+test('a new diagram can be themed repeatedly without rewriting other definitions', () => {
+  const source = '<svg>\r\n  <defs></defs>\r\n  <defs id="icons"></defs>\r\n  <path fill="var(--brand)"/>\r\n</svg>'
+  const svg = withPalette(source)
+  assert.equal(withPalette(svg), svg)
+  assert.ok(svg.startsWith('<svg id="light">\r\n  <defs id="dark">'))
+  assert.ok(svg.includes('<defs id="icons"></defs>'))
+  assert.ok(svg.includes('var(--brand,' + light.brand + ')'))
+  assert.doesNotMatch(svg, /(?<!\r)\n/)
+  assert.throws(() => withPalette(source.replace('--brand', '--typo')), /Unknown diagram color/)
+})
+
+test('every diagram includes the page colors and works outside the preview server', () => {
+  const { images } = catalog(fileURLToPath(new URL('../../docs/', import.meta.url)))
+  for (const [path, file] of images) {
+    const svg = readFileSync(file, 'utf8')
+    assert.ok(svg === withPalette(svg), 'Run npm run docs:diagrams to update ' + path)
+    assert.match(svg, /@media screen and \(prefers-color-scheme: dark\)/, path)
+    assert.match(svg, /#dark:target/, path)
+    const drawing = svg.replace(/<style id="palette">[\s\S]*?<\/style>/, '')
+      .replace(/var\(--([\w-]+),(#[a-f\d]+)\)/g, (_, name, fallback) => {
+        assert.equal(fallback, light[name], path + ' fallback for --' + name)
+        return '--' + name
+      })
+    assert.doesNotMatch(drawing, /#[a-f\d]{6,8}\b|var\(/i, 'Use a theme variable with a fallback in ' + path)
+    assert.ok(drawing.includes('--paper') && drawing.includes('--brand'), path)
+  }
+})
+
+test('diagram labels, highlighted cards and connectors have contrast in both modes', () => {
+  function luminance(hex) {
+    const [r, g, b] = hex.slice(1).match(/../g).map(pair => {
+      const channel = parseInt(pair, 16) / 255
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  for (const palette of [light, dark]) {
+    for (const ink of ['heading', 'text', 'muted', 'brand', 'rail']) {
+      for (const surface of ['paper', 'panel']) {
+        const a = luminance(palette[ink]), b = luminance(palette[surface])
+        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+        assert.ok(ratio >= (ink === 'rail' ? 3 : 4.5), ink + ' on ' + surface + ': ' + ratio)
+      }
+    }
+  }
 })
 
 test('bridge example carries one engine change from request to session and notification', () => {

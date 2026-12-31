@@ -1,0 +1,63 @@
+<svg id="light" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 589" width="920" height="589" role="img" aria-labelledby="title desc" xml:lang="ja">
+  <title id="title">ハーネスとモデル提供元の関係</title>
+  <desc id="desc">PC の設定で Codex、Grok Build、OpenCode のいずれかを選択します。OpenCode の設定では Groq、OpenRouter、Google などの接続済み提供元のモデルを一覧に表示します。提供元が違えば同名のモデルでも送信先は異なります。</desc>
+  <defs id="dark">
+    <style id="palette">
+      @media screen and (prefers-color-scheme: dark) { :root:not(:target) { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e } }
+      #dark:target, #dark:target ~ * { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e }
+    </style>
+    <style>
+      text {font-family:"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif;text-anchor:middle;font-size:18px;fill:var(--heading,#151416)}
+      .canvas {fill:var(--paper,#faf9f7)}
+      .title {font-size:23px;font-weight:600;text-anchor:start}
+      .box {fill:var(--panel,#ffffff);stroke:var(--edge,#d5d0ca);stroke-width:1.5}
+      .label {font-weight:600;font-size:20px}
+      .detail {font-size:16px;fill:var(--muted,#635d59)}
+      .focus {fill:var(--selected,#d47e3124);stroke:var(--brand,#8b441b)}
+      .line {fill:none;stroke:var(--brand,#8b441b);stroke-width:2;marker-end:url(#send)}
+      .back {stroke:var(--text,#33302f);stroke-dasharray:6 5;marker-end:url(#reply)}
+      .request {fill:var(--brand,#8b441b)}
+      .response {fill:var(--text,#33302f)}
+      .rail {fill:none;stroke:var(--rail,#8b837c);stroke-width:1.5;stroke-dasharray:5 5}
+    </style>
+    <marker id="send" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path class="request" d="M1 1 11 6 1 11Z"/></marker>
+    <marker id="reply" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M1 1 10 6 1 11" fill="none" stroke="var(--text,#33302f)" stroke-width="2"/></marker>
+  </defs>
+  <rect width="920" height="589" rx="14" class="canvas"/>
+  <text class="title" x="32" y="48">ハーネスとモデル提供元の関係</text>
+  <rect class="box" x="42" y="82" width="836" height="84" rx="12"/>
+  <text class="label" x="460" y="117">管理 PC の「エージェントハーネス」</text>
+  <text class="detail" x="460" y="144">ハーネスを選び、それぞれの設定でモデルを指定</text>
+  <path class="line" d="M460 166v24H170V211"/>
+  <path class="line" d="M460 166v24H460V211"/>
+  <path class="line" d="M460 166v24H750V211"/>
+  <rect class="box" x="42" y="214" width="256" height="84" rx="12"/>
+  <text class="label" x="170" y="249">Codex</text>
+  <text class="detail" x="170" y="276">推論の要約・ウェブ検索</text>
+  <rect class="box" x="332" y="214" width="256" height="84" rx="12"/>
+  <text class="label" x="460" y="249">Grok Build</text>
+  <text class="detail" x="460" y="276">追加指示・コンテキスト容量</text>
+  <rect class="focus" x="622" y="214" width="256" height="84" rx="12"/>
+  <text class="label" x="750" y="249">OpenCode</text>
+  <text class="detail" x="750" y="276">作業モード・接続先</text>
+  <path class="line" d="M750 298V340"/>
+  <rect class="focus" x="42" y="342" width="836" height="84" rx="12"/>
+  <text class="label" x="460" y="377">OpenCode のモデル一覧</text>
+  <text class="detail" x="460" y="404">提供元の見出しの下から、使いたいモデルを直接選択</text>
+  <path class="line" d="M460 426v25H139V473"/>
+  <path class="line" d="M460 426v25H353V473"/>
+  <path class="line" d="M460 426v25H567V473"/>
+  <path class="line" d="M460 426v25H781V473"/>
+  <rect class="box" x="42" y="476" width="194" height="84" rx="12"/>
+  <text class="label" x="139" y="511">Groq</text>
+  <text class="detail" x="139" y="538">GPT-OSS 20B</text>
+  <rect class="box" x="256" y="476" width="194" height="84" rx="12"/>
+  <text class="label" x="353" y="511">OpenRouter</text>
+  <text class="detail" x="353" y="538">GPT-OSS 20B</text>
+  <rect class="box" x="470" y="476" width="194" height="84" rx="12"/>
+  <text class="label" x="567" y="511">Google</text>
+  <text class="detail" x="567" y="538">Gemini</text>
+  <rect class="box" x="684" y="476" width="194" height="84" rx="12"/>
+  <text class="label" x="781" y="511">ほかの提供元</text>
+  <text class="detail" x="781" y="538">接続済みのモデル</text>
+</svg>

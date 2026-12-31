@@ -1,112 +1,116 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 763" width="880" height="763" role="img" aria-labelledby="title desc" xml:lang="ja">
+<svg id="light" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 763" width="880" height="763" role="img" aria-labelledby="title desc" xml:lang="ja">
   <title id="title">エンジン切り替えを確定する</title>
   <desc id="desc">1. 画面からRust コアへの要求（switch.prepare ＋ 版 38）。2. Rust コアから画面への応答・通知（切り替え計画）。3. 画面から候補エンジンへの要求（元を残して候補を開く）。4. 候補エンジンから画面への応答・通知（確定 URL・表示準備完了）。5. 画面からRust コアへの要求（switch.commitLive）。6. Rust コアの内部処理（対象・版・URL を再検査）。7. Rust コアから保存への要求（タブと文書を同時に更新）。8. 保存からRust コアへの応答・通知（タブの版 40 で確定）。9. Rust コアから画面への応答・通知（新しいセッションと世代）。10. 画面の内部処理（画面を交換し元を解放）。</desc>
-  <defs>
+  <defs id="dark">
+    <style id="palette">
+      @media screen and (prefers-color-scheme: dark) { :root:not(:target) { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e } }
+      #dark:target, #dark:target ~ * { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e }
+    </style>
     <style>text{font-family:"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif}path{stroke-linecap:round;stroke-linejoin:round}</style>
-    <marker id="send" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto"><path d="M1 1 13 7 1 13Z" fill="#5947bd"/></marker>
-    <marker id="reply" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto"><path d="M1 1 11 7 1 13" fill="none" stroke="#117366" stroke-width="2.3"/></marker>
+    <marker id="send" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto"><path d="M1 1 13 7 1 13Z" fill="var(--brand,#8b441b)"/></marker>
+    <marker id="reply" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto"><path d="M1 1 11 7 1 13" fill="none" stroke="var(--text,#33302f)" stroke-width="2.3"/></marker>
   </defs>
-  <rect x="0" y="0" width="880" height="763" rx="14" fill="#f8f9fd" stroke="none"/>
+  <rect x="0" y="0" width="880" height="763" rx="14" fill="var(--paper,#faf9f7)" stroke="none"/>
 
   <g id="legend">
-    <text id="t31" x="28" y="40" font-size="22" font-weight="600" fill="#202745" text-anchor="start">エンジン切り替えを確定する</text>
-    <path d="M502 32H550" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
-    <text id="t29" x="583" y="38" font-size="16" font-weight="500" fill="#5947bd" text-anchor="middle">要求</text>
-    <path d="M672 32H622" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#reply)"/>
-    <text id="t30" x="730" y="38" font-size="16" font-weight="500" fill="#117366" text-anchor="middle">応答・通知</text>
+    <text id="t31" x="28" y="40" font-size="22" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">エンジン切り替えを確定する</text>
+    <path d="M502 32H550" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2" marker-end="url(#send)"/>
+    <text id="t29" x="583" y="38" font-size="16" font-weight="500" fill="var(--brand,#8b441b)" text-anchor="middle">要求</text>
+    <path d="M672 32H622" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#reply)"/>
+    <text id="t30" x="730" y="38" font-size="16" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">応答・通知</text>
   </g>
   <g id="actor-1">
-    <path d="M160 130V740" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="65" y="62" width="190" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
-    <text id="t1" x="160" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">画面</text>
-    <text id="t2" x="160" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">UI ブリッジ</text>
-    <rect x="156" y="737" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+    <path d="M160 130V740" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="65" y="62" width="190" height="68" rx="11" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <text id="t1" x="160" y="91" font-size="18.5" font-weight="600" fill="var(--heading,#151416)" text-anchor="middle">画面</text>
+    <text id="t2" x="160" y="114" font-size="15.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="middle">UI ブリッジ</text>
+    <rect x="156" y="737" width="8" height="8" rx="4" fill="var(--rail,#8b837c)" stroke="none"/>
   </g>
   <g id="actor-2">
-    <path d="M360 130V740" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="265" y="62" width="190" height="68" rx="11" fill="#5947bd" stroke="#5947bd" stroke-width="1.5"/>
-    <text id="t3" x="360" y="91" font-size="18.5" font-weight="600" fill="#ffffff" text-anchor="middle">Rust コア</text>
-    <text id="t4" x="360" y="114" font-size="15.5" font-weight="400" fill="#f1efff" text-anchor="middle">runtime</text>
-    <rect x="356" y="737" width="8" height="8" rx="4" fill="#5947bd" stroke="none"/>
+    <path d="M360 130V740" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="265" y="62" width="190" height="68" rx="11" fill="var(--brand,#8b441b)" stroke="var(--brand,#8b441b)" stroke-width="1.5"/>
+    <text id="t3" x="360" y="91" font-size="18.5" font-weight="600" fill="var(--paper,#faf9f7)" text-anchor="middle">Rust コア</text>
+    <text id="t4" x="360" y="114" font-size="15.5" font-weight="400" fill="var(--paper,#faf9f7)" text-anchor="middle">runtime</text>
+    <rect x="356" y="737" width="8" height="8" rx="4" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="actor-3">
-    <path d="M560 130V740" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="465" y="62" width="190" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
-    <text id="t5" x="560" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">候補エンジン</text>
-    <text id="t6" x="560" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">engine-port</text>
-    <rect x="556" y="737" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+    <path d="M560 130V740" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="465" y="62" width="190" height="68" rx="11" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <text id="t5" x="560" y="91" font-size="18.5" font-weight="600" fill="var(--heading,#151416)" text-anchor="middle">候補エンジン</text>
+    <text id="t6" x="560" y="114" font-size="15.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="middle">engine-port</text>
+    <rect x="556" y="737" width="8" height="8" rx="4" fill="var(--rail,#8b837c)" stroke="none"/>
   </g>
   <g id="actor-4">
-    <path d="M760 130V740" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="665" y="62" width="190" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
-    <text id="t7" x="760" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">保存</text>
-    <text id="t8" x="760" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">profile-store</text>
-    <rect x="756" y="737" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+    <path d="M760 130V740" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="665" y="62" width="190" height="68" rx="11" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <text id="t7" x="760" y="91" font-size="18.5" font-weight="600" fill="var(--heading,#151416)" text-anchor="middle">保存</text>
+    <text id="t8" x="760" y="114" font-size="15.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="middle">profile-store</text>
+    <rect x="756" y="737" width="8" height="8" rx="4" fill="var(--rail,#8b837c)" stroke="none"/>
   </g>
   <g id="step-1">
-    <text id="t9" x="29" y="173" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">01</text>
-    <rect x="133.5" y="145" width="253" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t10" x="260" y="167" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">switch.prepare ＋ 版 38</text>
-    <path d="M164 179H356" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
-    <rect x="156.5" y="175.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+    <text id="t9" x="29" y="173" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">01</text>
+    <rect x="133.5" y="145" width="253" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t10" x="260" y="167" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">switch.prepare ＋ 版 38</text>
+    <path d="M164 179H356" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="156.5" y="175.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="step-2">
-    <text id="t11" x="29" y="233" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">02</text>
-    <rect x="191.5" y="205" width="137" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t12" x="260" y="227" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">切り替え計画</text>
-    <path d="M356 239H164" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
-    <rect x="356.5" y="235.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+    <text id="t11" x="29" y="233" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">02</text>
+    <rect x="191.5" y="205" width="137" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t12" x="260" y="227" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">切り替え計画</text>
+    <path d="M356 239H164" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="356.5" y="235.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)" stroke="none"/>
   </g>
   <g id="step-3">
-    <text id="t13" x="29" y="293" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">03</text>
-    <rect x="254.5" y="265" width="211" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t14" x="360" y="287" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">元を残して候補を開く</text>
-    <path d="M164 299H556" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
-    <rect x="156.5" y="295.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+    <text id="t13" x="29" y="293" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">03</text>
+    <rect x="254.5" y="265" width="211" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t14" x="360" y="287" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">元を残して候補を開く</text>
+    <path d="M164 299H556" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="156.5" y="295.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="step-4">
-    <text id="t15" x="29" y="353" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">04</text>
-    <rect x="240" y="325" width="240" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t16" x="360" y="347" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">確定 URL・表示準備完了</text>
-    <path d="M556 359H164" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
-    <rect x="556.5" y="355.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+    <text id="t15" x="29" y="353" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">04</text>
+    <rect x="240" y="325" width="240" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t16" x="360" y="347" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">確定 URL・表示準備完了</text>
+    <path d="M556 359H164" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="556.5" y="355.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)" stroke="none"/>
   </g>
   <g id="step-5">
-    <text id="t17" x="29" y="413" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">05</text>
-    <rect x="154.5" y="385" width="211" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t18" x="260" y="407" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">switch.commitLive</text>
-    <path d="M164 419H356" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
-    <rect x="156.5" y="415.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+    <text id="t17" x="29" y="413" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">05</text>
+    <rect x="154.5" y="385" width="211" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t18" x="260" y="407" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">switch.commitLive</text>
+    <path d="M164 419H356" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="156.5" y="415.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="step-6">
-    <text id="t19" x="29" y="473" font-size="15" font-weight="600" fill="#505d79" text-anchor="middle">06</text>
-    <rect x="240" y="447" width="240" height="37" rx="9" fill="#e9edf6" stroke="#d5dcec"/>
-    <text id="t20" x="360" y="472" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">対象・版・URL を再検査</text>
+    <text id="t19" x="29" y="473" font-size="15" font-weight="600" fill="var(--muted,#635d59)" text-anchor="middle">06</text>
+    <rect x="240" y="447" width="240" height="37" rx="9" fill="var(--hover,#4428140c)" stroke="var(--edge,#d5d0ca)"/>
+    <text id="t20" x="360" y="472" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">対象・版・URL を再検査</text>
   </g>
   <g id="step-7">
-    <text id="t21" x="29" y="533" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">07</text>
-    <rect x="445" y="505" width="230" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t22" x="560" y="527" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">タブと文書を同時に更新</text>
-    <path d="M364 539H756" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
-    <rect x="356.5" y="535.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+    <text id="t21" x="29" y="533" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">07</text>
+    <rect x="445" y="505" width="230" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t22" x="560" y="527" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">タブと文書を同時に更新</text>
+    <path d="M364 539H756" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="356.5" y="535.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="step-8">
-    <text id="t23" x="29" y="593" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">08</text>
-    <rect x="465.5" y="565" width="189" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t24" x="560" y="587" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">タブの版 40 で確定</text>
-    <path d="M756 599H364" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
-    <rect x="756.5" y="595.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+    <text id="t23" x="29" y="593" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">08</text>
+    <rect x="465.5" y="565" width="189" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t24" x="560" y="587" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">タブの版 40 で確定</text>
+    <path d="M756 599H364" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="756.5" y="595.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)" stroke="none"/>
   </g>
   <g id="step-9">
-    <text id="t25" x="29" y="653" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">09</text>
-    <rect x="145" y="625" width="230" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t26" x="260" y="647" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">新しいセッションと世代</text>
-    <path d="M356 659H164" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
-    <rect x="356.5" y="655.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+    <text id="t25" x="29" y="653" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">09</text>
+    <rect x="145" y="625" width="230" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t26" x="260" y="647" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">新しいセッションと世代</text>
+    <path d="M356 659H164" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="356.5" y="655.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)" stroke="none"/>
   </g>
   <g id="step-10">
-    <text id="t27" x="29" y="713" font-size="15" font-weight="600" fill="#505d79" text-anchor="middle">10</text>
-    <rect x="55" y="687" width="211" height="37" rx="9" fill="#e9edf6" stroke="#d5dcec"/>
-    <text id="t28" x="160.5" y="712" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">画面を交換し元を解放</text>
+    <text id="t27" x="29" y="713" font-size="15" font-weight="600" fill="var(--muted,#635d59)" text-anchor="middle">10</text>
+    <rect x="55" y="687" width="211" height="37" rx="9" fill="var(--hover,#4428140c)" stroke="var(--edge,#d5d0ca)"/>
+    <text id="t28" x="160.5" y="712" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">画面を交換し元を解放</text>
   </g>
 </svg>

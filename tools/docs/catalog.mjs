@@ -20,7 +20,13 @@ export function catalog(root) {
     if (entries.some(({ entry }) => entry.name === 'README.md' && entry.isFile())) {
       const source = readFileSync(join(directory, 'README.md'), 'utf8')
       const title = source.match(/^#\s+(.+?)\s*$/m)?.[1] || decodeURIComponent(href.split('/').at(-2)) || 'Gargantua'
-      const page = { href, title, source, parent, children: [] }
+      // Navigation and article rendering share the same heading IDs. An image
+      // request only needs the catalog and never parses the Markdown.
+      let article
+      const page = {
+        href, title, source, parent, children: [],
+        get article() { return article ??= renderMarkdown(this) },
+      }
       pages.set(href, page)
       parent?.children.push(page)
       parent = page
@@ -42,17 +48,17 @@ export function catalog(root) {
 
 export function renderMarkdown(page) {
   const tokens = markdown.parse(page.source, {})
-  const headings = []
+  const sections = []
   const ids = new Set()
   for (const [index, token] of tokens.entries()) {
-    if (token.type === 'heading_open' && token.tag === 'h2') {
+    if (token.type === 'heading_open' && ['h2', 'h3'].includes(token.tag)) {
       const title = tokens[index + 1].content.replaceAll('`', '')
       const slug = title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'section'
       let id = slug
       for (let count = 2; ids.has(id); count++) id = slug + '-' + count
       ids.add(id)
       token.attrSet('id', id)
-      headings.push({ title, id })
+      sections.push({ title, id, level: token.tag })
     }
     for (const child of token.children ?? []) {
       if (child.type !== 'link_open') continue
@@ -65,7 +71,8 @@ export function renderMarkdown(page) {
   const html = markdown.renderer.render(tokens, markdown.options, {})
     .replaceAll('<table>', '<div class="table-scroll" tabindex="0"><table>')
     .replaceAll('</table>', '</table></div>')
-  return { html, headings }
+  const headings = sections.filter(h => h.level === 'h2').map(({ title, id }) => ({ title, id }))
+  return { html, headings, sections }
 }
 
 export const escape = markdown.utils.escapeHtml

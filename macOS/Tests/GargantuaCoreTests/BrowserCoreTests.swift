@@ -24,6 +24,11 @@ final class BrowserCoreTests: XCTestCase {
     }
 
     func testGargantuaInternalURLsRoundTripToStableRoutes() throws {
+        XCTAssertEqual(GargantuaInternalURL.destination(for: GargantuaInternalURL.agents), .agents)
+        XCTAssertEqual(GargantuaInternalURL.url(for: .agents).absoluteString, "gargantua://agents")
+        for variant in ["?prompt=x", "#send", "/send", ":42"] {
+            XCTAssertNil(GargantuaInternalURL.destination(for: try XCTUnwrap(URL(string: "gargantua://agents" + variant))))
+        }
         XCTAssertEqual(
             GargantuaInternalURL.destination(for: GargantuaInternalURL.dashboard),
             .dashboard

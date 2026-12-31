@@ -9,7 +9,8 @@ use gargantua_peers::Permission;
 // A separate, local-only row permits emergency revocation without a keyring
 // or network. No cloud payload is ever deserialized as a grant.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const TRUST: &str = "sync.files.trust.v1";
+// Trust for a single harness must not silently expand to additional providers.
+const TRUST: &str = "sync.external.trust.v3";
 
 const MAX_CARDS: usize = 64;
 const CARD_SIZE: usize = 16 * 1024;
@@ -223,7 +224,7 @@ impl Registration {
 #[derive(Default)]
 pub(crate) struct FileSharing {
     group: Option<String>,
-    session: Session,
+    pub(crate) session: Session,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     trusted: BTreeMap<Uuid, PublicKey>,
 }
@@ -233,6 +234,13 @@ fn disabled() -> Value {
 }
 
 impl FileSharing {
+    fn fresh(&self) -> Self {
+        Self {
+            session: self.session.fresh(),
+            ..Self::default()
+        }
+    }
+
     /// Revocation commits deletion of the sync credential, peer card and
     /// persistent grants together. The live host is updated before returning.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -321,7 +329,7 @@ impl FileSharing {
     pub(crate) fn request(&mut self, store: &mut Store, method: &str, p: &Value) -> Result<Value> {
         match method {
             "sync.files.reset" | "sync.files.pause" => {
-                *self = Self::default();
+                *self = self.fresh();
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if method == "sync.files.reset" {
                     store.transact(|db| db.set_setting(TRUST, &Value::Null))?;
@@ -368,7 +376,7 @@ impl FileSharing {
         // In particular, never start a listener just to turn it off.
         let disabling = method == "sync.files.configure" && p["enabled"] == false;
         if disabling || self.group.as_ref() != Some(&vault.id) {
-            let mut next = Self::default();
+            let mut next = self.fresh();
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if !disabling {
                 next.resume(store, &registration, &vault)?;
@@ -419,7 +427,11 @@ impl FileSharing {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             "sync.files.trust" => {
                 let public = registration.peer(p)?.public;
-                if p.get("path").is_some() || p["home"] != true || p["writable"] != true {
+                if p.get("path").is_some()
+                    || p["home"] != true
+                    || p["writable"] != true
+                    || p["external"] != true
+                {
                     return Err(Fault::denied());
                 }
                 let id = self
@@ -506,7 +518,7 @@ impl FileSharing {
                 })
             };
             if let Err(e) = save() {
-                *self = Self::default();
+                *self = self.fresh();
                 return Err(e);
             }
         }

@@ -2,10 +2,12 @@ import AppKit
 import GargantuaCore
 import GargantuaEngine
 import GargantuaFiles
+import GargantuaSync
 import SwiftUI
 
 private enum BrowserContentIdentity: Hashable {
     case settings
+    case agents(ProfileID)
     case tab(TabID)
     case profileRequired
     case loading
@@ -159,18 +161,31 @@ struct BrowserShellView: View {
                         TabChip(
                             tab: tab,
                             localBrowser: model.localFiles[tab.id],
-                            isSelected: !model.isSettingsTabSelected && model.selectedTabID == tab.id,
+                            isSelected: !model.showingTool && model.selectedTabID == tab.id,
                             selectedBackgroundNamespace: selectedTabBackgroundNamespace,
                             select: { Task { await model.selectTab(tab.id) } },
                             close: { Task { await model.closeTab(tab.id) } }
                         )
                         .padding(.top, 4)
                         .transition(tabLifecycleTransition)
-                        .zIndex(!model.isSettingsTabSelected && model.selectedTabID == tab.id ? 1 : 0)
+                        .zIndex(!model.showingTool && model.selectedTabID == tab.id ? 1 : 0)
                     }
 
+                    if model.agentTab != nil {
+                        ToolTabChip(
+                            title: "エージェント", symbol: "terminal",
+                            isSelected: model.isAgentTabSelected,
+                            selectedBackgroundNamespace: selectedTabBackgroundNamespace,
+                            select: model.openAgentTab,
+                            close: model.closeAgentTab
+                        )
+                        .padding(.top, 4)
+                        .transition(tabLifecycleTransition)
+                        .zIndex(model.isAgentTabSelected ? 1 : 0)
+                    }
                     if model.isSettingsTabOpen {
-                        SettingsTabChip(
+                        ToolTabChip(
+                            title: "設定", symbol: "gearshape.fill",
                             isSelected: model.isSettingsTabSelected,
                             selectedBackgroundNamespace: selectedTabBackgroundNamespace,
                             select: model.selectSettingsTab,
@@ -182,6 +197,7 @@ struct BrowserShellView: View {
                     }
                 }
                 .animation(tabLifecycleAnimation, value: model.activeTabs.map(\.id))
+                .animation(tabLifecycleAnimation, value: model.agentTab != nil)
                 .animation(tabLifecycleAnimation, value: model.isSettingsTabOpen)
                 .animation(tabSelectionAnimation, value: selectedTabAnimationKey)
 
@@ -197,6 +213,17 @@ struct BrowserShellView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 4)
                 .help("新しいタブ")
+                if model.activeProfile?.isEphemeral == false && model.agentTab == nil {
+                    Button(action: model.openAgentTab) {
+                        Image(systemName: "terminal").font(.system(size: 13, weight: .medium))
+                            .frame(width: 30, height: 30).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, 4)
+                    .accessibilityLabel("エージェントタブを開く")
+                    .accessibilityIdentifier("agents.open")
+                    .help("エージェントタブを開く（⇧⌘J）")
+                }
             }
         }
         .frame(minWidth: 260, maxWidth: .infinity, minHeight: 38, maxHeight: 38)
@@ -224,7 +251,7 @@ struct BrowserShellView: View {
 
     private var navigationBar: some View {
         HStack(spacing: 10) {
-            if !model.isSettingsTabSelected {
+            if !model.showingTool {
                 navigationButtons
                 if model.activeProfile?.isEphemeral == true {
                     Label("プライベート", systemImage: "lock.fill")
@@ -234,7 +261,7 @@ struct BrowserShellView: View {
                 }
             }
             addressField
-            if model.isSettingsTabSelected {
+            if model.showingTool {
                 if let profile = model.activeProfile {
                     ProfileAvatarBadge(profile: profile, size: 24)
                     Text(profile.displayName(in: model.profiles))
@@ -379,7 +406,12 @@ struct BrowserShellView: View {
 
     @ViewBuilder
     private var content: some View {
-        if model.isSettingsTabSelected {
+        if model.isAgentTabSelected, let workspace = model.agentTab, let sync = model.cloud {
+            AgentTabView(workspace: workspace, sync: sync) {
+                model.providerSelection = workspace.provider
+                model.openSettingsTab(page: .providers)
+            }
+        } else if model.isSettingsTabSelected {
             GargantuaSettingsView()
                 .environmentObject(model)
         } else if let id = model.selectedTabID, let browser = model.localFiles[id], let url = browser.url {
@@ -423,12 +455,14 @@ struct BrowserShellView: View {
     }
 
     private var contentIdentity: BrowserContentIdentity {
+        if model.isAgentTabSelected, let profileID = model.activeProfileID { return .agents(profileID) }
         if model.isSettingsTabSelected { return .settings }
         if let selectedTabID = model.selectedTabID { return .tab(selectedTabID) }
         return model.activeProfileID == nil ? .profileRequired : .loading
     }
 
     private var selectedTabAnimationKey: String {
+        if model.isAgentTabSelected { return "agents" }
         if model.isSettingsTabSelected { return "settings" }
         return model.selectedTabID?.description ?? "none"
     }
@@ -472,6 +506,7 @@ struct BrowserShellView: View {
     }
 
     private var secureIcon: String {
+        if model.isAgentTabSelected { return "terminal" }
         if model.isSettingsTabSelected { return "gearshape.fill" }
         if let id = model.selectedTabID, let browser = model.localFiles[id], browser.url != nil {
             return browser.symbol
@@ -592,7 +627,9 @@ private struct TabChip: View {
     }
 }
 
-private struct SettingsTabChip: View {
+private struct ToolTabChip: View {
+    let title: String
+    let symbol: String
     let isSelected: Bool
     let selectedBackgroundNamespace: Namespace.ID
     let select: () -> Void
@@ -601,10 +638,10 @@ private struct SettingsTabChip: View {
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 7) {
-                Image(systemName: "gearshape.fill")
+                Image(systemName: symbol)
                     .font(.caption)
                     .foregroundStyle(isSelected ? .primary : .secondary)
-                Text("設定")
+                Text(title)
                     .font(.caption)
                     .lineLimit(1)
             }
@@ -632,7 +669,7 @@ private struct SettingsTabChip: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("設定タブ")
+        .accessibilityLabel("\(title)タブ")
     }
 }
 

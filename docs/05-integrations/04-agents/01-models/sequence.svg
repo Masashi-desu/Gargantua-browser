@@ -1,0 +1,64 @@
+<svg id="light" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 768" width="920" height="768" role="img" aria-labelledby="title desc" xml:lang="ja">
+  <title id="title">画面で選んだモデルへの送信</title>
+  <desc id="desc">1. エージェントタブ から 管理 PC へ（モデル一覧を要求）。2. 管理 PC から OpenCode へ（接続先とモデルを確認）。3. OpenCode から 管理 PC へ（モデル ID と推論設定）。4. 管理 PC から エージェントタブ へ（提供元、モデル名、ID）。5. エージェントタブ で処理（提供元を確認して選択）。6. エージェントタブ から 管理 PC へ（本文と選択した ID を送信）。7. 管理 PC で処理（選択した ID を照合）。8. 管理 PC から OpenCode へ（指定したモデルで会話）。9. OpenCode から 管理 PC へ（応答）。10. 管理 PC から エージェントタブ へ（同じセッションに表示）。</desc>
+  <defs id="dark">
+    <style id="palette">
+      @media screen and (prefers-color-scheme: dark) { :root:not(:target) { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e } }
+      #dark:target, #dark:target ~ * { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e }
+    </style>
+    <style>
+      text {font-family:"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif;text-anchor:middle;font-size:18px;fill:var(--heading,#151416)}
+      .canvas {fill:var(--paper,#faf9f7)}
+      .title {font-size:23px;font-weight:600;text-anchor:start}
+      .box {fill:var(--panel,#ffffff);stroke:var(--edge,#d5d0ca);stroke-width:1.5}
+      .label {font-weight:600;font-size:20px}
+      .detail {font-size:16px;fill:var(--muted,#635d59)}
+      .focus {fill:var(--selected,#d47e3124);stroke:var(--brand,#8b441b)}
+      .line {fill:none;stroke:var(--brand,#8b441b);stroke-width:2;marker-end:url(#send)}
+      .back {stroke:var(--text,#33302f);stroke-dasharray:6 5;marker-end:url(#reply)}
+      .request {fill:var(--brand,#8b441b)}
+      .response {fill:var(--text,#33302f)}
+      .rail {fill:none;stroke:var(--rail,#8b837c);stroke-width:1.5;stroke-dasharray:5 5}
+    </style>
+    <marker id="send" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path class="request" d="M1 1 11 6 1 11Z"/></marker>
+    <marker id="reply" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M1 1 10 6 1 11" fill="none" stroke="var(--text,#33302f)" stroke-width="2"/></marker>
+  </defs>
+  <rect width="920" height="768" rx="14" class="canvas"/>
+  <text class="title" x="32" y="48">画面で選んだモデルへの送信</text>
+  <path class="line" d="M503 41h50"/>
+  <text class="request" x="588" y="47">要求</text>
+  <path class="line back" d="M692 41h-50"/>
+  <text class="response" x="759" y="47">応答・通知</text>
+  <rect class="box" x="32" y="80" width="264" height="84" rx="12"/>
+  <text class="label" x="164" y="115">エージェントタブ</text>
+  <text class="detail" x="164" y="142">PC または登録端末</text>
+  <path class="rail" d="M164 165V744"/>
+  <rect class="focus" x="328" y="80" width="264" height="84" rx="12"/>
+  <text class="label" x="460" y="115">管理 PC</text>
+  <text class="detail" x="460" y="142">モデル設定</text>
+  <path class="rail" d="M460 165V744"/>
+  <rect class="box" x="624" y="80" width="264" height="84" rx="12"/>
+  <text class="label" x="756" y="115">OpenCode</text>
+  <text class="detail" x="756" y="142">CLI と接続先</text>
+  <path class="rail" d="M756 165V744"/>
+  <path class="line" d="M164 208H460"/>
+  <text class="request" x="312" y="196">モデル一覧を要求</text>
+  <path class="line" d="M460 266H756"/>
+  <text class="request" x="608" y="254">接続先とモデルを確認</text>
+  <path class="line back" d="M756 324H460"/>
+  <text class="response" x="608" y="312">モデル ID と推論設定</text>
+  <path class="line back" d="M460 382H164"/>
+  <text class="response" x="312" y="370">提供元、モデル名、ID</text>
+  <rect class="box" x="36" y="408" width="256" height="44" rx="12"/>
+  <text class="note" x="164" y="436">提供元を確認して選択</text>
+  <path class="line" d="M164 498H460"/>
+  <text class="request" x="312" y="486">本文と選択した ID を送信</text>
+  <rect class="box" x="332" y="524" width="256" height="44" rx="12"/>
+  <text class="note" x="460" y="552">選択した ID を照合</text>
+  <path class="line" d="M460 614H756"/>
+  <text class="request" x="608" y="602">指定したモデルで会話</text>
+  <path class="line back" d="M756 672H460"/>
+  <text class="response" x="608" y="660">応答</text>
+  <path class="line back" d="M460 730H164"/>
+  <text class="response" x="312" y="718">同じセッションに表示</text>
+</svg>

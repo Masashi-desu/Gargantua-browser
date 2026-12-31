@@ -76,6 +76,8 @@ struct GargantuaSettingsView: View {
                         .tag(InternalSettingsPage.files)
                     Label("クラウド同期", systemImage: "icloud")
                         .tag(InternalSettingsPage.sync)
+                    Label("エージェントハーネス", systemImage: "cpu")
+                        .tag(InternalSettingsPage.providers)
                     Label("URLルーティング", systemImage: "arrow.triangle.branch")
                         .tag(InternalSettingsPage.routing)
                     Label("Automation", systemImage: "network")
@@ -138,6 +140,15 @@ struct GargantuaSettingsView: View {
             } else {
                 ContentUnavailableView("同期を利用できません", systemImage: "icloud.slash")
             }
+        case .providers:
+            if let cloud = model.cloud, let profile = model.activeProfile, !profile.isEphemeral {
+                ProviderSettingsView(sync: cloud, profile: profile.id, selection: $model.providerSelection) { provider in
+                    model.openAgentTab()
+                    model.agentTab?.selectProvider(provider)
+                }
+            } else {
+                ContentUnavailableView("通常のプロフィールで設定できます", systemImage: "cpu")
+            }
         case .routing:
             GlobalURLRoutingSettingsView()
                 .environmentObject(model)
@@ -151,7 +162,7 @@ struct GargantuaSettingsView: View {
         Binding(
             get: {
                 switch model.settingsPage {
-                case .routing, .automation, .sync, .files: .global
+                case .routing, .automation, .sync, .files, .providers: .global
                 default: .profile
                 }
             },

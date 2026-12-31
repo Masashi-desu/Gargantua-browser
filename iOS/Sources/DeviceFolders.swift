@@ -193,12 +193,12 @@ struct DeviceFolders: View {
                     }
                 }
             } else {
-                Text("「クラウド同期」でこの端末を PC に登録し、両端末で「端末間のファイル共有」をオンにしてください。")
+                Text("「クラウド同期」でこの端末を PC に登録し、両端末で「外部操作（ファイル・エージェント）」をオンにしてください。")
             }
             Section {
                 NavigationLink {
                     CloudSettingsView(sync: sync, profiles: browser.snapshot.profiles, open: browser.openShared)
-                } label: { Label("クラウド同期とファイル共有", systemImage: "gearshape") }
+                } label: { Label("クラウド同期と外部操作", systemImage: "gearshape") }
             } footer: {
                 Text("PC の Gargantua を起動したまま、同じ LAN または接続済みの VPN から開いてください。")
             }

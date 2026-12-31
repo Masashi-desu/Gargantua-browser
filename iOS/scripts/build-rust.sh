@@ -16,7 +16,7 @@ for arch in $ARCHS; do
         *) echo "Unsupported SDK or architecture: $PLATFORM_NAME $arch" >&2; exit 64 ;;
     esac
     if [ "$CONFIGURATION" = Release ]; then
-        cargo build --locked --release --lib -p gargantua-bridge --target "$target"
+        python3 core/build-release.py cargo build --locked --release --lib -p gargantua-bridge --target "$target"
         profile=release
     else
         cargo build --locked --lib -p gargantua-bridge --target "$target"

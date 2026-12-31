@@ -26,6 +26,24 @@ final class CloudTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testTemporaryPreviewIsPrivateAndRemovedAfterUse() throws {
+        let manager = FileManager.default
+        func permissions(_ url: URL) throws -> Int {
+            let attributes = try manager.attributesOfItem(atPath: url.path)
+            return try XCTUnwrap(attributes[.posixPermissions] as? NSNumber).intValue
+        }
+        let root: URL
+        do {
+            let preview = try DeviceFiles.Download(data: Data("private".utf8), name: "資料.txt")
+            root = preview.url.deletingLastPathComponent()
+            XCTAssertEqual(try permissions(root), 0o700)
+            XCTAssertEqual(try permissions(preview.url), 0o600)
+            XCTAssertEqual(try Data(contentsOf: preview.url), Data("private".utf8))
+            withExtendedLifetime(preview) {}
+        }
+        XCTAssertFalse(manager.fileExists(atPath: root.path))
+    }
+
     func testDeviceExportPreservesNestedAndEmptyDirectoriesAndChecksEachVersion() async throws {
         let path: URL
         do {

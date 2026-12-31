@@ -38,7 +38,7 @@ struct FileSharingSetup: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Label("ファイル共有を始める", systemImage: "folder.badge.person.crop")
+            Label("外部操作を設定", systemImage: "folder.badge.person.crop")
                 .font(.title2.weight(.semibold))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.top, 20)
@@ -52,7 +52,7 @@ struct FileSharingSetup: View {
                 } header: {
                     Text("クラウド同期の対象")
                 } footer: {
-                    Text("ファイルの共有範囲は、端末の確認後に PC で別途選びます。")
+                    Text("ファイルとエージェントの操作を許可するか、ファイルだけを一時共有するかは、端末の確認後に PC で選びます。")
                 }
             }
             .formStyle(.grouped)

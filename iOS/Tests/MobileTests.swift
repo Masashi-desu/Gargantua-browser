@@ -5,6 +5,7 @@ import GargantuaCore
 import GargantuaFiles
 @testable import GargantuaSync
 import Network
+import SwiftUI
 import UIKit
 import WebKit
 import XCTest
@@ -163,10 +164,40 @@ final class MobileTests: XCTestCase {
         XCTAssertNotEqual(peer.id, state.code)
         XCTAssertTrue(peer.desktop)
         XCTAssertTrue(peer.routes.isEmpty && state.routes.isEmpty && state.grants.isEmpty)
+        struct Profile: Decodable { let id: ProfileID }
+        let profile: Profile = try await phone.request("profile.create", [
+            "name": .init("Mobile"), "engineId": .init("org.gargantua.engine.webkit")
+        ])
+        for provider in AgentProvider.allCases {
+            XCTAssertNotNil(ProviderArtwork.image(provider, scheme: .light))
+            XCTAssertNotNil(ProviderArtwork.image(provider, scheme: .dark))
+            let list = ["provider": CoreParameter(provider), "action": CoreParameter(["kind": "list"])]
+            var agent: CoreParameters = ["profileId": .init(profile.id), "request": .init(list)]
+            do {
+                try await phone.perform("harness.start", agent)
+                XCTFail("Mobile must not host a provider")
+            } catch let fault as CoreFault {
+                XCTAssertEqual(fault.kind, "Denied")
+            }
+            agent["key"] = .init(pc.key)
+            agent["peer"] = .init(peer.id)
+            do {
+                try await phone.perform("harness.start", agent)
+                XCTFail("The registered PC has no LAN or VPN address")
+            } catch let fault as CoreFault {
+                XCTAssertEqual(fault.kind, "PeerOffline")
+            }
+            do {
+                try await phone.perform("harness.setup", [
+                    "profileId": .init(profile.id), "provider": .init(provider), "operation": .init("check")
+                ])
+                XCTFail("Provider management is desktop only")
+            } catch is CoreFault {}
+        }
         for method in ["sync.files.grant", "sync.files.trust"] {
             do {
                 try await phone.perform(method, [
-                    "key": .init(pc.key), "peer": .init(peer.id), "home": .init(true), "writable": .init(true)
+                    "key": .init(pc.key), "peer": .init(peer.id), "home": .init(true), "writable": .init(true), "external": .init(true)
                 ])
                 XCTFail("Mobile must not expose a file server")
             } catch let fault as CoreFault {
@@ -231,6 +262,41 @@ final class MobileTests: XCTestCase {
         await Task.yield()
         XCTAssertNil(browser.localFiles[tab])
         try await browser.close(tab)
+    }
+
+    func testAgentTabNeverNavigatesWebKitOrSharesPrivateState() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let browser = BrowserStore(root: root, defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+        try await browser.start()
+        let initial = try XCTUnwrap(browser.selected?.id)
+        try await browser.submit("gargantua://agents")
+        let id = try XCTUnwrap(browser.selected?.id)
+        XCTAssertNotEqual(id, initial)
+        let workspace = try XCTUnwrap(browser.agentTab)
+        for provider in [AgentProvider.grok, .opencode] {
+            workspace.selectProvider(provider)
+            XCTAssertEqual(workspace.provider, provider)
+        }
+        XCTAssertNil(browser.visiblePage)
+        XCTAssertNil(browser.page?.view.url)
+        XCTAssertNil(browser.selected?.url)
+        XCTAssertEqual(browser.address, "gargantua://agents")
+        XCTAssertTrue(browser.visits.isEmpty)
+        try await browser.select(initial)
+        XCTAssertNil(browser.agentTab)
+        try await browser.openAgentTab()
+        XCTAssertTrue(browser.agentTab === workspace)
+        XCTAssertEqual(browser.agentTab?.provider, .opencode)
+        XCTAssertEqual(browser.tabs.count, 2)
+        do { try await browser.submit("gargantua://agents?prompt=unsafe"); XCTFail("Accepted parameters") }
+        catch ShellIssue.badAddress {}
+        try await browser.close(id)
+        XCTAssertTrue(browser.agentTabs.isEmpty)
+        try await browser.createProfile(name: "Private", isPrivate: true)
+        do { try await browser.openAgentTab(); XCTFail("Allowed private access") }
+        catch ShellIssue.noTarget {}
+        XCTAssertNil(browser.agentTab)
     }
 
     func testLocalTabsKeepPathsWithinTheFolderAndOutOfWebHistory() async throws {

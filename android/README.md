@@ -37,6 +37,10 @@ ABI=arm64-v8a
 
 [CloudManager](app/src/main/java/org/gargantua/browser/CloudManager.kt) は前面にある間だけ同期します。[端末の鍵保管庫](app/src/main/java/org/gargantua/browser/CloudStorage.kt)で設定や確認済みのホームを暗号化し、バックアップ対象外に置きます。ホームはブラウザセッションと分離した静的なビューに表示します。[同期テスト](app/src/androidTest/java/org/gargantua/browser/CloudTests.kt)と [フォルダ操作テスト](app/src/androidTest/java/org/gargantua/browser/CloudTreeTests.kt) は一時データとテスト用のプロバイダを使います。
 
+## エージェントタブ
+
+通常プロフィールで「エージェントタブを開く」から管理 PC を選び、Codex・Grok Build・OpenCode からハーネスを選びます。導入・認証・アップデートは PC の「エージェントハーネス」で行います。会話の入力欄の上にあるモデル名を押すと、[管理 PC のモデル一覧](../docs/05-integrations/04-agents/01-models/README.md#モデルの選択と設定)で表示するように設定した候補を選べます。OpenCode では[モデルを提供元ごとに表示](app/src/main/java/org/gargantua/browser/AgentModels.kt)し、提供元とモデル名の両方で検索できます。[専用の画面](app/src/main/java/org/gargantua/browser/AgentTabView.kt) がプロジェクトとセッションの一覧、会話、入力欄を表示します。両端末で「外部操作」を有効にして、PC で「自分の端末として登録…」を選びます。一時共有ではエージェントは使えません。[操作の詳細](../docs/05-integrations/04-agents/README.md) を参照してください。
+
 ## 境界と復帰
 
 - [BrowserActivity](app/src/main/java/org/gargantua/browser/BrowserActivity.kt) と [BrowserPanels](app/src/main/java/org/gargantua/browser/BrowserPanels.kt) が OS の画面、戻る操作、プロフィールと設定を所有します。HTTP(S) の外部リンクは `route.open` で処理します。

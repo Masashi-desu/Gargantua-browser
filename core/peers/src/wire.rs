@@ -213,7 +213,13 @@ fn fetch_via(
             });
         }
         // Never replay a mutation if a reply went missing after dispatch.
-        if sent && query.write.is_some() {
+        if sent
+            && (query.write.is_some()
+                || query
+                    .harness
+                    .as_ref()
+                    .is_some_and(harness::Request::changes_state))
+        {
             return Err(Fault::new(
                 "PeerUnconfirmed",
                 "Check the target before retrying.",

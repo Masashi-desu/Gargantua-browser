@@ -258,7 +258,15 @@ private final class NativeTransport {
         let proof = try HelperIdentity(executable)
         process.executableURL = executable
         process.arguments = databaseURL.map { ["--database", $0.standardizedFileURL.path] } ?? ["--memory"]
-        process.environment = ["PATH": "/usr/bin:/bin"]
+        // Only absolute, app-launch overrides for installed provider CLIs
+        // cross the helper boundary. Never forward shell or API credentials.
+        var environment = ["PATH": "/usr/bin:/bin"]
+        for key in ["CODEX_HOME", "GARGANTUA_CODEX", "GROK_HOME", "GARGANTUA_GROK", "GARGANTUA_OPENCODE"] {
+            if let value = ProcessInfo.processInfo.environment[key], value.hasPrefix("/") {
+                environment[key] = value
+            }
+        }
+        process.environment = environment
         let stdin = Pipe(), stdout = Pipe()
         process.standardInput = stdin
         process.standardOutput = stdout

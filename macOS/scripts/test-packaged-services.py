@@ -79,10 +79,28 @@ def serve(contents, root, expected=None):
                 process.kill()
 
 
+def check_provider_package(contents):
+    # The browser ships the adapters and artwork. The installed CLIs and
+    # their configuration, credentials and sessions belong to the user.
+    icons = contents / "Resources/ProviderIcons"
+    expected = {f"{name}_{theme}.png" for name in ("codex", "grok", "opencode", "google", "groq", "openrouter")
+                for theme in ("dark", "light")}
+    check({p.name for p in icons.iterdir()} == expected, "unexpected provider resources")
+    check(all(p.is_file() and not p.is_symlink() and p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+              for p in icons.iterdir()), "invalid provider icon")
+    excluded = {".codex", ".grok", ".opencode", "codex", "grok", "opencode", "auth.json", "config.toml",
+                "opencode.json", "opencode.jsonc", "sessions", "history.jsonl", ".env"}
+    check(not any(p.name.lower() in excluded for p in contents.rglob("*")), "local harness data in app")
+    core = (contents / "Helpers/gargantua-core").read_bytes()
+    check(b"/.cargo/registry/src/" not in core and os.fsencode(Path.home()) + b"/" not in core,
+          "builder's home in release core")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("app", type=Path)
     contents = parser.parse_args().app.resolve(strict=True) / "Contents"
+    check_provider_package(contents)
     with tempfile.TemporaryDirectory(prefix="gargantua-package-") as directory:
         work = Path(directory).resolve(strict=True)
         root = work / "isolated"

@@ -1,128 +1,132 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 883" width="880" height="883" role="img" aria-labelledby="title desc" xml:lang="ja">
+<svg id="light" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 883" width="880" height="883" role="img" aria-labelledby="title desc" xml:lang="ja">
   <title id="title">更新で要求権限が増えたときの再同意</title>
   <desc id="desc">1. 設定画面から拡張管理への要求（extension.update ＋ 新版）。2. 拡張管理から権限規則への要求（旧版と新版の権限を比較）。3. 権限規則から拡張管理への応答・通知（対象サイトの追加を検出）。4. 拡張管理から実行環境への要求（旧版の実行を停止）。5. 実行環境から拡張管理への応答・通知（購読と処理を終了）。6. 拡張管理から権限規則への要求（旧版の権限を失効）。7. 拡張管理から設定画面への応答・通知（追加権限の確認を表示）。8. 設定画面から拡張管理への要求（新しい版への同意）。9. 拡張管理の内部処理（同意の対象と版を再検証）。10. 拡張管理から実行環境への要求（新しい版をロード）。11. 実行環境から拡張管理への応答・通知（実行開始を確認）。12. 拡張管理から設定画面への応答・通知（有効状態を通知）。</desc>
-  <defs>
+  <defs id="dark">
+    <style id="palette">
+      @media screen and (prefers-color-scheme: dark) { :root:not(:target) { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e } }
+      #dark:target, #dark:target ~ * { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e }
+    </style>
     <style>text{font-family:"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif}path{stroke-linecap:round;stroke-linejoin:round}</style>
-    <marker id="send" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto"><path d="M1 1 13 7 1 13Z" fill="#5947bd"/></marker>
-    <marker id="reply" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto"><path d="M1 1 11 7 1 13" fill="none" stroke="#117366" stroke-width="2.3"/></marker>
+    <marker id="send" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto"><path d="M1 1 13 7 1 13Z" fill="var(--brand,#8b441b)"/></marker>
+    <marker id="reply" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto"><path d="M1 1 11 7 1 13" fill="none" stroke="var(--text,#33302f)" stroke-width="2.3"/></marker>
   </defs>
-  <rect x="0" y="0" width="880" height="883" rx="14" fill="#f8f9fd" stroke="none"/>
+  <rect x="0" y="0" width="880" height="883" rx="14" fill="var(--paper,#faf9f7)" stroke="none"/>
 
   <g id="legend">
-    <text id="t35" x="28" y="40" font-size="22" font-weight="600" fill="#202745" text-anchor="start">更新で要求権限が増えたときの再同意</text>
-    <path d="M502 32H550" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
-    <text id="t33" x="583" y="38" font-size="16" font-weight="500" fill="#5947bd" text-anchor="middle">要求</text>
-    <path d="M672 32H622" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#reply)"/>
-    <text id="t34" x="730" y="38" font-size="16" font-weight="500" fill="#117366" text-anchor="middle">応答・通知</text>
+    <text id="t35" x="28" y="40" font-size="22" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">更新で要求権限が増えたときの再同意</text>
+    <path d="M502 32H550" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2" marker-end="url(#send)"/>
+    <text id="t33" x="583" y="38" font-size="16" font-weight="500" fill="var(--brand,#8b441b)" text-anchor="middle">要求</text>
+    <path d="M672 32H622" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#reply)"/>
+    <text id="t34" x="730" y="38" font-size="16" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">応答・通知</text>
   </g>
   <g id="actor-1">
-    <path d="M160 130V860" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="65" y="62" width="190" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
-    <text id="t1" x="160" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">設定画面</text>
-    <text id="t2" x="160" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">UI ブリッジ</text>
-    <rect x="156" y="857" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+    <path d="M160 130V860" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="65" y="62" width="190" height="68" rx="11" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <text id="t1" x="160" y="91" font-size="18.5" font-weight="600" fill="var(--heading,#151416)" text-anchor="middle">設定画面</text>
+    <text id="t2" x="160" y="114" font-size="15.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="middle">UI ブリッジ</text>
+    <rect x="156" y="857" width="8" height="8" rx="4" fill="var(--rail,#8b837c)" stroke="none"/>
   </g>
   <g id="actor-2">
-    <path d="M360 130V860" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="265" y="62" width="190" height="68" rx="11" fill="#5947bd" stroke="#5947bd" stroke-width="1.5"/>
-    <text id="t3" x="360" y="91" font-size="18.5" font-weight="600" fill="#ffffff" text-anchor="middle">拡張管理</text>
-    <text id="t4" x="360" y="114" font-size="15.5" font-weight="400" fill="#f1efff" text-anchor="middle">manager</text>
-    <rect x="356" y="857" width="8" height="8" rx="4" fill="#5947bd" stroke="none"/>
+    <path d="M360 130V860" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="265" y="62" width="190" height="68" rx="11" fill="var(--brand,#8b441b)" stroke="var(--brand,#8b441b)" stroke-width="1.5"/>
+    <text id="t3" x="360" y="91" font-size="18.5" font-weight="600" fill="var(--paper,#faf9f7)" text-anchor="middle">拡張管理</text>
+    <text id="t4" x="360" y="114" font-size="15.5" font-weight="400" fill="var(--paper,#faf9f7)" text-anchor="middle">manager</text>
+    <rect x="356" y="857" width="8" height="8" rx="4" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="actor-3">
-    <path d="M560 130V860" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="465" y="62" width="190" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
-    <text id="t5" x="560" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">権限規則</text>
-    <text id="t6" x="560" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">policy</text>
-    <rect x="556" y="857" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+    <path d="M560 130V860" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="465" y="62" width="190" height="68" rx="11" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <text id="t5" x="560" y="91" font-size="18.5" font-weight="600" fill="var(--heading,#151416)" text-anchor="middle">権限規則</text>
+    <text id="t6" x="560" y="114" font-size="15.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="middle">policy</text>
+    <rect x="556" y="857" width="8" height="8" rx="4" fill="var(--rail,#8b837c)" stroke="none"/>
   </g>
   <g id="actor-4">
-    <path d="M760 130V860" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="665" y="62" width="190" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
-    <text id="t7" x="760" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">実行環境</text>
-    <text id="t8" x="760" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">ローダー</text>
-    <rect x="756" y="857" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+    <path d="M760 130V860" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="665" y="62" width="190" height="68" rx="11" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <text id="t7" x="760" y="91" font-size="18.5" font-weight="600" fill="var(--heading,#151416)" text-anchor="middle">実行環境</text>
+    <text id="t8" x="760" y="114" font-size="15.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="middle">ローダー</text>
+    <rect x="756" y="857" width="8" height="8" rx="4" fill="var(--rail,#8b837c)" stroke="none"/>
   </g>
   <g id="step-1">
-    <text id="t9" x="29" y="173" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">01</text>
-    <rect x="132" y="145" width="256" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t10" x="260" y="167" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">extension.update ＋ 新版</text>
-    <path d="M164 179H356" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
-    <rect x="156.5" y="175.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+    <text id="t9" x="29" y="173" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">01</text>
+    <rect x="132" y="145" width="256" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t10" x="260" y="167" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">extension.update ＋ 新版</text>
+    <path d="M164 179H356" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="156.5" y="175.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="step-2">
-    <text id="t11" x="29" y="233" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">02</text>
-    <rect x="346" y="205" width="228" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t12" x="460" y="227" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">旧版と新版の権限を比較</text>
-    <path d="M364 239H556" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
-    <rect x="356.5" y="235.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+    <text id="t11" x="29" y="233" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">02</text>
+    <rect x="346" y="205" width="228" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t12" x="460" y="227" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">旧版と新版の権限を比較</text>
+    <path d="M364 239H556" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="356.5" y="235.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="step-3">
-    <text id="t13" x="29" y="293" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">03</text>
-    <rect x="346" y="265" width="228" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t14" x="460" y="287" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">対象サイトの追加を検出</text>
-    <path d="M556 299H364" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
-    <rect x="556.5" y="295.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+    <text id="t13" x="29" y="293" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">03</text>
+    <rect x="346" y="265" width="228" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t14" x="460" y="287" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">対象サイトの追加を検出</text>
+    <path d="M556 299H364" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="556.5" y="295.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)" stroke="none"/>
   </g>
   <g id="step-4">
-    <text id="t15" x="29" y="353" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">04</text>
-    <rect x="474" y="325" width="172" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t16" x="560" y="347" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">旧版の実行を停止</text>
-    <path d="M364 359H756" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
-    <rect x="356.5" y="355.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+    <text id="t15" x="29" y="353" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">04</text>
+    <rect x="474" y="325" width="172" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t16" x="560" y="347" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">旧版の実行を停止</text>
+    <path d="M364 359H756" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="356.5" y="355.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="step-5">
-    <text id="t17" x="29" y="413" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">05</text>
-    <rect x="474" y="385" width="172" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t18" x="560" y="407" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">購読と処理を終了</text>
-    <path d="M756 419H364" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
-    <rect x="756.5" y="415.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+    <text id="t17" x="29" y="413" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">05</text>
+    <rect x="474" y="385" width="172" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t18" x="560" y="407" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">購読と処理を終了</text>
+    <path d="M756 419H364" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="756.5" y="415.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)" stroke="none"/>
   </g>
   <g id="step-6">
-    <text id="t19" x="29" y="473" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">06</text>
-    <rect x="374" y="445" width="172" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t20" x="460" y="467" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">旧版の権限を失効</text>
-    <path d="M364 479H556" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
-    <rect x="356.5" y="475.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+    <text id="t19" x="29" y="473" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">06</text>
+    <rect x="374" y="445" width="172" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t20" x="460" y="467" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">旧版の権限を失効</text>
+    <path d="M364 479H556" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="356.5" y="475.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="step-7">
-    <text id="t21" x="29" y="533" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">07</text>
-    <rect x="155.5" y="505" width="209" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t22" x="260" y="527" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">追加権限の確認を表示</text>
-    <path d="M356 539H164" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
-    <rect x="356.5" y="535.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+    <text id="t21" x="29" y="533" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">07</text>
+    <rect x="155.5" y="505" width="209" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t22" x="260" y="527" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">追加権限の確認を表示</text>
+    <path d="M356 539H164" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="356.5" y="535.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)" stroke="none"/>
   </g>
   <g id="step-8">
-    <text id="t23" x="29" y="593" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">08</text>
-    <rect x="174" y="565" width="172" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t24" x="260" y="587" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">新しい版への同意</text>
-    <path d="M164 599H356" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
-    <rect x="156.5" y="595.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+    <text id="t23" x="29" y="593" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">08</text>
+    <rect x="174" y="565" width="172" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t24" x="260" y="587" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">新しい版への同意</text>
+    <path d="M164 599H356" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="156.5" y="595.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="step-9">
-    <text id="t25" x="29" y="653" font-size="15" font-weight="600" fill="#505d79" text-anchor="middle">09</text>
-    <rect x="246" y="627" width="228" height="37" rx="9" fill="#e9edf6" stroke="#d5dcec"/>
-    <text id="t26" x="360" y="652" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">同意の対象と版を再検証</text>
+    <text id="t25" x="29" y="653" font-size="15" font-weight="600" fill="var(--muted,#635d59)" text-anchor="middle">09</text>
+    <rect x="246" y="627" width="228" height="37" rx="9" fill="var(--hover,#4428140c)" stroke="var(--edge,#d5d0ca)"/>
+    <text id="t26" x="360" y="652" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">同意の対象と版を再検証</text>
   </g>
   <g id="step-10">
-    <text id="t27" x="29" y="713" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">10</text>
-    <rect x="474" y="685" width="172" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t28" x="560" y="707" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">新しい版をロード</text>
-    <path d="M364 719H756" fill="none" stroke="#5947bd" stroke-width="2" marker-end="url(#send)"/>
-    <rect x="356.5" y="715.5" width="7" height="7" rx="3.5" fill="#5947bd" stroke="none"/>
+    <text id="t27" x="29" y="713" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">10</text>
+    <rect x="474" y="685" width="172" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t28" x="560" y="707" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">新しい版をロード</text>
+    <path d="M364 719H756" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2" marker-end="url(#send)"/>
+    <rect x="356.5" y="715.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="step-11">
-    <text id="t29" x="29" y="773" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">11</text>
-    <rect x="483" y="745" width="154" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t30" x="560" y="767" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">実行開始を確認</text>
-    <path d="M756 779H364" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
-    <rect x="756.5" y="775.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+    <text id="t29" x="29" y="773" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">11</text>
+    <rect x="483" y="745" width="154" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t30" x="560" y="767" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">実行開始を確認</text>
+    <path d="M756 779H364" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="756.5" y="775.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)" stroke="none"/>
   </g>
   <g id="step-12">
-    <text id="t31" x="29" y="833" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">12</text>
-    <rect x="183" y="805" width="154" height="29" rx="6" fill="#f8f9fd" stroke="none"/>
-    <text id="t32" x="260" y="827" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">有効状態を通知</text>
-    <path d="M356 839H164" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
-    <rect x="356.5" y="835.5" width="7" height="7" rx="3.5" fill="#117366" stroke="none"/>
+    <text id="t31" x="29" y="833" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">12</text>
+    <rect x="183" y="805" width="154" height="29" rx="6" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t32" x="260" y="827" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">有効状態を通知</text>
+    <path d="M356 839H164" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#reply)"/>
+    <rect x="356.5" y="835.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)" stroke="none"/>
   </g>
 </svg>

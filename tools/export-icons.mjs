@@ -3,7 +3,34 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
-import { box, grid, mark, path, save, strokeWidth, tile } from './icon-art.mjs'
+import { box, file, grid, mark, path, save, strokeWidth, tile } from './icon-art.mjs'
+
+// Same artwork on all clients. Respect the vendor files' clear space,
+// especially the full Blossom canvas. No recoloring or network at runtime.
+const appleIcons = 'macOS/Sources/GargantuaSync/ProviderIcons'
+for (const theme of ['light', 'dark']) {
+  const drawable = 'android/app/src/main/res/drawable' + (theme === 'dark' ? '-night' : '') + '-nodpi'
+  for (const dir of [appleIcons, drawable]) {
+    if (!process.argv.includes('--check')) await mkdir(file(dir), { recursive: true })
+  }
+  for (const id of ['codex', 'grok', 'opencode', 'groq', 'openrouter', 'google']) {
+    const symbol = { groq: 'lightning', google: 'chip' }[id]
+    const source = symbol ?? id + '_' + theme
+    const inset = id === 'codex' ? 0 : 32
+    const vertical = id === "opencode" ? 24 : inset
+    const size = 128 - inset * 2
+    const background = '#00000000'
+    const png = await sharp(file('design/providers/' + source + '.svg'), { density: 432 })
+      .resize(size, 128 - 2 * vertical, { fit: 'contain', background })
+      .extend({ top: vertical, right: inset, bottom: vertical, left: inset, background })
+      .png({ compressionLevel: 9 }).toBuffer()
+    await save(appleIcons + '/' + id + '_' + theme + '.png', png)
+    // Android and CEF also use the neutral chip for unbranded connections.
+    const asset = symbol === 'chip' ? 'chip' : id
+    if (theme === 'light' || !symbol) await save(drawable + '/provider_' + asset + '.png', png)
+    if (theme === 'light') await save('desktop/assets/provider_' + asset + '.png', png)
+  }
+}
 
 await save('desktop/assets/gargantua.svg', tile(512))
 

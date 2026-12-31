@@ -4,6 +4,8 @@ mod files;
 mod native;
 mod pairing;
 
+pub(crate) use native::provider_key;
+
 use crate::core::Browser;
 use gargantua_contracts::{Fault, Result as CoreResult};
 use serde::{Deserialize, Serialize};

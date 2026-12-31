@@ -23,6 +23,10 @@ struct LibraryPanel: View {
                 case .downloads: downloadList
                 case .settings: settingsPage
                 case .routing: rules
+                case .sync:
+                    if let sync = browser.cloud, !browser.isPrivate {
+                        CloudSettingsView(sync: sync, profiles: browser.snapshot.profiles, open: browser.openShared)
+                    }
                 case .devices:
                     if let sync = browser.cloud, !browser.isPrivate {
                         DeviceFolders(browser: browser, sync: sync)
@@ -53,6 +57,9 @@ struct LibraryPanel: View {
                 CloudTabsSection(sync: sync, profiles: browser.snapshot.profiles, open: browser.openShared)
             }
             Button("新しいタブ", systemImage: "plus") { browser.run { try await browser.newTab() } }
+            if !browser.isPrivate {
+                Button("エージェントタブを開く", systemImage: "terminal") { browser.run { try await browser.openAgentTab() } }
+            }
             Button("プロフィールを切り替える", systemImage: "person.crop.circle") { browser.panel = .profiles }
         }.navigationTitle("タブ")
     }

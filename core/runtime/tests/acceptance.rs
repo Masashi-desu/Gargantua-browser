@@ -716,3 +716,174 @@ fn recovering_one_host_revokes_its_requests_and_only_its_unfinished_downloads() 
         1
     );
 }
+
+#[test]
+fn agent_presentation_is_per_host_switchable_and_private_profiles_cannot_access_it() {
+    let (mut rt, work, _) = setup();
+    let home = call(
+        &mut rt,
+        "profile.create",
+        json!({"name":"Home","engineId":WEBKIT}),
+    );
+    let private = call(
+        &mut rt,
+        "profile.create",
+        json!({"name":"Private","engineId":WEBKIT,"isEphemeral":true}),
+    );
+    let mut show = |profile: &Value, mut options: Value| {
+        options["profileId"] = profile["id"].clone();
+        call(&mut rt, "harness.visibility", options)
+    };
+    assert_eq!(show(&work, json!({})), json!({"shared":true,"hidden":[]}));
+    show(&work, json!({"item":"p-project","hidden":true}));
+    assert_eq!(show(&home, json!({}))["hidden"], json!(["p-project"]));
+    assert_eq!(show(&work, json!({"shared":false}))["shared"], false);
+    show(&work, json!({"item":"p-project","hidden":false}));
+    show(&work, json!({"item":"s-thread","hidden":true}));
+    assert_eq!(show(&home, json!({}))["hidden"], json!(["p-project"]));
+    assert_eq!(
+        show(&home, json!({"peer":"1234567890abcdef"}))["hidden"],
+        json!([])
+    );
+    assert_eq!(
+        show(&home, json!({"shared":true}))["hidden"],
+        json!(["p-project"])
+    );
+    assert_eq!(
+        show(&work, json!({"shared":false}))["hidden"],
+        json!(["s-thread"])
+    );
+    assert_eq!(show(&work, json!({"provider":"grok"}))["hidden"], json!([]));
+    assert_eq!(
+        show(
+            &home,
+            json!({"provider":"grok","item":"s-other","hidden":true})
+        )["hidden"],
+        json!(["s-other"])
+    );
+    assert_eq!(
+        show(&work, json!({"provider":"grok"}))["hidden"],
+        json!(["s-other"])
+    );
+    assert_eq!(
+        show(&work, json!({"provider":"codex"}))["hidden"],
+        json!(["s-thread"])
+    );
+    for method in [
+        "harness.setup",
+        "harness.configure",
+        "harness.visibility",
+        "harness.start",
+        "harness.poll",
+        "harness.project",
+    ] {
+        let error = rt
+            .invoke(request(method, json!({"profileId":private["id"]})))
+            .unwrap_err();
+        assert_eq!(error.kind, "Denied");
+    }
+    let mut action = request(
+        "harness.start",
+        json!({"profileId":work["id"],"request":{"provider":"codex","action":{"kind":"list"}}}),
+    );
+    action.meta.idempotency_key = Some(Uuid::new_v4());
+    assert_eq!(rt.invoke(action).unwrap_err().kind, "Denied");
+    assert!(rt.invoke(request("harness.start",json!({"profileId":work["id"],"request":{"provider":"codex","action":{"kind":"send","project":"p-test","text":"one","cwd":"/tmp"}}}))).is_err());
+    assert_eq!(
+        rt.invoke(request(
+            "sync.files.start",
+            json!({"query":{"harness":{"provider":"codex","action":{"kind":"list"}}}})
+        ))
+        .unwrap_err()
+        .kind,
+        "Denied"
+    );
+}
+
+#[test]
+fn provider_management_requires_local_consent_and_disable_is_global() {
+    let (mut rt, work, _) = setup();
+    let home = call(
+        &mut rt,
+        "profile.create",
+        json!({"name":"Home","engineId":WEBKIT}),
+    );
+    for operation in ["login", "install", "update"] {
+        let args = json!({"profileId":work["id"],"provider":"grok","operation":operation});
+        assert_eq!(
+            rt.invoke(request("harness.setup", args)).unwrap_err().kind,
+            "Denied"
+        );
+        let injected = json!({"profileId":work["id"],"request":{"provider":"grok","action":{"kind":operation}}});
+        assert!(rt.invoke(request("harness.start", injected)).is_err());
+    }
+    let mut args = json!({"profileId":work["id"],"provider":"grok","options":{"enabled":false}});
+    assert_eq!(
+        rt.invoke(request("harness.configure", args.clone()))
+            .unwrap_err()
+            .kind,
+        "Denied"
+    );
+    args["confirmed"] = json!(true);
+    for key in ["key", "peer"] {
+        let mut remote = args.clone();
+        remote[key] = json!("1234567890abcdef");
+        assert_eq!(
+            rt.invoke(request("harness.configure", remote.clone()))
+                .unwrap_err()
+                .kind,
+            "Denied"
+        );
+        remote["operation"] = json!("check");
+        assert_eq!(
+            rt.invoke(request("harness.setup", remote))
+                .unwrap_err()
+                .kind,
+            "Denied"
+        );
+    }
+    let mut path = args.clone();
+    path["options"]["executable"] = json!("grok --arg");
+    assert!(rt.invoke(request("harness.configure", path)).is_err());
+    call(&mut rt, "harness.configure", args);
+    let status = call(
+        &mut rt,
+        "harness.setup",
+        json!({"profileId":work["id"],"provider":"grok","operation":"check"}),
+    );
+    assert!(
+        rt.invoke(request(
+            "harness.poll",
+            json!({"profileId":home["id"],"ticket":status["ticket"]})
+        ))
+        .is_err()
+    );
+    let mut poll = |profile: &Value, job: &Value| {
+        for _ in 0..200 {
+            let reply = call(
+                &mut rt,
+                "harness.poll",
+                json!({"profileId":profile["id"],"ticket":job["ticket"]}),
+            );
+            if !reply["result"].is_null() {
+                return reply["result"].clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("provider call timed out");
+    };
+    let item = poll(&work, &status);
+    assert_eq!(item["enabled"], false);
+    assert!(item["signedIn"].is_null() && item["version"].is_null());
+    let list = call(
+        &mut rt,
+        "harness.start",
+        json!({"profileId":home["id"],"request":{"provider":"grok","action":{"kind":"list"}}}),
+    );
+    let reply = call(
+        &mut rt,
+        "harness.poll",
+        json!({"profileId":home["id"],"ticket":list["ticket"]}),
+    );
+    assert_eq!(reply["result"]["error"], "disabled");
+}

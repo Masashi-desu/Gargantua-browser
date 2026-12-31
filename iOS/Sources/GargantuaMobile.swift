@@ -90,7 +90,7 @@ struct BrowserPage: View {
     @State private var choosingFolder = false
     @Environment(\.colorScheme) private var colorScheme
 
-    private var hasPage: Bool { browser.showingFiles || session.committedURL != nil || session.loading || session.failure != nil }
+    private var hasPage: Bool { browser.agentTab != nil || browser.showingFiles || session.committedURL != nil || session.loading || session.failure != nil }
     private var loading: Bool { !browser.showingFiles && session.loading }
     var body: some View {
         VStack(spacing: 0) {
@@ -98,7 +98,7 @@ struct BrowserPage: View {
                 HStack(spacing: 8) {
                     if regular && !focus {
                         Button("サイドバー", systemImage: "sidebar.left") { sidebar.toggle() }
-                        historyButtons
+                        if browser.agentTab == nil { historyButtons }
                     }
                     addressBar
                     if !focus {
@@ -113,19 +113,21 @@ struct BrowserPage: View {
                                 browser.run { try await browser.toggleFavorite() }
                             }
                         }
-                        if regular { actions }
+                        if regular || browser.agentTab != nil { actions }
                     }
                 }
                 .labelStyle(.iconOnly)
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 Divider()
             }
-            if let state = browser.files, let url = state.browser.url {
+            if let workspace = browser.agentTab, let sync = browser.cloud {
+                AgentTabView(workspace: workspace, sync: sync) { browser.panel = .sync }
+            } else if let state = browser.files, let url = state.browser.url {
                 LocalFileView(store: browser, state: state, url: url) { choosingFolder = true }
             } else {
                 webPage
             }
-            if !regular && !focus {
+            if !regular && !focus && browser.agentTab == nil {
                 Divider()
                 HStack {
                     historyButtons
@@ -184,6 +186,7 @@ struct BrowserPage: View {
 
     private var addressIcon: String {
         if focus || !hasPage { return "magnifyingglass" }
+        if browser.agentTab != nil { return "terminal" }
         if let state = browser.files, state.browser.url != nil { return state.folder.device == nil ? state.browser.symbol : "desktopcomputer" }
         return session.committedURL?.scheme == "https" ? "lock.fill" : "exclamationmark.triangle"
     }
@@ -214,7 +217,7 @@ struct BrowserPage: View {
             if focus {
                 Button("消去", systemImage: "xmark.circle.fill") { browser.address = "" }
                     .foregroundStyle(.secondary)
-            } else if hasPage {
+            } else if hasPage && browser.agentTab == nil {
                 Button(loading ? "停止" : "再読み込み", systemImage: loading ? "xmark" : "arrow.clockwise") {
                     browser.reloadOrStop()
                 }
@@ -252,7 +255,7 @@ struct BrowserPage: View {
     }
 
     @ViewBuilder private var actions: some View {
-        if !regular || !sidebar {
+        if (!regular && browser.agentTab == nil) || (regular && !sidebar) {
             Button("新しいタブ", systemImage: "plus") { browser.run { try await browser.newTab() } }
                 .keyboardShortcut("t").frame(minWidth: 40, minHeight: 44)
             if !regular { Spacer() }
@@ -265,9 +268,20 @@ struct BrowserPage: View {
             }.accessibilityLabel("タブ \(browser.tabs.count) 件").frame(minWidth: 40, minHeight: 44)
             if !regular { Spacer() }
         }
+        if !regular, browser.agentTab != nil {
+            Button("タブ一覧", systemImage: "square.on.square") { browser.panel = .tabs }
+                .frame(minWidth: 40, minHeight: 44)
+        }
         Menu {
+            if !regular, browser.agentTab != nil {
+                Button("新しいタブ", systemImage: "plus") { browser.run { try await browser.newTab() } }
+            }
             Button("フォルダを開く", systemImage: "folder") { choosingFolder = true }
             if !browser.isPrivate {
+                Button("エージェントタブを開く", systemImage: "terminal") {
+                    browser.run { try await browser.openAgentTab() }
+                }
+                .accessibilityIdentifier("agents.open")
                 Button("ほかの端末のファイル", systemImage: "desktopcomputer") { browser.panel = .devices }
             }
             if !browser.showingFiles, let url = session.committedURL, !browser.isPrivate {

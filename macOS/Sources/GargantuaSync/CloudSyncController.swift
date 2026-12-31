@@ -50,7 +50,10 @@ public final class CloudSyncController: ObservableObject {
     public var localHomes: (@MainActor () async throws -> [LocalHome])?
     public var installHome: (@MainActor (SharedHome, HomePackage) async throws -> Void)?
 
-    private let connection: RustCoreConnection
+    let connection: RustCoreConnection
+    #if os(macOS)
+    lazy var providerManager = ProviderManager(connection: connection)
+    #endif
     private let file: URL
     private let secrets: any CloudSecrets
     private let storage: ICloudStorage
@@ -552,7 +555,7 @@ extension CloudSyncController {
             guard generation == current, !Task.isCancelled else { return }
             guard synced == true, configuration.keyID != nil else {
                 deviceIssue = issue ?? configuration.destinations.compactMap { failures[$0.id] }.first
-                    ?? "同期先と端末の登録状況を確認して、もう一度ファイル共有をオンにしてください。"
+                    ?? "同期先と端末の登録状況を確認して、もう一度外部操作をオンにしてください。"
                 return
             }
         }
@@ -644,8 +647,8 @@ extension CloudSyncController {
         }
     }
 
-    private func withDevice<T: Sendable>(_ action: (CloudCore) async throws -> T) async throws -> T {
-        guard enabled, !suspended, devices.enabled else { throw DeviceIssue("設定の「クラウド同期」で端末間のファイル共有をオンにしてください。") }
+    func withDevice<T: Sendable>(_ action: (CloudCore) async throws -> T) async throws -> T {
+        guard enabled, !suspended, devices.enabled else { throw DeviceIssue("設定の「クラウド同期」で外部操作（ファイル・エージェント）をオンにしてください。") }
         let current = generation
         do {
             let core = CloudCore(connection, configuration, key: try key())

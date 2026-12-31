@@ -36,8 +36,30 @@ test('preview requests are read-only and confined to the public directory', asyn
   assert.equal(head.status, 200)
   assert.equal(await head.text(), '')
   assert.equal((await fetch(origin, { method: 'POST' })).status, 405)
-  for (const path of ['/README.md', '/.git/config', '/Gargantua-browser/missing.js', '/..%2ftools/docs/ui.js']) {
+  for (const path of ['/README.md', '/.git/config', '/Gargantua-browser/missing.js', '/..%2ftools/docs/ui.js',
+    '/docs/.env', '/docs/..%2FREADME.md', '/Gargantua-browser/docs/providers/README.md']) {
     assert.equal((await fetch(origin + path)).status, 404, path)
   }
   assert.equal((await fetch(origin + '/%ff')).status, 400)
+})
+
+test('the product opens the same nested documentation under either preview prefix', async t => {
+  const origin = await listen(t)
+  for (const mount of ['/', '/Gargantua-browser/']) {
+    const docs = origin + mount + 'docs/'
+    assert.equal((await fetch(docs.slice(0, -1))).url, docs)
+    const page = await fetch(docs + '05-integrations/04-agents/01-models/README.md')
+    assert.equal(page.url, docs + '05-integrations/04-agents/01-models/')
+    const html = await page.text()
+    assert.match(html, /<h1>ハーネスとモデル<\/h1>/)
+    assert.equal(new URL(html.match(/class="product" href="([^"]+)"/)[1], page.url).href, origin + mount)
+    assert.equal(new URL(html.match(/rel="stylesheet" href="([^"]+)"/)[1], page.url).href, docs + 'style.css')
+    const path = '05-integrations/04-agents/architecture.svg'
+    const source = await readFile(new URL('../../docs/' + path, import.meta.url), 'utf8')
+    for (const theme of ['light', 'dark']) {
+      const diagram = await fetch(docs + path + '?theme=' + theme + '#' + theme)
+      assert.equal(diagram.headers.get('content-type'), 'image/svg+xml')
+      assert.equal(await diagram.text(), source)
+    }
+  }
 })

@@ -1,9 +1,11 @@
 import { readFile } from 'node:fs/promises'
 import { box, file, mark, save, strokeWidth, tile, weight } from '../icon-art.mjs'
 
-await save('pages/mark.svg', `<svg xmlns="http://www.w3.org/2000/svg" ${box} role="img" aria-label="Gargantua">
+const logo = `<svg xmlns="http://www.w3.org/2000/svg" ${box} role="img" aria-label="Gargantua">
   ${mark('#fff', strokeWidth)}
-</svg>\n`)
+</svg>\n`
+await save('pages/mark.svg', logo)
+await save('tools/docs/logo.svg', logo)
 await save('pages/favicon.svg', tile(16))
 
 // Inline the tiny tab logo so the WebGL texture can be built from a local file.

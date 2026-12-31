@@ -67,6 +67,11 @@ struct BrowserProbe {
         guard let initial = model.selectedTabID, model.activeProfile?.isEphemeral == true else {
             throw Failure("First launch requires a regular profile")
         }
+        model.openAgentTab()
+        guard model.agentTab == nil, !model.isAgentTabSelected, model.alertMessage != nil else {
+            throw Failure("Private browsing accepted the agent tab")
+        }
+        model.alertMessage = nil
         guard let localHomes = cloud.localHomes, try await localHomes().isEmpty else {
             throw Failure("Private profile was included in cloud homes")
         }
@@ -175,6 +180,28 @@ struct BrowserProbe {
         try await wait("initial visit", model) { model.snapshot.history.count == 1 }
         guard let tabID = model.selectedTabID else { throw Failure("Missing tab") }
         let visit = model.snapshot.history[0].id
+        await model.handleExternalInput(GargantuaInternalURL.agents)
+        guard model.agentTab == nil else { throw Failure("A deep link opened an agent tab") }
+        await model.navigateAddress("gargantua://agents")
+        guard let workspace = model.agentTab, model.isAgentTabSelected, model.selectedTabID == tabID,
+              model.addressText == "gargantua://agents" else { throw Failure("Agent tab did not open") }
+        workspace.selectProvider(.grok)
+        workspace.selectProvider(.opencode)
+        await model.navigateAddress("gargantua://settings/providers")
+        guard !model.isAgentTabSelected, model.agentTab === workspace, model.settingsPage == .providers,
+              model.addressText == "gargantua://settings/providers" else {
+            throw Failure("Provider settings replaced the agent workspace or opened a web page")
+        }
+        model.closeSettingsTab()
+        model.openAgentTab()
+        guard model.agentTab === workspace, workspace.provider == .opencode else {
+            throw Failure("Reopening the agent tab lost the selected provider")
+        }
+        model.closeAgentTab()
+        guard !model.showingTool, model.agentTab == nil, model.selectedTabID == tabID,
+              model.snapshot.history.map(\.id) == [visit] else {
+            throw Failure("Agent tab leaked into browser navigation")
+        }
         for engine in [RenderingEngineID.webkit, .chromium, .webkit] {
             if model.selectedTab?.engineID != engine {
                 await model.switchEngine(to: engine)
@@ -186,6 +213,12 @@ struct BrowserProbe {
             }
             if engine == .chromium {
                 try await verifyRendererLoss(model, window: window, chromium: tabID)
+            }
+            // Engines can report the document title after completing navigation,
+            // especially after renderer recovery. Snapshot the finished web page.
+            try await wait("page before local files (\(engine))", model) {
+                model.selectedTab?.url == address && model.selectedTab?.loadingState == .complete
+                    && model.selectedTab?.title == "Native Probe"
             }
             try await verifyLocalFiles(model, tabID: tabID, window: window)
             let page = try await model.selectedSession?.evaluateJavaScript("document.title")

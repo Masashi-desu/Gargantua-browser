@@ -4,6 +4,7 @@ import Foundation
 /// engine session and are translated to one of these destinations by the app shell.
 public enum GargantuaInternalDestination: Hashable, Sendable {
     case dashboard
+    case agents
     case settings(InternalSettingsPage)
 }
 
@@ -22,11 +23,13 @@ public enum InternalSettingsPage: String, CaseIterable, Codable, Hashable, Senda
     case routing
     case automation
     case sync
+    case providers
 }
 
 public enum GargantuaInternalURL {
     public static let scheme = "gargantua"
 
+    public static let agents = URL(string: "gargantua://agents")!
     public static let dashboard = URL(string: "gargantua://dashboard")!
 
     public static func settings(_ page: InternalSettingsPage = .profile) -> URL {
@@ -46,6 +49,8 @@ public enum GargantuaInternalURL {
 
         let pathComponents = url.path.split(separator: "/", omittingEmptySubsequences: true)
         switch host {
+        case "agents" where pathComponents.isEmpty:
+            return .agents
         case "dashboard" where pathComponents.isEmpty:
             return .dashboard
         case "settings" where pathComponents.isEmpty:
@@ -65,6 +70,8 @@ public enum GargantuaInternalURL {
         switch destination {
         case .dashboard:
             dashboard
+        case .agents:
+            agents
         case let .settings(page):
             settings(page)
         }

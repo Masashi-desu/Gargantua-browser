@@ -1,7 +1,8 @@
-//! A dedicated, scoped file transfer protocol. The peer cannot send browser RPC,
-//! supply an absolute path, execute commands, or access browser state.
+//! Typed file and harness requests for registered devices. Peers cannot send
+//! browser RPC, absolute paths, arbitrary provider RPC, or process arguments.
 #![forbid(unsafe_code)]
 
+pub mod harness;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod host;
 mod wire;
@@ -128,6 +129,8 @@ pub struct Query {
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub write: Option<WriteRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness: Option<harness::Request>,
 }
 
 /// A second location is always relative to a grant on the same peer.
@@ -247,6 +250,14 @@ fn valid_parts(parts: &[String]) -> bool {
 
 impl Query {
     fn valid(&self) -> bool {
+        if let Some(request) = &self.harness {
+            return self.write.is_none()
+                && self.share.is_none()
+                && self.version.is_none()
+                && self.parts.is_empty()
+                && self.offset == 0
+                && request.valid();
+        }
         valid_parts(&self.parts)
             && self.version.as_ref().is_none_or(|s| s.len() <= 128)
             && (self.share.is_some()
@@ -302,6 +313,9 @@ pub struct Entry {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Page {
+    Harness {
+        reply: Box<harness::Reply>,
+    },
     Directory {
         entries: Vec<Entry>,
         more: bool,
@@ -335,7 +349,16 @@ pub enum Page {
 
 impl Page {
     fn validate(&self, q: &Query) -> Result<()> {
+        if q.harness.is_some()
+            && !matches!(
+                self,
+                Self::Harness { .. } | Self::Denied | Self::Unavailable
+            )
+        {
+            return Err(Fault::denied());
+        }
         let valid = match self {
+            Self::Harness { reply } => q.harness.as_ref().is_some_and(|r| reply.matches(r)),
             Self::Directory {
                 entries,
                 more,
@@ -496,6 +519,23 @@ pub struct Session {
 }
 
 impl Session {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn harness(&self) -> &harness::Hub {
+        &self.server.harness
+    }
+
+    /// Reset the transport without interrupting a local PC tab.
+    pub fn fresh(&self) -> Self {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let mut next = Self::default();
+            next.server.harness = self.server.harness.clone();
+            next
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        Self::default()
+    }
+
     pub fn routes(&self) -> Vec<Route> {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {

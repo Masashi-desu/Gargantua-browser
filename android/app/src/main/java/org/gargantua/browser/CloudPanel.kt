@@ -66,6 +66,7 @@ internal class CloudPanel(private val owner: BrowserActivity, private val model:
         dialog?.setOnDismissListener(null)
         dialog?.dismiss()
         dialog = null
+        owner.renderAgents()
     }
 
     private fun refresh() {
@@ -110,14 +111,14 @@ internal class CloudPanel(private val owner: BrowserActivity, private val model:
             }
             if (!options.enabled) caption("登録には PC が必要です。PC の「クラウド同期」で QRコードを表示してください。")
             if (options.enabled) {
-                caption("端末間のファイル共有", true)
+                caption("外部操作（ファイル・エージェント）", true)
                 caption("LAN または接続済みの VPN で PC のファイルを開きます。端末名と公開鍵などを暗号化して同期します。")
                 if (sync.devices.enabled) {
-                    caption("ファイル共有の確認コード　" + sync.devices.code)
-                    caption("PC でコードを照合し、「自分の端末として登録」を選ぶと次回からホームを読み書きできます。")
+                    caption("外部操作の確認コード　" + sync.devices.code)
+                    caption("PC でコードを照合し、「自分の端末として登録」を選ぶとファイルの読み書きと PC で有効なエージェントハーネスの操作ができます。一時共有はファイルのみです。")
                     action("ほかの端末のファイル") { close(); owner.deviceFolders() }
-                    action("ファイル共有をオフにする") { model.submit { cloud.fileSharing(false) } }
-                } else action("ファイル共有をオンにする") { model.submit { cloud.fileSharing(true) } }
+                    action("外部操作をオフにする") { model.submit { cloud.fileSharing(false) } }
+                } else action("外部操作をオンにする") { model.submit { cloud.fileSharing(true) } }
                 sync.deviceIssue?.let { caption(it) }
             }
             caption("同期先", true)

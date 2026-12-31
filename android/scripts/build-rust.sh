@@ -24,7 +24,7 @@ for ABI in "$@"; do
     KEY=$(printf '%s' "$TARGET" | tr '-' '_')
     UPPER=$(printf '%s' "$KEY" | tr '[:lower:]' '[:upper:]')
     env "CC_$KEY=$CC" "AR_$KEY=$BIN/llvm-ar" "CARGO_TARGET_${UPPER}_LINKER=$CC" \
-        cargo build --locked -p gargantua-bridge --lib --target "$TARGET" --release
+        python3 core/build-release.py cargo build --locked -p gargantua-bridge --lib --target "$TARGET" --release
     mkdir -p "$DEST/$ABI"
     "$CC" -std=c17 -Wall -Wextra -Werror -fvisibility=hidden -fPIC -shared -O2 \
         -Wl,-z,relro,-z,now,-z,max-page-size=16384,--no-undefined,--exclude-libs,ALL \

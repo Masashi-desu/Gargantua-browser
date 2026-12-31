@@ -255,6 +255,7 @@ impl Context<'_> {
         self.active
             .choices
             .retain_mut(|choice| choice.remove_profile(id));
+        harness::forget_profile(self.db, id)?;
         self.db.delete(Profiles, id)?;
         ok()
     }

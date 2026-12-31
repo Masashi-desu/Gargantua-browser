@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { buildPages } from './build.mjs'
 import { projectRearPlane, traceLight } from '../../pages/lensing.js'
 import { lensMatrix, projectLens, readingLimit, readingPin } from '../../pages/page.js'
 
@@ -333,16 +337,44 @@ test('the brand, favicon and lensed tab use the same filled arcs from IconYard',
   }
 })
 
-test('assets and internal links resolve under the GitHub Pages project path', () => {
-  const root = new URL('../../pages/', import.meta.url)
+test('assets and internal links resolve under the GitHub Pages project path', t => {
+  const out = mkdtempSync(join(tmpdir(), 'gargantua-pages-'))
+  t.after(() => rmSync(out, { recursive: true, force: true }))
+  const { pages, diagrams } = buildPages(out)
+  const root = pathToFileURL(out + '/')
   const html = readFileSync(new URL('index.html', root), 'utf8')
-  const css = readFileSync(new URL('style.css', root), 'utf8')
   const base = new URL('https://example.org/Gargantua-browser/')
-  for (const [, ref] of (html + css).matchAll(/(?:src="|href="|url\()([^")]+)/g)) {
-    const url = new URL(ref, base)
-    if (url.origin !== base.origin) continue
-    assert.ok(url.href.startsWith(base.href), ref)
-    if (url.hash) assert.ok(html.includes(`id="${url.hash.slice(1)}"`), ref)
-    else assert.ok(readFileSync(new URL(ref, root)).length > 0, ref)
+  assert.equal(html.match(/href="\.\/docs\/"/g)?.length, 2)
+  const files = new Map()
+  const fragments = []
+  const pending = new Set([base.href])
+  for (const current of pending) {
+    const url = new URL(current)
+    const source = readFileSync(new URL(url.pathname.slice(base.pathname.length) +
+      (url.pathname.endsWith('/') ? 'index.html' : ''), root), 'utf8')
+    assert.ok(source.length > 0, current)
+    files.set(current, source)
+    if (!url.pathname.endsWith('/') && !url.pathname.endsWith('.css')) continue
+    for (const [, ref] of source.matchAll(/(?:src="|href="|url\(["']?)([^"')]+)/g)) {
+      const target = new URL(ref, current)
+      if (target.origin !== base.origin) continue
+      assert.ok(target.href.startsWith(base.href), current + ' → ' + ref)
+      const fragment = decodeURIComponent(target.hash.slice(1))
+      target.hash = ''
+      target.search = ''
+      if (fragment) fragments.push([target.href, fragment])
+      pending.add(target.href)
+    }
   }
+  const urls = [...files.keys()]
+  assert.equal(urls.filter(path => path.endsWith('/')).length, pages + 1)
+  for (const [url, fragment] of fragments) assert.ok(files.get(url).includes(`id="${fragment}"`), url + '#' + fragment)
+  const figures = urls.filter(path => path.startsWith(base + 'docs/') && files.get(path).includes('aria-labelledby="title desc"'))
+  assert.equal(figures.length, diagrams)
+  for (const url of figures) {
+    const ref = url.slice(base.href.length)
+    assert.equal(files.get(url), readFileSync(new URL('../../' + ref, import.meta.url), 'utf8'), ref)
+  }
+  assert.match(files.get(base + 'docs/'), /<h1>全体アーキテクチャ<\/h1>/)
+  assert.ok(files.get(base + 'docs/05-integrations/04-agents/01-models/').includes('OpenRouter'))
 })

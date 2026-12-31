@@ -1,85 +1,89 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 480" width="880" height="480" role="img" aria-labelledby="title desc" xml:lang="ja">
+<svg id="light" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 480" width="880" height="480" role="img" aria-labelledby="title desc" xml:lang="ja">
   <title id="title">ランタイムと判断規則の分離</title>
   <desc id="desc">矢印は利用側から依存先を指します。UI ブリッジ → runtime（操作・状態の取得）。外部操作ゲートウェイ → runtime（権限を限定した操作）。runtime → domain（状態遷移の判断）。runtime → engine-port（セッション操作を依頼）。runtime → profile-store（記録を確定）。</desc>
-  <defs>
+  <defs id="dark">
+    <style id="palette">
+      @media screen and (prefers-color-scheme: dark) { :root:not(:target) { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e } }
+      #dark:target, #dark:target ~ * { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e }
+    </style>
     <style>text{font-family:"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif}path{stroke-linecap:round;stroke-linejoin:round}</style>
-    <marker id="depend" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M1 1 11 6 1 11" stroke="#505d79" stroke-width="2.2" fill="none"/></marker>
-    <pattern id="grid" patternUnits="userSpaceOnUse" width="16" height="16"><circle cx="1" cy="1" r=".9" fill="#e1e5f2"/></pattern>
+    <marker id="depend" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M1 1 11 6 1 11" stroke="var(--muted,#635d59)" stroke-width="2.2" fill="none"/></marker>
+    <pattern id="grid" patternUnits="userSpaceOnUse" width="16" height="16"><circle cx="1" cy="1" r=".9" fill="var(--line,#21160922)"/></pattern>
   </defs>
-  <rect x="0" y="0" width="880" height="480" rx="14" fill="#f8f9fd" stroke="none"/>
+  <rect x="0" y="0" width="880" height="480" rx="14" fill="var(--paper,#faf9f7)" stroke="none"/>
   <rect x="0" y="58" width="880" height="422" rx="14" fill="url(#grid)" stroke="none"/>
   <g id="legend">
-    <text id="t20" x="28" y="40" font-size="22" font-weight="600" fill="#202745" text-anchor="start">ランタイムと判断規則の分離</text>
-    <text id="t18" x="618" y="38" font-size="16" font-weight="500" fill="#505d79" text-anchor="middle">利用側</text>
-    <path d="M652 32H697" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
-    <text id="t19" x="738" y="38" font-size="16" font-weight="500" fill="#505d79" text-anchor="middle">依存先</text>
+    <text id="t20" x="28" y="40" font-size="22" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">ランタイムと判断規則の分離</text>
+    <text id="t18" x="618" y="38" font-size="16" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">利用側</text>
+    <path d="M652 32H697" fill="none" stroke="var(--muted,#635d59)" stroke-width="2" marker-end="url(#depend)"/>
+    <text id="t19" x="738" y="38" font-size="16" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">依存先</text>
   </g>
   <g id="module-1-1">
-    <rect x="24" y="68" width="407" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
-    <rect x="41" y="90" width="40" height="40" rx="10" fill="#eee9ff" stroke="none"/>
-    <path transform="translate(49 98)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="#6345be" stroke-width="1.8" fill="none"/>
-    <text id="t1" x="94" y="104" font-size="20" font-weight="600" fill="#202745" text-anchor="start">UI ブリッジ</text>
-    <text id="t2" x="94" y="130" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">画面からの操作</text>
+    <rect x="24" y="68" width="407" height="84" rx="14" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <rect x="41" y="90" width="40" height="40" rx="10" fill="var(--selected,#d47e3124)" stroke="none"/>
+    <path transform="translate(49 98)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="var(--brand,#8b441b)" stroke-width="1.8" fill="none"/>
+    <text id="t1" x="94" y="104" font-size="20" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">UI ブリッジ</text>
+    <text id="t2" x="94" y="130" font-size="16.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="start">画面からの操作</text>
   </g>
   <g id="module-1-2">
-    <rect x="449" y="68" width="407" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
-    <rect x="466" y="90" width="40" height="40" rx="10" fill="#eee9ff" stroke="none"/>
-    <path transform="translate(474 98)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="#6345be" stroke-width="1.8" fill="none"/>
-    <text id="t3" x="519" y="104" font-size="20" font-weight="600" fill="#202745" text-anchor="start">外部操作ゲートウェイ</text>
-    <text id="t4" x="519" y="130" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">認証済みのコマンド</text>
+    <rect x="449" y="68" width="407" height="84" rx="14" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <rect x="466" y="90" width="40" height="40" rx="10" fill="var(--selected,#d47e3124)" stroke="none"/>
+    <path transform="translate(474 98)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="var(--brand,#8b441b)" stroke-width="1.8" fill="none"/>
+    <text id="t3" x="519" y="104" font-size="20" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">外部操作ゲートウェイ</text>
+    <text id="t4" x="519" y="130" font-size="16.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="start">認証済みのコマンド</text>
   </g>
   <g id="dependency-1-1">
-    <path d="M227.5 153v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
-    <rect x="147.5" y="167" width="160" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
-    <text id="t5" x="227.5" y="188" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">操作・状態の取得</text>
+    <path d="M227.5 153v62" fill="none" stroke="var(--muted,#635d59)" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="147.5" y="167" width="160" height="30" rx="8" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t5" x="227.5" y="188" font-size="17.5" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">操作・状態の取得</text>
   </g>
   <g id="dependency-1-2">
-    <path d="M652.5 153v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
-    <rect x="562.5" y="167" width="180" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
-    <text id="t6" x="652.5" y="188" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">権限を限定した操作</text>
+    <path d="M652.5 153v62" fill="none" stroke="var(--muted,#635d59)" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="562.5" y="167" width="180" height="30" rx="8" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t6" x="652.5" y="188" font-size="17.5" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">権限を限定した操作</text>
   </g>
   <g id="module-2-1">
-    <rect x="78" y="220" width="724" height="84" rx="14" fill="#5947bd" stroke="#5947bd" stroke-width="1.5"/>
-    <rect x="104" y="242" width="40" height="40" rx="10" fill="#7464ce" stroke="none"/>
-    <path transform="translate(112 250)" d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" stroke="#ffffff" stroke-width="1.8" fill="none"/>
-    <text id="t7" x="160" y="270" font-size="22" font-weight="600" fill="#ffffff" text-anchor="start">runtime</text>
-    <path d="M415 243v38" fill="none" stroke="#9287dc" stroke-width="2"/>
-    <text id="t8" x="438" y="269" font-size="18" font-weight="400" fill="#f1efff" text-anchor="start">要求を直列化し、処理の結果を照合</text>
+    <rect x="78" y="220" width="724" height="84" rx="14" fill="var(--brand,#8b441b)" stroke="var(--brand,#8b441b)" stroke-width="1.5"/>
+    <rect x="104" y="242" width="40" height="40" rx="10" fill="var(--line,#21160922)" stroke="none"/>
+    <path transform="translate(112 250)" d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" stroke="var(--paper,#faf9f7)" stroke-width="1.8" fill="none"/>
+    <text id="t7" x="160" y="270" font-size="22" font-weight="600" fill="var(--paper,#faf9f7)" text-anchor="start">runtime</text>
+    <path d="M415 243v38" fill="none" stroke="var(--line,#21160922)" stroke-width="2"/>
+    <text id="t8" x="438" y="269" font-size="18" font-weight="400" fill="var(--paper,#faf9f7)" text-anchor="start">要求を直列化し、処理の結果を照合</text>
   </g>
   <g id="dependency-2-1">
-    <path d="M156 305v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
-    <rect x="83.5" y="319" width="145" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
-    <text id="t9" x="156" y="340" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">状態遷移の判断</text>
+    <path d="M156 305v62" fill="none" stroke="var(--muted,#635d59)" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="83.5" y="319" width="145" height="30" rx="8" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t9" x="156" y="340" font-size="17.5" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">状態遷移の判断</text>
   </g>
   <g id="dependency-2-2">
-    <path d="M440 305v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
-    <rect x="341.5" y="319" width="197" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
-    <text id="t10" x="440" y="340" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">セッション操作を依頼</text>
+    <path d="M440 305v62" fill="none" stroke="var(--muted,#635d59)" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="341.5" y="319" width="197" height="30" rx="8" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t10" x="440" y="340" font-size="17.5" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">セッション操作を依頼</text>
   </g>
   <g id="dependency-2-3">
-    <path d="M724 305v62" fill="none" stroke="#505d79" stroke-width="2" marker-end="url(#depend)"/>
-    <rect x="669" y="319" width="110" height="30" rx="8" fill="#f8f9fd" stroke="none"/>
-    <text id="t11" x="724" y="340" font-size="17.5" font-weight="500" fill="#505d79" text-anchor="middle">記録を確定</text>
+    <path d="M724 305v62" fill="none" stroke="var(--muted,#635d59)" stroke-width="2" marker-end="url(#depend)"/>
+    <rect x="669" y="319" width="110" height="30" rx="8" fill="var(--paper,#faf9f7)" stroke="none"/>
+    <text id="t11" x="724" y="340" font-size="17.5" font-weight="500" fill="var(--muted,#635d59)" text-anchor="middle">記録を確定</text>
   </g>
   <g id="module-3-1">
-    <rect x="23" y="372" width="266" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
-    <rect x="40" y="394" width="40" height="40" rx="10" fill="#edeaff" stroke="none"/>
-    <path transform="translate(48 402)" d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" stroke="#5744bd" stroke-width="1.8" fill="none"/>
-    <text id="t12" x="93" y="408" font-size="20" font-weight="600" fill="#202745" text-anchor="start">domain</text>
-    <text id="t13" x="93" y="434" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">状態・規則・値型</text>
+    <rect x="23" y="372" width="266" height="84" rx="14" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <rect x="40" y="394" width="40" height="40" rx="10" fill="var(--selected,#d47e3124)" stroke="none"/>
+    <path transform="translate(48 402)" d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" stroke="var(--brand,#8b441b)" stroke-width="1.8" fill="none"/>
+    <text id="t12" x="93" y="408" font-size="20" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">domain</text>
+    <text id="t13" x="93" y="434" font-size="16.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="start">状態・規則・値型</text>
   </g>
   <g id="module-3-2">
-    <rect x="307" y="372" width="266" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
-    <rect x="324" y="394" width="40" height="40" rx="10" fill="#eee9ff" stroke="none"/>
-    <path transform="translate(332 402)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="#6345be" stroke-width="1.8" fill="none"/>
-    <text id="t14" x="377" y="408" font-size="20" font-weight="600" fill="#202745" text-anchor="start">engine-port</text>
-    <text id="t15" x="377" y="434" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">エンジン制御契約</text>
+    <rect x="307" y="372" width="266" height="84" rx="14" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <rect x="324" y="394" width="40" height="40" rx="10" fill="var(--selected,#d47e3124)" stroke="none"/>
+    <path transform="translate(332 402)" d="M2 17v-7m20 7v-7M2 15h20M2 13q10-17 20 0M7 8v7m5-9v9m5-7v7" stroke="var(--brand,#8b441b)" stroke-width="1.8" fill="none"/>
+    <text id="t14" x="377" y="408" font-size="20" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">engine-port</text>
+    <text id="t15" x="377" y="434" font-size="16.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="start">エンジン制御契約</text>
   </g>
   <g id="module-3-3">
-    <rect x="591" y="372" width="266" height="84" rx="14" fill="#ffffff" stroke="#d6dcea" stroke-width="1.5"/>
-    <rect x="608" y="394" width="40" height="40" rx="10" fill="#e2f5ef" stroke="none"/>
-    <path transform="translate(616 402)" d="M3 6a9 3.5 0 1 0 18 0 9 3.5 0 1 0-18 0v12a9 3.5 0 0 0 18 0V6M3 12a9 3.5 0 0 0 18 0" stroke="#127368" stroke-width="1.8" fill="none"/>
-    <text id="t16" x="661" y="408" font-size="20" font-weight="600" fill="#202745" text-anchor="start">profile-store</text>
-    <text id="t17" x="661" y="434" font-size="16.5" font-weight="400" fill="#505d79" text-anchor="start">保存・復旧の契約</text>
+    <rect x="591" y="372" width="266" height="84" rx="14" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <rect x="608" y="394" width="40" height="40" rx="10" fill="var(--selected,#d47e3124)" stroke="none"/>
+    <path transform="translate(616 402)" d="M3 6a9 3.5 0 1 0 18 0 9 3.5 0 1 0-18 0v12a9 3.5 0 0 0 18 0V6M3 12a9 3.5 0 0 0 18 0" stroke="var(--brand,#8b441b)" stroke-width="1.8" fill="none"/>
+    <text id="t16" x="661" y="408" font-size="20" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">profile-store</text>
+    <text id="t17" x="661" y="434" font-size="16.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="start">保存・復旧の契約</text>
   </g>
 </svg>

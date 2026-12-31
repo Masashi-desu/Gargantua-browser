@@ -1,4 +1,6 @@
 #include "window.h"
+#include "agent_tab.h"
+#include "static_view.h"
 #include "browser.h"
 #include "include/cef_app.h"
 #include "include/views/cef_box_layout.h"
@@ -16,6 +18,7 @@ enum Command {
   kProfile, kStar, kMenu, kPrivate, kFavorites, kHistory, kDownloads, kNewProfile, kRename,
   kDelete, kClear, kOK, kCancel, kPermission, kFullscreen, kQuit, kHome, kRuleAdd, kRules,
   kChoose, kExitConfirm, kBookmarks, kBookmark, kSync, kRemoteTabs, kSyncCategories, kDeviceFiles, kUp, kSettings,
+  kAgents, kAgentProject, kAgentSend, kProviders, kProviderConfirm, kExecutable, kProviderValue,
   kNumber = 60, kFirstTab = 100
 };
 constexpr auto kCloud = CefColorSetARGB(255, 245, 247, 253);
@@ -166,6 +169,21 @@ void Window::OnWindowCreated(Ref<CefWindow> window) {
   window_->AddChildView(panel_);
   layout->SetFlexForView(panel_, 1);
 
+  composer_ = CefPanel::CreatePanel(nullptr);
+  auto composer = composer_->SetToBoxLayout(Stack(true, 12, 9));
+  composer_->SetBackgroundColor(kSurface);
+  prompt_ = CefTextfield::CreateTextfield(this);
+  prompt_->SetPlaceholderText("メッセージを送る");
+  prompt_->SetAccessibleName("メッセージを送る");
+  prompt_->SetBackgroundColor(kCloud);
+  prompt_->SetFontList("sans-serif, 15px");
+  composer_->AddChildView(prompt_);
+  composer->SetFlexForView(prompt_, 1);
+  composer_->AddChildView(send_ = Button(kAgentSend, "送信", "送信", 96));
+  send_->SetEnabledTextColors(kBlue);
+  window_->AddChildView(composer_);
+  composer_->SetVisible(false);
+
   home_ = CefPanel::CreatePanel(nullptr);
   auto center = Stack(false, 20, 16);
   center.main_axis_alignment = CEF_AXIS_ALIGNMENT_CENTER;
@@ -207,6 +225,7 @@ void Window::OnWindowCreated(Ref<CefWindow> window) {
   bind(kHistory, 'H');
   bind(kSync, 'S', true);
   bind(kDownloads, 'J');
+  if (!connection->ephemeral) bind(kAgents, 'J', true);
   bind(kPrivate, 'N', true);
   bind(kNewProfile, 'N');
   bind(kQuit, 'Q');
@@ -284,7 +303,49 @@ void Window::Select(const std::string& id) {
 bool Window::Active(const std::string& id) const {
   // Background documents cannot prompt, open popups or take over the toolbar.
   auto page = Current();
-  return !closing_ && selected_ == id && (!page || !page->files.active());
+  return !closing_ && selected_ == id && (!page || (!page->files.active() && !AgentSelected()));
+}
+
+bool Window::AgentSelected() const {
+  return agents_ && agents_->id == selected_;
+}
+
+void Window::OpenAgents(bool settings) {
+  if (connection->ephemeral || closing_ || agent_opening_) return;
+  if (agents_) {
+    agents_->Mode(settings);
+    if (!AgentSelected()) Select(agents_->id);
+    return;
+  }
+  agent_opening_ = true;
+  connection->Call("harness.open", Object(), [self = Ref<Window>(this), settings](Dict result) {
+    self->agent_opening_ = false;
+    const auto id = Text(result, "id");
+    if (self->closing_ || id.empty()) return;
+    self->agents_ = std::make_shared<AgentTab>(self.get(), id, settings);
+    if (!self->agent_context_) {
+      self->agent_context_ = StaticContext(Text(result, "cache"), [self](Ref<CefRequestContext>) {
+        if (self->closing_) return;
+        self->agent_ready_ = true;
+        if (self->agents_) self->agents_->Start();
+      });
+    }
+    if (self->agent_ready_) self->agents_->Start();
+    if (!self->agent_context_) self->Status("エージェント画面を開けません。");
+    self->Refresh();
+  });
+}
+
+void Window::DropAgent(const std::string& id) {
+  if (!agents_ || id != agents_->id) return;
+  agents_->DropView();
+  agents_.reset();
+  Replace(prompt_, "");
+  composer_->SetVisible(false);
+}
+
+void Window::AskProject() {
+  if (AgentSelected()) Ask("プロジェクトの絶対パス", "", kAgentProject);
 }
 
 void Window::Apply(Dict state) {
@@ -308,7 +369,7 @@ void Window::Apply(Dict state) {
     DismissEdit();
     selected_ = selected;
     auto page = Current();
-    Replace(address_, page ? page->Address() : "");
+    Replace(address_, AgentSelected() ? agents_->Address() : page ? page->Address() : "");
     Status("");
   }
   strip_->RemoveAllChildViews();
@@ -328,6 +389,7 @@ void Window::Apply(Dict state) {
     auto title = Text(tab, "title");
     if (title.empty()) title = Text(tab, "url");
     if (auto p = pages_.find(id); p != pages_.end() && p->second->files.active()) title = p->second->files.title;
+    if (agents_ && agents_->id == id) title = agents_->Title();
     auto command = kFirstTab + static_cast<int>(index);
     tab_indices_[command] = id;
     auto item = Button(command, Short(title, 18), title.empty() ? "新しいタブ" : title);
@@ -373,17 +435,19 @@ void Window::Attach(Dict tab, Dict binding) {
   page->Create(url, context_, Text(tab, "loadingState") != "idle", prefs ? prefs->GetDictionary("chrome") : nullptr);
   panel_->AddChildView(page->view);
   ShowContent();
-  Update();
-  if (url.empty()) FocusAddress();
+  Update(AgentSelected());
+  if (url.empty() && !AgentSelected()) FocusAddress();
 }
 void Window::ShowContent() {
   auto page = Current();
   const bool local = page && page->files.active();
-  bool at_home = !page || (!local && page->url.empty() && !page->loading);
+  const bool agent = AgentSelected();
+  if (agents_) agents_->Show(agent);
+  bool at_home = !agent && (!page || (!local && page->url.empty() && !page->loading));
   home_->SetVisible(at_home && !custom_home_);
   if (custom_home_ && custom_home_->IsValid()) custom_home_->SetVisible(at_home);
   for (auto& [id, p] : pages_) {
-    if (p->view && p->view->IsValid()) p->view->SetVisible(!local && !at_home && id == selected_);
+    if (p->view && p->view->IsValid()) p->view->SetVisible(!agent && !local && !at_home && id == selected_);
     if (p->files.view && p->files.view->IsValid()) p->files.view->SetVisible(local && id == selected_);
   }
   if (window_) window_->Layout();
@@ -392,14 +456,17 @@ void Window::ShowContent() {
 void Window::Update(bool sync_address) {
   auto page = Current();
   if (!window_ || closing_ || !page) return;
-  const auto& display = page->Address();
+  const bool agent = AgentSelected();
+  const auto display = agent ? agents_->Address() : page->Address();
   const bool local = page->files.active();
-  const auto title = local ? page->files.title : (page->title.empty() ? display : page->title);
+  const auto title = agent ? agents_->Title() : local ? page->files.title : (page->title.empty() ? display : page->title);
   window_->SetTitle(Short(title, 85) + "  ·  " + profile_name_ + "  —  Gargantua");
   if ((sync_address || !address_->HasFocus()) && address_->GetText().ToString() != display) Replace(address_, display);
+  back_->SetVisible(!agent);
+  forward_->SetVisible(!agent);
   back_->SetEnabled(local || page->back);
   forward_->SetEnabled(page->files.forward() || (!local && page->forward));
-  reload_->SetText(!local && page->loading ? "×" : "↻");
+  reload_->SetText(!agent && !local && page->loading ? "×" : "↻");
   up_->SetVisible(local);
   up_->SetEnabled(local && !page->files.parent.empty());
   settings_->SetVisible(local);
@@ -434,20 +501,33 @@ void Window::Submit() {
   const auto text = address_->GetText().ToString();
   if (!page || text.empty()) return;
   Status("");
+  const bool providers = text == "gargantua://settings/providers" || text == "gargantua://settings/providers/";
+  if (providers || text == "gargantua://agents" || text == "gargantua://agents/") {
+    Replace(address_, AgentSelected() ? agents_->Address() : page->Address());
+    if (connection->ephemeral) Status("通常のプロフィールで開いてください。");
+    else OpenAgents(providers);
+    return;
+  }
+  if (text.starts_with("gargantua://agents") || text.starts_with("gargantua://settings/providers")) {
+    Status("エージェントの URL を確認してください。");
+    return;
+  }
   connection->Call("address.open", Param("text", text),
       [self = Ref<Window>(this), page](Dict result) {
         if (self->closing_ || page != self->Current()) return;
         const auto path = Text(result, "localPath");
         if (!path.empty()) {
+          self->DropAgent(page->id);
           self->VisitLocal(path, Text(result, "cache"));
           return;
         }
         const auto url = Text(result, "url");
         if (url.empty()) {
-          Replace(self->address_, page->Address());
+          Replace(self->address_, self->AgentSelected() ? self->agents_->Address() : page->Address());
           if (result->GetBool("pending")) self->Refresh();
           return;
         }
+        self->DropAgent(page->id);
         self->RemoveLocalView(page);
         page->files.paths.clear();
         page->files.position = 0;
@@ -460,7 +540,9 @@ void Window::Submit() {
 bool Window::OnKeyboardEvent(Ref<CefTextfield> field, const CefKeyboardInputEvent& event) {
   if (event.type != CEF_KEY_EVENT_RAWKEYDOWN && event.type != CEF_KEY_EVENT_KEYDOWN) return false;
   if (event.windows_key_code == 13) {
-    if (field->IsSame(address_)) Submit();
+    if (field->IsSame(prompt_)) {
+      if (AgentSelected()) agents_->Submit(false);
+    } else if (field->IsSame(address_)) Submit();
     else if (editing_) SubmitEdit();
     return true;
   }
@@ -469,8 +551,9 @@ bool Window::OnKeyboardEvent(Ref<CefTextfield> field, const CefKeyboardInputEven
     Status("");
     auto page = Current();
     if (page) {
-      Replace(address_, page->Address());
-      if (page->files.view) page->files.view->RequestFocus();
+      Replace(address_, AgentSelected() ? agents_->Address() : page->Address());
+      if (AgentSelected() && agents_->view) agents_->view->RequestFocus();
+      else if (page->files.view) page->files.view->RequestFocus();
       else if (page->view && !page->files.active()) page->view->RequestFocus();
     }
     return true;
@@ -499,6 +582,9 @@ void Window::Action(int command) {
   }
   switch (command) {
     case kAddress: FocusAddress(); break;
+    case kAgents: OpenAgents(); break;
+    case kProviders: OpenAgents(true); break;
+    case kAgentSend: if (AgentSelected()) agents_->Submit(true); break;
     case kUp:
       if (page && page->files.active() && !page->files.parent.empty()) VisitLocal(page->files.parent);
       break;
@@ -519,7 +605,8 @@ void Window::Action(int command) {
       break;
     case kReload:
       Status("");
-      if (page && page->files.active()) ShowLocal(page);
+      if (AgentSelected()) agents_->Reload();
+      else if (page && page->files.active()) ShowLocal(page);
       else if (page) page->Reload();
       break;
     case kNewTab: OpenTab(); break;
@@ -589,10 +676,12 @@ void Window::Ask(const std::string& prompt, const std::string& value, int action
   DismissEdit();
   editing_ = action;
   edit_title_->SetText(prompt);
-  const bool field = action == kNewProfile || action == kRename;
+  const bool field = action == kNewProfile || action == kRename || action == kAgentProject ||
+                     action == kExecutable || action == kProviderValue;
+  input_->SetAccessibleName(field ? prompt : "確認");
   input_->SetVisible(field);
   Replace(input_, value);
-  confirm_->SetText(field ? "保存" : action == kPermission ? "今回のみ許可" :
+  confirm_->SetText(action == kProviderConfirm ? "実行" : field ? "保存" : action == kPermission ? "今回のみ許可" :
                     action == kExitConfirm ? "閉じる" : "削除");
   edit_->SetVisible(true);
   window_->Layout();
@@ -619,9 +708,36 @@ void Window::Permission(const std::string& prompt, std::function<void(bool)> ans
     }
   }, 30000);
 }
+void Window::AskProvider(const std::string& question, std::function<void(bool)> answer) {
+  if (editing_ || !AgentSelected() || !window_ || !window_->IsActive()) return;
+  Ask(question, "", kProviderConfirm);
+  permission_ = std::move(answer);
+}
+void Window::AskExecutable(const std::string& path) {
+  if (!editing_ && AgentSelected()) Ask("信頼できる CLI の絶対パス", path, kExecutable);
+}
+
+void Window::AskProviderValue(const std::string& field, const std::string& label, const std::string& value) {
+  if (editing_ || !AgentSelected()) return;
+  Ask(label, value, kProviderValue);
+  provider_field_ = field;
+  confirm_->SetText((field == "filter" || field == "chatFilter" || field == "connectionFilter") ? "検索" : field == "custom" ? "追加" : "適用");
+}
+
 void Window::SubmitEdit() {
   const auto text = input_->GetText().ToString();
   switch (editing_) {
+    case kProviderValue:
+      if (AgentSelected()) agents_->EditPreference(provider_field_, text);
+      break;
+    case kExecutable:
+      if (text.empty()) { input_->RequestFocus(); return; }
+      if (AgentSelected()) agents_->SetExecutable(text);
+      break;
+    case kAgentProject:
+      if (text.empty()) { input_->RequestFocus(); return; }
+      if (AgentSelected()) agents_->Add(text);
+      break;
     case kNewProfile:
     case kRename:
       if (text.empty()) { input_->RequestFocus(); return; }
@@ -630,6 +746,7 @@ void Window::SubmitEdit() {
     case kDelete: Run("profile.delete", Param("confirmedId", connection->profile)); break;
     case kClear: Run("history.clear", Object()); break;
     case kExitConfirm:
+    case kProviderConfirm:
     case kPermission: if (auto answer = std::exchange(permission_, {})) answer(true); break;
     default: break;
   }
@@ -638,6 +755,7 @@ void Window::SubmitEdit() {
 void Window::DismissEdit() {
   if (!editing_) return;
   if (auto answer = std::exchange(permission_, {})) answer(false);
+  provider_field_.clear();
   editing_ = 0;
   edit_->SetVisible(false);
   window_->Layout();
@@ -745,10 +863,12 @@ void Window::Menu(int command) {
       auto name = Text(item, "title");
       if (name.empty()) name = Text(item, "url");
       if (auto p = pages_.find(id); p != pages_.end() && p->second->files.active()) name = p->second->files.title;
+      if (agents_ && agents_->id == id) name = agents_->Title();
       add((id == selected_ ? "✓  " : "    ") + Short(name), [this, id] { Select(id); });
     });
     menu_->AddSeparator();
     action("新しいタブ    Ctrl+T", kNewTab);
+    if (!connection->ephemeral) action("エージェント    Ctrl+Shift+J", kAgents);
     action("このタブを閉じる    Ctrl+W", kCloseTab);
   } else if (command == kBookmarks || command == kFavorites || command == kHistory) {
     const bool history = command == kHistory;
@@ -783,16 +903,16 @@ void Window::Menu(int command) {
     auto devices = cloud->GetDictionary("devices");
     if (!devices) return;
     const bool sharing = devices->GetBool("enabled");
-    add("端末間のファイル共有  ·  LAN / VPN");
+    add("外部操作（ファイル・エージェント）  ·  LAN / VPN");
     auto grants = devices->GetList("grants");
     if (grants && grants->GetSize()) {
-      add("すべての共有許可を取り消す", [this] { Run("cloud.stopSharing", Object()); });
+      add("外部操作の許可をすべて取り消す", [this] { Run("cloud.stopSharing", Object()); });
     }
     if (cloud->GetBool("deviceIssue")) add("端末情報を同期できません。同期先を確認してください");
     if (cloud->GetBool("busy")) {
       add("同期が終わってからもう一度開いてください");
     } else {
-      add(sharing ? "ファイル共有をオフにする" : "ファイル共有をオンにする…",
+      add(sharing ? "外部操作をオフにする" : "外部操作をオンにする…",
           [this] { Run("cloud.devices", Object()); });
       if (sharing) {
         add("この端末の確認コード  ·  " + Text(devices, "code"));
@@ -808,9 +928,9 @@ void Window::Menu(int command) {
             if (Text(grant, "peer") == id && grant->GetBool("trusted")) trusted = true;
           });
           if (trusted) {
-            add("自分の端末  ·  ホームを読み書き  ·  次回も有効");
+            add("自分の端末  ·  ホームの読み書きとエージェント  ·  次回も有効");
           } else {
-            add("自分の端末として登録…  ·  ホームを常に読み書き",
+            add("自分の端末として登録…  ·  ホームの読み書きとエージェント",
                 [this, id] { Run("cloud.trust", Param("id", id)); });
           }
           add("一時共有  ·  フォルダを選択…  ·  読み取りのみ",
@@ -856,7 +976,7 @@ void Window::Menu(int command) {
     add("クラウド同期  ·  " + Text(cloud, "status"));
     if (enabled) {
       action("ほかの端末のタブ", kRemoteTabs);
-      if (cloud->GetBool("canShareFiles")) action("端末間のファイル共有", kDeviceFiles);
+      if (cloud->GetBool("canShareFiles")) action("外部操作（ファイル・エージェント）", kDeviceFiles);
       else add("モバイル端末へのファイル共有は管理 PC で設定してください");
     }
     if (!busy) {
@@ -939,6 +1059,7 @@ void Window::Menu(int command) {
     });
   } else {
     action("新しいタブ    Ctrl+T", kNewTab);
+    if (!connection->ephemeral) action("エージェント    Ctrl+Shift+J", kAgents);
     action("プライベートで開く    Ctrl+Shift+N", kPrivate);
     action("プロフィール", kProfile);
     menu_->AddSeparator();
@@ -950,6 +1071,7 @@ void Window::Menu(int command) {
     action("ダウンロード    Ctrl+J", kDownloads);
     if (!connection->ephemeral) action("URL の振り分け", kRules);
     action("ローカルファイルの設定", kSettings);
+    if (!connection->ephemeral) action("エージェントハーネス", kProviders);
     menu_->AddSeparator();
     action("全画面表示    F11", kFullscreen);
     action("ウィンドウを閉じる", kQuit);
@@ -1007,6 +1129,7 @@ void Window::ConfirmExit(std::function<void(bool)> answer) {
 void Window::RemoveView(const std::string& id) {
   auto it = pages_.find(id);
   if (it == pages_.end()) return;
+  DropAgent(id);
   RemoveLocalView(it->second);
   auto view = std::exchange(it->second->view, nullptr);
   if (view && view->IsValid() && view->IsAttached()) panel_->RemoveChildView(view);
@@ -1015,6 +1138,7 @@ void Window::RemoveView(const std::string& id) {
 void Window::Closed(const std::string& id) {
   auto it = pages_.find(id);
   if (it == pages_.end()) return;
+  DropAgent(id);
   RemoveLocalView(it->second);
   auto view = it->second->view;
   pages_.erase(it);
@@ -1041,6 +1165,11 @@ void Window::OnWindowDestroyed(Ref<CefWindow>) {
   custom_home_ = nullptr;
   home_context_ = nullptr;
   files_context_ = nullptr;
+  agents_.reset();
+  agent_context_ = nullptr;
+  prompt_ = nullptr;
+  send_ = nullptr;
+  composer_ = nullptr;
   context_ = nullptr;
   menu_ = nullptr;
   address_ = nullptr;

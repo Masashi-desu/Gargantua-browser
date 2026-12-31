@@ -28,6 +28,9 @@ struct GargantuaApplication: App {
             CommandGroup(after: .newItem) {
                 Button("新しいタブ") { Task { await model.newTab() } }
                     .keyboardShortcut("t", modifiers: .command)
+                Button("エージェントタブを開く", action: model.openAgentTab)
+                    .keyboardShortcut("j", modifiers: [.command, .shift])
+                    .disabled(model.activeProfile?.isEphemeral != false || model.cloud == nil)
                 Button("新しいプライベートタブ") { Task { await model.newPrivateTab() } }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(model.isBootstrapping)
@@ -48,7 +51,7 @@ struct GargantuaApplication: App {
                     }
                 }
                 .keyboardShortcut("i", modifiers: [.command, .option])
-                .disabled(model.selectedTabID == nil || model.isSettingsTabSelected || model.selectedLocalURL != nil)
+                .disabled(model.selectedTabID == nil || model.showingTool || model.selectedLocalURL != nil)
             }
         }
     }

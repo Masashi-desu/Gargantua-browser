@@ -1,154 +1,158 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 943" width="880" height="943" role="img" aria-labelledby="title desc" xml:lang="ja">
+<svg id="light" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 943" width="880" height="943" role="img" aria-labelledby="title desc" xml:lang="ja">
   <title id="title">取り込みを先に行う同期の流れ</title>
   <desc id="desc">利用者が許可した範囲で、各 OS の同期処理が鍵を取得します。すべての同期先から端末ファイルを読み、Rust コアが認証・統合して SQLite に保存します。変更があれば正常な同期先に限り自端末の暗号化ファイルを書き戻し、ほかの端末のタブなどを画面に反映します。</desc>
-  <defs>
+  <defs id="dark">
+    <style id="palette">
+      @media screen and (prefers-color-scheme: dark) { :root:not(:target) { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e } }
+      #dark:target, #dark:target ~ * { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e }
+    </style>
     <style>text{font-family:"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif}path{stroke-linecap:round;stroke-linejoin:round}</style>
   </defs>
-  <rect x="0" y="0" width="880" height="943" rx="14" fill="#f8f9fd" stroke="none"/>
+  <rect x="0" y="0" width="880" height="943" rx="14" fill="var(--paper,#faf9f7)" stroke="none"/>
 
   <g id="legend">
-    <text id="t33" x="28" y="40" font-size="22" font-weight="600" fill="#202745" text-anchor="start">取り込みを先に行う同期の流れ</text>
-    <path d="M502 32H550" fill="none" stroke="#5947bd" stroke-width="2"/>
-    <path d="M550 32m-10 -6 12 6 -12 6Z" fill="#5947bd"/>
-    <text id="t31" x="583" y="38" font-size="16" font-weight="500" fill="#5947bd" text-anchor="middle">要求</text>
-    <path d="M672 32H622" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="6 4"/>
-    <path d="M622 32m10 -6 -10 6 10 6" fill="none" stroke="#117366" stroke-width="2.2"/>
-    <text id="t32" x="730" y="38" font-size="16" font-weight="500" fill="#117366" text-anchor="middle">応答・通知</text>
+    <text id="t33" x="28" y="40" font-size="22" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">取り込みを先に行う同期の流れ</text>
+    <path d="M502 32H550" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2"/>
+    <path d="M550 32m-10 -6 12 6 -12 6Z" fill="var(--brand,#8b441b)"/>
+    <text id="t31" x="583" y="38" font-size="16" font-weight="500" fill="var(--brand,#8b441b)" text-anchor="middle">要求</text>
+    <path d="M672 32H622" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="6 4"/>
+    <path d="M622 32m10 -6 -10 6 10 6" fill="none" stroke="var(--text,#33302f)" stroke-width="2.2"/>
+    <text id="t32" x="730" y="38" font-size="16" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">応答・通知</text>
   </g>
   <g id="actor-1">
-    <path d="M140 130V920" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="65" y="62" width="150" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
-    <text id="t1" x="140" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">設定・表示</text>
-    <text id="t2" x="140" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">各端末の UI</text>
-    <rect x="136" y="917" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+    <path d="M140 130V920" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="65" y="62" width="150" height="68" rx="11" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <text id="t1" x="140" y="91" font-size="18.5" font-weight="600" fill="var(--heading,#151416)" text-anchor="middle">設定・表示</text>
+    <text id="t2" x="140" y="114" font-size="15.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="middle">各端末の UI</text>
+    <rect x="136" y="917" width="8" height="8" rx="4" fill="var(--rail,#8b837c)" stroke="none"/>
   </g>
   <g id="actor-2">
-    <path d="M300 130V920" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="225" y="62" width="150" height="68" rx="11" fill="#5947bd" stroke="#5947bd" stroke-width="1.5"/>
-    <text id="t3" x="300" y="91" font-size="18.5" font-weight="600" fill="#ffffff" text-anchor="middle">同期処理</text>
-    <text id="t4" x="300" y="114" font-size="15.5" font-weight="400" fill="#f1efff" text-anchor="middle">OS と保管庫</text>
-    <rect x="296" y="917" width="8" height="8" rx="4" fill="#5947bd" stroke="none"/>
+    <path d="M300 130V920" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="225" y="62" width="150" height="68" rx="11" fill="var(--brand,#8b441b)" stroke="var(--brand,#8b441b)" stroke-width="1.5"/>
+    <text id="t3" x="300" y="91" font-size="18.5" font-weight="600" fill="var(--paper,#faf9f7)" text-anchor="middle">同期処理</text>
+    <text id="t4" x="300" y="114" font-size="15.5" font-weight="400" fill="var(--paper,#faf9f7)" text-anchor="middle">OS と保管庫</text>
+    <rect x="296" y="917" width="8" height="8" rx="4" fill="var(--brand,#8b441b)" stroke="none"/>
   </g>
   <g id="actor-3">
-    <path d="M460 130V920" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="385" y="62" width="150" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
-    <text id="t5" x="460" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">共通コア</text>
-    <text id="t6" x="460" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">Rust</text>
-    <rect x="456" y="917" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+    <path d="M460 130V920" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="385" y="62" width="150" height="68" rx="11" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <text id="t5" x="460" y="91" font-size="18.5" font-weight="600" fill="var(--heading,#151416)" text-anchor="middle">共通コア</text>
+    <text id="t6" x="460" y="114" font-size="15.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="middle">Rust</text>
+    <rect x="456" y="917" width="8" height="8" rx="4" fill="var(--rail,#8b837c)" stroke="none"/>
   </g>
   <g id="actor-4">
-    <path d="M620 130V920" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="545" y="62" width="150" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
-    <text id="t7" x="620" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">ローカル DB</text>
-    <text id="t8" x="620" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">SQLite</text>
-    <rect x="616" y="917" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+    <path d="M620 130V920" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="545" y="62" width="150" height="68" rx="11" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <text id="t7" x="620" y="91" font-size="18.5" font-weight="600" fill="var(--heading,#151416)" text-anchor="middle">ローカル DB</text>
+    <text id="t8" x="620" y="114" font-size="15.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="middle">SQLite</text>
+    <rect x="616" y="917" width="8" height="8" rx="4" fill="var(--rail,#8b837c)" stroke="none"/>
   </g>
   <g id="actor-5">
-    <path d="M780 130V920" fill="none" stroke="#b0b9ce" stroke-width="1.55" stroke-dasharray="5 5"/>
-    <rect x="705" y="62" width="150" height="68" rx="11" fill="#ffffff" stroke="#d4dbe9" stroke-width="1.5"/>
-    <text id="t9" x="780" y="91" font-size="18.5" font-weight="600" fill="#202745" text-anchor="middle">同期先</text>
-    <text id="t10" x="780" y="114" font-size="15.5" font-weight="400" fill="#505d79" text-anchor="middle">iCloud など</text>
-    <rect x="776" y="917" width="8" height="8" rx="4" fill="#9ba9c6" stroke="none"/>
+    <path d="M780 130V920" fill="none" stroke="var(--rail,#8b837c)" stroke-width="1.55" stroke-dasharray="5 5"/>
+    <rect x="705" y="62" width="150" height="68" rx="11" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
+    <text id="t9" x="780" y="91" font-size="18.5" font-weight="600" fill="var(--heading,#151416)" text-anchor="middle">同期先</text>
+    <text id="t10" x="780" y="114" font-size="15.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="middle">iCloud など</text>
+    <rect x="776" y="917" width="8" height="8" rx="4" fill="var(--rail,#8b837c)" stroke="none"/>
   </g>
   <g id="step-1">
-    <text id="step-1-number" x="29" y="173" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">01</text>
-    <rect x="122" y="145" width="196" height="29" rx="6" fill="#f8f9fd"/>
-    <path d="M140 179H296" fill="none" stroke="#5947bd" stroke-width="2"/>
-    <path d="M296 179m-10 -6 12 6 -12 6Z" fill="#5947bd"/>
-    <rect x="136.5" y="175.5" width="7" height="7" rx="3.5" fill="#5947bd"/>
-    <text id="step-1-label" x="220" y="167" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">同期先と項目を指定</text>
+    <text id="step-1-number" x="29" y="173" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">01</text>
+    <rect x="122" y="145" width="196" height="29" rx="6" fill="var(--paper,#faf9f7)"/>
+    <path d="M140 179H296" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2"/>
+    <path d="M296 179m-10 -6 12 6 -12 6Z" fill="var(--brand,#8b441b)"/>
+    <rect x="136.5" y="175.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)"/>
+    <text id="step-1-label" x="220" y="167" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">同期先と項目を指定</text>
   </g>
   <g id="step-2">
-    <text id="step-2-number" x="29" y="233" font-size="15" font-weight="600" fill="#505d79" text-anchor="middle">02</text>
-    <rect x="174" y="207" width="252" height="37" rx="9" fill="#e9edf6" stroke="#d5dcec"/>
-    <text id="step-2-label" x="300" y="232" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">端末の保管庫から鍵を取得</text>
+    <text id="step-2-number" x="29" y="233" font-size="15" font-weight="600" fill="var(--muted,#635d59)" text-anchor="middle">02</text>
+    <rect x="174" y="207" width="252" height="37" rx="9" fill="var(--hover,#4428140c)" stroke="var(--edge,#d5d0ca)"/>
+    <text id="step-2-label" x="300" y="232" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">端末の保管庫から鍵を取得</text>
   </g>
   <g id="step-3">
-    <text id="step-3-number" x="29" y="293" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">03</text>
-    <rect x="385" y="265" width="310" height="29" rx="6" fill="#f8f9fd"/>
-    <path d="M300 299H776" fill="none" stroke="#5947bd" stroke-width="2"/>
-    <path d="M776 299m-10 -6 12 6 -12 6Z" fill="#5947bd"/>
-    <rect x="296.5" y="295.5" width="7" height="7" rx="3.5" fill="#5947bd"/>
-    <text id="step-3-label" x="540" y="287" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">全同期先で一覧とファイルを要求</text>
+    <text id="step-3-number" x="29" y="293" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">03</text>
+    <rect x="385" y="265" width="310" height="29" rx="6" fill="var(--paper,#faf9f7)"/>
+    <path d="M300 299H776" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2"/>
+    <path d="M776 299m-10 -6 12 6 -12 6Z" fill="var(--brand,#8b441b)"/>
+    <rect x="296.5" y="295.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)"/>
+    <text id="step-3-label" x="540" y="287" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">全同期先で一覧とファイルを要求</text>
   </g>
   <g id="step-4">
-    <text id="step-4-number" x="29" y="353" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">04</text>
-    <rect x="414" y="325" width="252" height="29" rx="6" fill="#f8f9fd"/>
-    <path d="M780 359H304" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5"/>
-    <path d="M304 359m10 -6 -10 6 10 6" fill="none" stroke="#117366" stroke-width="2.2"/>
-    <rect x="776.5" y="355.5" width="7" height="7" rx="3.5" fill="#117366"/>
-    <text id="step-4-label" x="540" y="347" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">暗号化ファイル・更新条件</text>
+    <text id="step-4-number" x="29" y="353" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">04</text>
+    <rect x="414" y="325" width="252" height="29" rx="6" fill="var(--paper,#faf9f7)"/>
+    <path d="M780 359H304" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5"/>
+    <path d="M304 359m10 -6 -10 6 10 6" fill="none" stroke="var(--text,#33302f)" stroke-width="2.2"/>
+    <rect x="776.5" y="355.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)"/>
+    <text id="step-4-label" x="540" y="347" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">暗号化ファイル・更新条件</text>
   </g>
   <g id="step-5">
-    <text id="step-5-number" x="29" y="413" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">05</text>
-    <rect x="228" y="385" width="304" height="29" rx="6" fill="#f8f9fd"/>
-    <path d="M300 419H456" fill="none" stroke="#5947bd" stroke-width="2"/>
-    <path d="M456 419m-10 -6 12 6 -12 6Z" fill="#5947bd"/>
-    <rect x="296.5" y="415.5" width="7" height="7" rx="3.5" fill="#5947bd"/>
-    <text id="step-5-label" x="380" y="407" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">sync.import で 1 件ずつ渡す</text>
+    <text id="step-5-number" x="29" y="413" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">05</text>
+    <rect x="228" y="385" width="304" height="29" rx="6" fill="var(--paper,#faf9f7)"/>
+    <path d="M300 419H456" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2"/>
+    <path d="M456 419m-10 -6 12 6 -12 6Z" fill="var(--brand,#8b441b)"/>
+    <rect x="296.5" y="415.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)"/>
+    <text id="step-5-label" x="380" y="407" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">sync.import で 1 件ずつ渡す</text>
   </g>
   <g id="step-6">
-    <text id="step-6-number" x="29" y="473" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">06</text>
-    <rect x="442" y="445" width="196" height="29" rx="6" fill="#f8f9fd"/>
-    <path d="M460 479H616" fill="none" stroke="#5947bd" stroke-width="2"/>
-    <path d="M616 479m-10 -6 12 6 -12 6Z" fill="#5947bd"/>
-    <rect x="456.5" y="475.5" width="7" height="7" rx="3.5" fill="#5947bd"/>
-    <text id="step-6-label" x="540" y="467" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">認証して変更を統合</text>
+    <text id="step-6-number" x="29" y="473" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">06</text>
+    <rect x="442" y="445" width="196" height="29" rx="6" fill="var(--paper,#faf9f7)"/>
+    <path d="M460 479H616" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2"/>
+    <path d="M616 479m-10 -6 12 6 -12 6Z" fill="var(--brand,#8b441b)"/>
+    <rect x="456.5" y="475.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)"/>
+    <text id="step-6-label" x="540" y="467" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">認証して変更を統合</text>
   </g>
   <g id="step-7">
-    <text id="step-7-number" x="29" y="533" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">07</text>
-    <rect x="490" y="505" width="100" height="29" rx="6" fill="#f8f9fd"/>
-    <path d="M620 539H464" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5"/>
-    <path d="M464 539m10 -6 -10 6 10 6" fill="none" stroke="#117366" stroke-width="2.2"/>
-    <rect x="616.5" y="535.5" width="7" height="7" rx="3.5" fill="#117366"/>
-    <text id="step-7-label" x="540" y="527" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">保存結果</text>
+    <text id="step-7-number" x="29" y="533" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">07</text>
+    <rect x="490" y="505" width="100" height="29" rx="6" fill="var(--paper,#faf9f7)"/>
+    <path d="M620 539H464" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5"/>
+    <path d="M464 539m10 -6 -10 6 10 6" fill="none" stroke="var(--text,#33302f)" stroke-width="2.2"/>
+    <rect x="616.5" y="535.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)"/>
+    <text id="step-7-label" x="540" y="527" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">保存結果</text>
   </g>
   <g id="step-8">
-    <text id="step-8-number" x="29" y="593" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">08</text>
-    <rect x="307" y="565" width="146" height="29" rx="6" fill="#f8f9fd"/>
-    <path d="M300 599H456" fill="none" stroke="#5947bd" stroke-width="2"/>
-    <path d="M456 599m-10 -6 12 6 -12 6Z" fill="#5947bd"/>
-    <rect x="296.5" y="595.5" width="7" height="7" rx="3.5" fill="#5947bd"/>
-    <text id="step-8-label" x="380" y="587" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">sync.export</text>
+    <text id="step-8-number" x="29" y="593" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">08</text>
+    <rect x="307" y="565" width="146" height="29" rx="6" fill="var(--paper,#faf9f7)"/>
+    <path d="M300 599H456" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2"/>
+    <path d="M456 599m-10 -6 12 6 -12 6Z" fill="var(--brand,#8b441b)"/>
+    <rect x="296.5" y="595.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)"/>
+    <text id="step-8-label" x="380" y="587" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">sync.export</text>
   </g>
   <g id="step-9">
-    <text id="step-9-number" x="29" y="653" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">09</text>
-    <rect x="273" y="625" width="214" height="29" rx="6" fill="#f8f9fd"/>
-    <path d="M460 659H304" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5"/>
-    <path d="M304 659m10 -6 -10 6 10 6" fill="none" stroke="#117366" stroke-width="2.2"/>
-    <rect x="456.5" y="655.5" width="7" height="7" rx="3.5" fill="#117366"/>
-    <text id="step-9-label" x="380" y="647" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">暗号化した自端末の版</text>
+    <text id="step-9-number" x="29" y="653" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">09</text>
+    <rect x="273" y="625" width="214" height="29" rx="6" fill="var(--paper,#faf9f7)"/>
+    <path d="M460 659H304" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5"/>
+    <path d="M304 659m10 -6 -10 6 10 6" fill="none" stroke="var(--text,#33302f)" stroke-width="2.2"/>
+    <rect x="456.5" y="655.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)"/>
+    <text id="step-9-label" x="380" y="647" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">暗号化した自端末の版</text>
   </g>
   <g id="step-10">
-    <text id="step-10-number" x="29" y="713" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">10</text>
-    <rect x="385" y="685" width="310" height="29" rx="6" fill="#f8f9fd"/>
-    <path d="M300 719H776" fill="none" stroke="#5947bd" stroke-width="2"/>
-    <path d="M776 719m-10 -6 12 6 -12 6Z" fill="#5947bd"/>
-    <rect x="296.5" y="715.5" width="7" height="7" rx="3.5" fill="#5947bd"/>
-    <text id="step-10-label" x="540" y="707" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">正常な同期先だけを必要時に更新</text>
+    <text id="step-10-number" x="29" y="713" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">10</text>
+    <rect x="385" y="685" width="310" height="29" rx="6" fill="var(--paper,#faf9f7)"/>
+    <path d="M300 719H776" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2"/>
+    <path d="M776 719m-10 -6 12 6 -12 6Z" fill="var(--brand,#8b441b)"/>
+    <rect x="296.5" y="715.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)"/>
+    <text id="step-10-label" x="540" y="707" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">正常な同期先だけを必要時に更新</text>
   </g>
   <g id="step-11">
-    <text id="step-11-number" x="29" y="773" font-size="15" font-weight="600" fill="#5947bd" text-anchor="middle">11</text>
-    <rect x="302" y="745" width="156" height="29" rx="6" fill="#f8f9fd"/>
-    <path d="M300 779H456" fill="none" stroke="#5947bd" stroke-width="2"/>
-    <path d="M456 779m-10 -6 12 6 -12 6Z" fill="#5947bd"/>
-    <rect x="296.5" y="775.5" width="7" height="7" rx="3.5" fill="#5947bd"/>
-    <text id="step-11-label" x="380" y="767" font-size="18.5" font-weight="500" fill="#202745" text-anchor="middle">sync.library</text>
+    <text id="step-11-number" x="29" y="773" font-size="15" font-weight="600" fill="var(--brand,#8b441b)" text-anchor="middle">11</text>
+    <rect x="302" y="745" width="156" height="29" rx="6" fill="var(--paper,#faf9f7)"/>
+    <path d="M300 779H456" fill="none" stroke="var(--brand,#8b441b)" stroke-width="2"/>
+    <path d="M456 779m-10 -6 12 6 -12 6Z" fill="var(--brand,#8b441b)"/>
+    <rect x="296.5" y="775.5" width="7" height="7" rx="3.5" fill="var(--brand,#8b441b)"/>
+    <text id="step-11-label" x="380" y="767" font-size="18.5" font-weight="500" fill="var(--heading,#151416)" text-anchor="middle">sync.library</text>
   </g>
   <g id="step-12">
-    <text id="step-12-number" x="29" y="833" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">12</text>
-    <rect x="244" y="805" width="272" height="29" rx="6" fill="#f8f9fd"/>
-    <path d="M460 839H304" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5"/>
-    <path d="M304 839m10 -6 -10 6 10 6" fill="none" stroke="#117366" stroke-width="2.2"/>
-    <rect x="456.5" y="835.5" width="7" height="7" rx="3.5" fill="#117366"/>
-    <text id="step-12-label" x="380" y="827" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">他端末のタブとホームの概要</text>
+    <text id="step-12-number" x="29" y="833" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">12</text>
+    <rect x="244" y="805" width="272" height="29" rx="6" fill="var(--paper,#faf9f7)"/>
+    <path d="M460 839H304" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5"/>
+    <path d="M304 839m10 -6 -10 6 10 6" fill="none" stroke="var(--text,#33302f)" stroke-width="2.2"/>
+    <rect x="456.5" y="835.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)"/>
+    <text id="step-12-label" x="380" y="827" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">他端末のタブとホームの概要</text>
   </g>
   <g id="step-13">
-    <text id="step-13-number" x="29" y="893" font-size="15" font-weight="600" fill="#117366" text-anchor="middle">13</text>
-    <rect x="141" y="865" width="158" height="29" rx="6" fill="#f8f9fd"/>
-    <path d="M300 899H144" fill="none" stroke="#117366" stroke-width="2" stroke-dasharray="7 5"/>
-    <path d="M144 899m10 -6 -10 6 10 6" fill="none" stroke="#117366" stroke-width="2.2"/>
-    <rect x="296.5" y="895.5" width="7" height="7" rx="3.5" fill="#117366"/>
-    <text id="step-13-label" x="220" y="887" font-size="18.5" font-weight="500" fill="#117366" text-anchor="middle">同期結果を反映</text>
+    <text id="step-13-number" x="29" y="893" font-size="15" font-weight="600" fill="var(--text,#33302f)" text-anchor="middle">13</text>
+    <rect x="141" y="865" width="158" height="29" rx="6" fill="var(--paper,#faf9f7)"/>
+    <path d="M300 899H144" fill="none" stroke="var(--text,#33302f)" stroke-width="2" stroke-dasharray="7 5"/>
+    <path d="M144 899m10 -6 -10 6 10 6" fill="none" stroke="var(--text,#33302f)" stroke-width="2.2"/>
+    <rect x="296.5" y="895.5" width="7" height="7" rx="3.5" fill="var(--text,#33302f)"/>
+    <text id="step-13-label" x="220" y="887" font-size="18.5" font-weight="500" fill="var(--text,#33302f)" text-anchor="middle">同期結果を反映</text>
   </g>
 </svg>

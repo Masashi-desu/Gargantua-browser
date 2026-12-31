@@ -155,7 +155,7 @@ internal class CloudManager(
         } catch (_: Exception) {
             if (options.key == current.key && options.enabled) {
                 devices = DeviceState()
-                deviceIssue = "ファイル共有の設定を開けません。PC でこの端末の登録を確認してください。"
+                deviceIssue = "外部操作の設定を開けません。PC でこの端末の登録を確認してください。"
             }
         }
     }

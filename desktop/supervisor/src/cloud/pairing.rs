@@ -120,7 +120,7 @@ impl Links {
                 (
                     "sync.pair.revoke",
                     format!(
-                        "「{}」({}) のキーを削除しますか？ この PC との同期とファイル共有をすぐに停止します。取得済みのデータは相手に残ります。再登録には新しい QRコードが必要です。",
+                        "「{}」({}) のキーを削除しますか？ この PC との同期と外部操作をすぐに停止します。取得済みのデータは相手に残ります。再登録には新しい QRコードが必要です。",
                         device.name, device.code
                     ),
                     json!({"device":device.id,"code":device.code}),
@@ -136,7 +136,7 @@ impl Links {
                     json!({"device":device.id,"code":device.code,"replacing":device.replacing});
                 if method == "cloud.approveDevice" {
                     let warning = if device.replacing.is_some() {
-                        " この端末の以前のキーとファイル共有の許可を取り消して再登録します。"
+                        " この端末の以前のキーと外部操作の許可を取り消して再登録します。"
                     } else {
                         ""
                     };

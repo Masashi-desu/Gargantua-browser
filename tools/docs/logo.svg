@@ -1,8 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44">
- <g transform="rotate(-28 22 22)">
-  <circle cx="22" cy="22" r="14.6" fill="#6150ce"/>
-  <ellipse cx="22" cy="22" rx="22" ry="6.1" fill="none" stroke="#6150ce" stroke-width="2.2"/>
-  <path d="M7.8 25.8Q22 30.8 36.3 25.8" stroke="#fff" fill="none" stroke-width="2.3"/>
-  <circle cx="22" cy="20" r="6.5" fill="#27205b"/>
- </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" role="img" aria-label="Gargantua">
+  <path fill="#fff" stroke="#fff" stroke-width="0.8" stroke-linejoin="round" d="M 32 368 A 135.06999 135.06999 0 0 0 48 249 A 135.33465 135.33465 0 0 1 208 74 A 126.25371 126.25371 0 0 0 104 282 A 4366.83787 4366.83787 0 0 1 368 32 A 135.06999 135.06999 0 0 0 352 151 A 135.33465 135.33465 0 0 1 192 326 A 126.25371 126.25371 0 0 0 296 118 A 4366.83787 4366.83787 0 0 1 32 368 Z"/>
 </svg>

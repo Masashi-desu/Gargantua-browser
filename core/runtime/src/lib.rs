@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod browser;
+mod harness;
 mod library;
 mod media;
 mod sessions;
@@ -39,6 +40,7 @@ const FEATURES: &[&str] = &[
     "sync.v1",
     "sync.pair.v2",
     "sync.files.v1",
+    "harness.v1",
 ];
 const MIN_FRAME: usize = 1024;
 const MAX_CHANGES: usize = 128;
@@ -107,6 +109,7 @@ struct Context<'a> {
 pub struct Runtime {
     store: Store,
     files: sync::FileSharing,
+    harness: harness::Workspace,
     active: Active,
     connection: Option<Uuid>,
     max_frame: usize,
@@ -115,9 +118,13 @@ impl Runtime {
     pub fn open(path: Option<&Path>) -> Result<Self> {
         let mut store = Store::open(path)?;
         let revision = store.transact(|db| db.setting::<u64>("revision"))?;
+        let files = sync::FileSharing::default();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        harness::restore(&mut store, &files)?;
         Ok(Self {
             store,
-            files: sync::FileSharing::default(),
+            files,
+            harness: harness::Workspace::default(),
             active: Active {
                 revision,
                 ..Active::default()
@@ -125,6 +132,12 @@ impl Runtime {
             connection: None,
             max_frame: MAX_FRAME,
         })
+    }
+    /// In-process PC supervisors collect provider keys outside the browser
+    /// host. The provider worker invokes this callback, never the DB mailbox.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn set_provider_key_prompt(&mut self, prompt: fn(&str, &Path) -> Option<String>) {
+        self.harness.key_prompt = Some(prompt);
     }
     pub fn frame_limit(&self) -> usize {
         self.max_frame
@@ -175,9 +188,11 @@ impl Runtime {
         if req.method == "system.status" {
             return Ok(json!({"connectionId":connection,"revision":self.active.revision}));
         }
-        // A sync response can contain a device key, plaintext home, or ciphertext.
+        // Sync and agent requests can contain keys, prompts and private data.
         // Neither the response nor a digest of the input belongs in the operation log.
-        if req.method.starts_with("sync.") && req.meta.idempotency_key.is_some() {
+        if (req.method.starts_with("sync.") || req.method.starts_with("harness."))
+            && req.meta.idempotency_key.is_some()
+        {
             return Err(Fault::denied());
         }
         let expected_revision = decode::<Option<u64>>(&req.params["expectedStateRevision"])?;
@@ -195,7 +210,18 @@ impl Runtime {
                 .files
                 .change_link(&mut self.store, &req.method, &req.params);
         }
+        if req.method.starts_with("harness.") {
+            return self.harness.request(
+                &mut self.store,
+                &mut self.files,
+                &req.method,
+                &req.params,
+            );
+        }
         if req.method.starts_with("sync.files.") {
+            if req.method == "sync.files.start" && !req.params["query"]["harness"].is_null() {
+                return Err(Fault::denied());
+            }
             return self
                 .files
                 .request(&mut self.store, &req.method, &req.params);

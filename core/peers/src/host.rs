@@ -89,11 +89,56 @@ fn respond(roots: &Roots, peer: PublicKey, q: Query) -> Page {
 // check that its precise grants are still present in the live map.
 struct Access {
     roots: RwLock<Arc<Roots>>,
+    harness: harness::Hub,
     uploads: Mutex<Uploads>,
     live: AtomicBool,
 }
 impl Access {
-    fn serve(&self, stream: std::net::TcpStream, key: &PublicKey) {
+    fn harness(
+        self: &Arc<Self>,
+        peer: PublicKey,
+        request: harness::Request,
+        used: &OnceCell<Vec<Uuid>>,
+    ) -> Page {
+        let Ok(roots) = self.roots.read() else {
+            return Page::Denied;
+        };
+        let Some(id) = roots.iter().find_map(|(id, r)| {
+            (r.peer == peer && r.home && r.permission == Permission::Trusted(*id)).then_some(*id)
+        }) else {
+            return Page::Denied;
+        };
+        let _ = used.set(vec![id]);
+        drop(roots);
+        // No grant/tree lock is held across IPC. The adapter checks this
+        // exact generation on dispatch, approval and while a turn is running.
+        let access = Arc::downgrade(self);
+        let lease = harness::Lease::remote(id, move || {
+            access.upgrade().is_some_and(|access| {
+                access.live.load(Ordering::Acquire)
+                    && access.roots.read().is_ok_and(|roots| {
+                        roots.get(&id).is_some_and(|root| {
+                            root.peer == peer && root.permission == Permission::Trusted(id)
+                        })
+                    })
+            })
+        });
+        let mutation = request.changes_state();
+        let reply = match self.harness.submit(request, lease) {
+            Ok(rx) => rx.recv_timeout(Duration::from_secs(7)).unwrap_or_else(|_| {
+                harness::Reply::error(if mutation {
+                    harness::Issue::Unconfirmed
+                } else {
+                    harness::Issue::Unavailable
+                })
+            }),
+            Err(e) => harness::Reply::error(e),
+        };
+        Page::Harness {
+            reply: Box::new(reply),
+        }
+    }
+    fn serve(self: &Arc<Self>, stream: std::net::TcpStream, key: &PublicKey) {
         let used = OnceCell::<Vec<Uuid>>::new();
         let live = || {
             self.live.load(Ordering::Acquire)
@@ -104,6 +149,9 @@ impl Access {
                 })
         };
         let _ = wire::serve(stream, key, live, |peer, q| {
+            if let Some(request) = q.harness {
+                return self.harness(peer, request, &used);
+            }
             if let Some(write) = &q.write {
                 let _ = used.set(
                     q.share
@@ -159,7 +207,12 @@ impl Drop for Worker {
 }
 
 impl Worker {
-    fn launch(roots: Roots, identity: &Identity, routes: &[Route]) -> Option<Self> {
+    fn launch(
+        roots: Roots,
+        identity: &Identity,
+        routes: &[Route],
+        harness: harness::Hub,
+    ) -> Option<Self> {
         let mut bound = Vec::new();
         let mut sockets = Vec::new();
         for &route in routes {
@@ -178,6 +231,7 @@ impl Worker {
         }
         let access = Arc::new(Access {
             roots: RwLock::new(Arc::new(roots)),
+            harness,
             uploads: Mutex::new(Uploads::default()),
             live: AtomicBool::new(true),
         });
@@ -233,6 +287,7 @@ impl Worker {
 
 #[derive(Default)]
 pub(super) struct Server {
+    pub(super) harness: harness::Hub,
     roots: Roots,
     worker: Option<Worker>,
 }
@@ -326,7 +381,8 @@ impl Server {
         }
         self.worker = None;
         if !self.roots.is_empty() {
-            self.worker = Worker::launch(self.roots.clone(), identity, routes);
+            self.worker =
+                Worker::launch(self.roots.clone(), identity, routes, self.harness.clone());
         }
     }
 

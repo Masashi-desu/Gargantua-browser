@@ -88,6 +88,7 @@ impl Supervisor {
         }
         let window = method == "window.state";
         let address = method == "address.open";
+        let agents = method == "harness.open";
         let edit = matches!(
             method,
             "profile.create"
@@ -120,6 +121,9 @@ impl Supervisor {
         let mut reply = self.browser.dispatch(owner, request)?;
         if window {
             reply.data["showHiddenFiles"] = json!(self.show_hidden);
+        }
+        if agents {
+            reply.data["cache"] = host.view_cache(StaticView::Agents)?;
         }
         if address && reply.data["localPath"].is_string() {
             reply.data["cache"] = host.view_cache(StaticView::Files)?;

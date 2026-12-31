@@ -8,7 +8,7 @@
 | `gargantua-domain` | URL 入力・振り分け、タブの再開と切り替え、権限の判定 | [routing.rs](domain/src/routing.rs)・[tabs.rs](domain/src/tabs.rs)・[policy.rs](domain/src/policy.rs) |
 | `gargantua-store` | SQLite の所有、制約、冪等性、削除 | [lib.rs](store/src/lib.rs)・[schema.sql](store/src/schema.sql) |
 | `gargantua-runtime` | 接続ごとの状態、操作の順序、保存と失効の調停 | [lib.rs](runtime/src/lib.rs)・[セッション](runtime/src/sessions.rs)・[メディア](runtime/src/media.rs) |
-| `gargantua-peers` | LAN・VPN の端末認証、許可したフォルダの一覧、読み書き、ファイル操作 | [セッション](peers/src/lib.rs)・[通信](peers/src/wire.rs)・[PC の許可](peers/src/host/folder.rs) |
+| `gargantua-peers` | LAN・VPN の端末認証、許可したフォルダの読み書き、PC 上のエージェント連携 | [セッション](peers/src/lib.rs)・[通信](peers/src/wire.rs)・[PC の許可](peers/src/host/folder.rs) |
 | `gargantua-bridge` | モバイル向け C ABI と macOS 向けサービス | [C ヘッダー](bridge/include/gargantua_core.h)・[フレーム](bridge/src/transport.rs) |
 
 Windows と Linux では [Rust の親プロセス](../desktop/supervisor/src/core.rs) がランタイムを直接所有し、子ホストごとに操作と参照範囲を絞ります。CEF の子ホストや Web コンテンツにコアの全メソッドを公開しないでください。
@@ -23,6 +23,8 @@ cargo fmt --all --check
 cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
+
+各 OS の配布用ビルドは [共通のビルドスクリプト](build-release.py) から Cargo を実行します。Rust のエラー位置に残るホーム、Cargo の保存先、ソースツリーの絶対パスは `/build/` 以下の共通表記に置き換えます。利用者が実行時に選ぶ CLI や作業フォルダの場所は変更しません。
 
 [入出力の比較テスト](bridge/tests/transport.rs) は同じ操作列を C ABI とサービスに流します。さらに、同じ DB を C ABI → 子プロセス → C ABI の順で開き、要求 ID を変えて再試行しても、履歴やブックマーク、プロフィールが増えないことを検査します。[結合テスト](runtime/tests/acceptance.rs) は通常・プライベートの分離、切り替え競合、遅れて届く通知、権限、障害復帰を検査します。[永続化テスト](store/tests/persistence.rs) は保存先の取り違えと同時起動も扱います。専用の一時ディレクトリかメモリを用い、利用中の DB に接続しません。
 
@@ -70,16 +72,36 @@ Mac・iOS・Android のプロフィール編集では、`profile.update` に編�
 
 [複数端末テスト](runtime/tests/sync.rs)は `cargo test --locked --test sync` で実行します。[利用手順と図](../docs/04-data/04-handoff/README.md)も参照してください。
 
+## エージェントの操作
+
+ハーネスの追加や仕様変更時には、[操作と入力項目の一覧](../docs/02-bridges/README.md#エージェントの操作)、[エージェントタブの使い方](../docs/05-integrations/04-agents/README.md)、[設定とモデル選択](../docs/05-integrations/04-agents/01-models/README.md)の該当箇所も更新します。
+
+通常プロフィールのアプリ UI が [`harness.v1`](runtime/src/harness.rs) を使います。全プロフィールと接続中のモバイルが PC の [Hub](peers/src/harness/host.rs) を共有します。ハーネスを追加する際は [Provider と要求・応答の型](peers/src/harness.rs) と `Adapter` の実装、各 UI の選択肢を追加します。
+
+| 操作 | 動作 |
+|---|---|
+| `harness.configure` | 初期状態ではすべてオフです。PC のネイティブ UI で確認した有効状態と実行ファイルを `harness.providers.v1` に保存します。ハーネスごとに PC 内の全プロフィールと接続端末に適用します。 |
+| `harness.setup` | PC ローカルで `check`、`install`、`login`、`update` を実行し、チケットを返します。OpenCode の `login` と `disconnect` は `connection` で接続先を指定します。確認以外の操作は明示的な同意が必要です。[インストーラー](peers/src/harness/host/setup/installer.rs) は公式スクリプトのハッシュを検証します。Windows の OpenCode は WinGet を使います。 |
+| `harness.project` | PC 上で選んだローカルディレクトリを追加します。アプリ内の全プロフィールから利用できます。 |
+| `harness.visibility` | 接続先とハーネスごとに共通表示とプロフィール別の非表示集合を保持します。項目は `p-` から始まるプロジェクト ID と、`s-` を付けたセッション ID です。表示は権限判定に使いません。 |
+| `harness.start` / `poll` / `cancel` | `provider`（`codex`、`grok`、`opencode`）と `action.kind` を持つ要求を開始し、同じ通常プロフィールからチケットを照会または破棄します。チケットの破棄で実行中のターンは停止しません。 |
+
+- `list`、`read`、`send`、`interrupt`、`decide` を [Codex App Server](peers/src/harness/host/codex.rs) または [Grok Build・OpenCode の ACP](peers/src/harness/host/acp.rs) に変換し、専用の標準入出力で通信します。起動コマンドは `codex app-server --listen stdio://`、`grok agent --no-leader stdio`、`opencode acp` です。ログイン、履歴、モデル、ツールの実行は各 CLI が管理します。
+- `provider` はハーネスの識別子です。[OpenCode の接続先とモデル一覧](peers/src/harness/host/setup/inventory.rs)は、この PC の CLI の `integration.list` と `model.list` から作ります。取得できない場合は `opencode models --standalone` でモデル ID を確認します。`list` ではモデルの表示名 `name`、提供元 `llmProvider` の ID と表示名、同一提供元で名前が重複したときの `namespace` を分けます。送信・既定値・表示設定は元の `id` を使います。`:free` などの末尾も ID に含め、料金による優先順位は設けません。推論設定は `model.list` の候補に従い、出力上限は OpenCode と提供元の設定を使います。提供元の変更でプロジェクトやセッションを分割しません。
+- [OpenCode のキー管理](peers/src/harness/host/setup/keys.rs) は PC 専用です。`groq`・`openrouter`・`google` のほか、CLI がキー単体での認証に対応する接続先を扱えます。`confirmed` と `termsAccepted` がともに真の登録要求だけを受け付け、キーを OpenCode の標準入力に渡します。既存の別の登録は上書き・削除しません。認証情報や接続設定をモバイルのモデル一覧へ返しません。
+- モバイルは `peer` と端末の同期キーを指定します。PC は同一公開鍵の有効な包括許可を照合します。既存のファイル用チャネルを使い、相手が任意の PC パスや CLI 引数を指定する操作は設けません。一時共有からの要求、ほかの端末で開始したターンの停止・承認、失効した許可を拒否します。ホスト PC は自端末上のターンを管理できます。
+- 表示設定と追加フォルダのパスは端末内に保存します。メッセージ、会話一覧、承認情報はブラウザの操作履歴・クラウド同期に記録しません。Codex は会話をページ分割し、Grok Build と OpenCode は履歴の再生から直近のメッセージを表示します。長い出力には省略を明示します。アプリが扱わない確認要求を自動承認しません。
+
 ## 端末間のファイル共有
 
-[端末の登録・交換](runtime/src/sync/files.rs) と [転送](peers/src/wire.rs) は `sync.files.v1` に含まれます。信頼したアプリだけがローカルの `sync.files.*` を呼び出します。端末間の TCP 54182 番では共有範囲内の一覧取得、ファイルの読み書き、フォルダ作成、名前変更・移動・コピー・ゴミ箱への移動を扱います。ブラウザの RPC、権限の変更、シェルコマンドは受け付けません。
+[端末の登録・交換](runtime/src/sync/files.rs) と [転送](peers/src/wire.rs) は `sync.files.v1` に含まれます。信頼したアプリだけがローカルの `sync.files.*` を呼び出します。端末間の TCP 54182 番では共有範囲内の一覧取得、ファイルの読み書き、フォルダ作成、名前変更・移動・コピー・ゴミ箱への移動を扱います。外部操作が許可された端末には、後述のエージェント用の要求も提供します。任意のブラウザ RPC、権限変更やシェル引数は受け付けません。
 
 | 操作 | 動作 |
 |---|---|
 | `sync.files.state` / `configure` | `sync.identity` で確定した端末 ID に鍵ペアを登録します。秘密鍵は同期キーで暗号化したローカル設定に置きます。初回の有効化だけでは待ち受けを開始しません。無効化すると登録済みの許可も消去します。 |
 | `sync.files.exchange` | 同じ接頭辞の `.gfd` を検証し、端末 ID と公開鍵の対応、版、接続先を更新します。自分のファイルに変更がなければ `payload` は null です。 |
 | `sync.files.grant` | PC が相手と `path` を指定します。ホーム全体は `path` を省き `home: true` を明示します。`writable: true` の場合だけ書き込みを許可します。許可は端末の公開鍵とディレクトリのハンドルに結び付け、アプリの終了時に破棄します。 |
-| `sync.files.trust` | PC で相手の確認コードを照合し、`home: true` と `writable: true` を指定します。共有 ID と相手の公開鍵を PC 内の `sync.files.trust.v1` に暗号化して保存し、登録が有効な端末に限り起動時に復元します。許可一覧は同期しません。 |
+| `sync.files.trust` | PC で相手の確認コードを照合し、`home: true`、`writable: true`、`external: true` でホームの読み書きとエージェント操作の両方を明示的に許可します。共有 ID と相手の公開鍵を PC 内の `sync.external.trust.v3` に暗号化して保存し、登録が有効な端末に限り起動時に復元します。許可一覧は同期しません。 |
 | `sync.files.revoke` / `forget` | 一つの共有 ID、または指定端末の全許可を失効させ、対応する未完了の書き込みも取り消します。 |
 | `sync.files.start` / `poll` / `cancel` | 接続や転送は専用スレッドで実行します。共有 ID を省くと相手に許可されたルートと書き込み可否を返します。配下は 256 件または 1 MiB 単位で読み取り、続きは同じ版を指定します。 |
 | `sync.files.pause` / `reset` | どちらも待ち受けと進行中の処理を止めます。`pause` は自分の端末の登録を保持し、`reset` は同期先やキーストアを待たずに保存済みの許可も消去します。 |

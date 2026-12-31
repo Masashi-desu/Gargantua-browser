@@ -5,6 +5,15 @@ on:
     branches: [main]
     paths:
       - 'pages/**'
+      - 'docs/**'
+      - 'tools/docs/**'
+      - 'tools/pages/**'
+      - 'tools/icon-art.mjs'
+      - 'design/Gargantua.iconyard.json'
+      - 'design/providers/*.svg'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
@@ -20,11 +29,16 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - name: Check light paths, preview server and assets
-        run: npm run test:pages
+      - name: Check the product and documentation, then build the site
+        run: |
+          npm ci
+          npm run icons:pages -- --check
+          npm run test:doc
+          npm run test:pages
+          npm run build:pages
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          path: pages
+          path: target/pages
 
   deploy:
     needs: verify

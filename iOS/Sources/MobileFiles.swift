@@ -58,8 +58,11 @@ struct MobileFiles {
 extension BrowserStore {
     var files: MobileFiles? { page.flatMap { localFiles[$0.tab.id] } }
     var showingFiles: Bool { files?.browser.url != nil }
-    var visiblePage: WebSession? { showingFiles ? nil : page }
-    var displayAddress: String { files?.address ?? page?.committedURL?.absoluteString ?? "" }
+    var visiblePage: WebSession? { showingFiles || agentTab != nil ? nil : page }
+    var displayAddress: String {
+        if agentTab != nil { return GargantuaInternalURL.agents.absoluteString }
+        return files?.address ?? page?.committedURL?.absoluteString ?? ""
+    }
 
     func openFolder(_ picked: URL) throws {
         let folder = try LocalFolder(picked: picked)
@@ -137,6 +140,7 @@ extension BrowserStore {
         state.progress = nil
         guard let page else { return }
         let id = page.tab.id
+        leaveAgent(id)
         let wasLocal = showingFiles
         fileReads.removeValue(forKey: id)?.cancel()
         localFiles[id] = state

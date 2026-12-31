@@ -11,7 +11,7 @@ struct DeviceSettings: View {
     var body: some View {
         Section {
             Toggle(isOn: Binding(get: { state.enabled }, set: { toggle($0) })) {
-                Label("端末間のファイル共有", systemImage: "folder.badge.person.crop")
+                Label("外部操作（ファイル・エージェント）", systemImage: "folder.badge.person.crop")
             }
             .disabled(sync.editingDevices || sync.preparingFileSharing)
             .accessibilityIdentifier("devices.enabled")
@@ -28,12 +28,12 @@ struct DeviceSettings: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             if state.enabled {
-                LabeledContent("ファイル共有の確認コード") {
+                LabeledContent("外部操作の確認コード") {
                     Text(state.code).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                 }
                 #if os(macOS)
                 if !state.grants.isEmpty {
-                    Button("すべての共有許可を取り消す", systemImage: "stop.circle", role: .destructive) {
+                    Button("外部操作の許可をすべて取り消す", systemImage: "stop.circle", role: .destructive) {
                         Task { await sync.revokeAllDeviceGrants() }
                     }
                     .disabled(sync.editingDevices)
@@ -47,7 +47,7 @@ struct DeviceSettings: View {
                 }
                 let mobilePeers = state.peers.filter { !$0.desktop }
                 if mobilePeers.isEmpty {
-                    Text("「端末ごとの同期キー」で相手の登録を承認し、両端末で共有をオンにします。相手の端末、この Mac の順に「今すぐ同期」を押してください。")
+                    Text("「端末ごとの同期キー」で相手の登録を承認し、両端末で外部操作をオンにします。相手の端末、この Mac の順に「今すぐ同期」を押してください。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 ForEach(mobilePeers) { peer in
@@ -64,12 +64,12 @@ struct DeviceSettings: View {
         } footer: {
             #if os(macOS)
             if state.enabled {
-                Text("相手の確認コードを照合してから許可してください。許可後はこの Mac、相手の端末の順に同期します。一時共有はアプリの終了時に失効します。隠し項目やリンクなどは除外します。")
+                Text("相手の確認コードを照合してから許可してください。許可後はこの Mac、相手の端末の順に同期します。「自分の端末」にはファイルと有効なエージェントハーネス の操作を許可します。一時共有はファイルだけで、アプリの終了時に失効します。")
             } else {
-                Text("ファイルは同じ LAN または接続済みの VPN 経由で転送します。この Mac で相手に許可するまでファイルは開けません。")
+                Text("同じ LAN または接続済みの VPN 経由で接続します。この Mac で「自分の端末」に登録するとファイルと有効なエージェントハーネス を操作できます。一時共有はファイルのみです。")
             }
             #else
-            Text("同じ LAN または接続済みの VPN を使います。端末名と公開鍵などを暗号化して同期します。ファイルは開くときに PC から直接読み取ります。")
+            Text("同じ LAN または接続済みの VPN を使います。端末名と公開鍵などを暗号化して同期します。PC で「自分の端末」に登録するとファイルと有効なエージェントハーネス を操作できます。一時共有はファイルのみです。")
             #endif
         }
         .task { await sync.refreshDevices() }
@@ -120,7 +120,7 @@ private struct ShareControls: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Label(grant.home ? "ホームフォルダ全体" : grant.name,
                               systemImage: grant.trusted ? "checkmark.shield" : (grant.home ? "house" : "folder"))
-                        Text(grant.trusted ? "自分の端末 · 読み書き · 次回も有効" :
+                        Text(grant.trusted ? "自分の端末 · 読み書きとエージェント · 次回も有効" :
                                 (grant.writable ? "一時共有 · 読み書き" : "一時共有 · 読み取りのみ"))
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -145,17 +145,19 @@ private struct ShareControls: View {
         .alert(confirm == .trust ? "自分の端末として登録しますか？" : "ホームフォルダ全体を共有しますか？",
                isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
                presenting: confirm) { choice in
-            Button(choice == .trust ? "登録して読み書きを許可" : (choice == .write ? "読み書きを許可" : "読み取りを許可"),
+            Button(choice == .trust ? "ファイルとエージェントを許可" : (choice == .write ? "読み書きを許可" : "読み取りを許可"),
                    role: .destructive) {
                 Task { await sync.changeDevices(choice == .trust ? "trust" : "grant", options: [
-                    "peer": .init(peer.id), "home": .init(true), "writable": .init(choice != .read)
+                    "peer": .init(peer.id), "home": .init(true), "writable": .init(choice != .read),
+                    "external": .init(choice == .trust)
                 ]) }
             }
             Button("キャンセル", role: .cancel) {}
         } message: { choice in
             let access = choice == .read ? "読み取り・保存" : "読み取り・追加・上書き・名前変更・移動・ゴミ箱への移動"
-            let duration = choice == .trust ? "登録を解除するまで、再起動後も確認なしで接続できます。" : "Gargantua を終了するまで有効です。"
-            Text("「\(peer.name)」の確認コード \(peer.id) を照合してください。ホーム内の項目の\(access)を許可します。書類・デスクトップ・ダウンロードなどに今後作るファイルも対象です。\(duration)隠し項目、Library、リンク、代表的な鍵ファイルなどは除外しますが、通常の書類の個人情報やパスワードも読めます。")
+            let duration = choice == .trust ? "登録を解除するまで再起動後も有効です。" : "一時共有はファイルのみで、Gargantua の終了時に失効します。"
+            let agent = choice == .trust ? "\n\nこの Mac で有効なすべてのハーネス（Codex・Grok Build・OpenCode）で、全プロジェクトと会話の閲覧・送信も許可します。各エージェントは自身の権限でコマンドを実行し、共有範囲外のファイルも変更できます。" : ""
+            Text("「\(peer.name)」の確認コード \(peer.id) を照合してください。ホーム内の項目の\(access)を許可します。書類・デスクトップ・ダウンロードなどに今後作るファイルも対象です。\(duration)隠し項目、Library、リンク、代表的な鍵ファイルなどは除外しますが、通常の書類の個人情報やパスワードも読めます。\(agent)")
         }
     }
 

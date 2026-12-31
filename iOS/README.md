@@ -48,6 +48,10 @@ Xcode からは `GargantuaMobile.xcodeproj` の共有スキーム `GargantuaMobi
 
 実機向け SDK では [iCloud.entitlements](iCloud.entitlements) が既定です。Mac と同じ開発チームで [iCloud Documents](https://developer.apple.com/documentation/xcode/configuring-icloud-services) の `iCloud.org.gargantua.browser` を許可するプロビジョニングを用意します。対応する権限を持たない検証ビルドは `GARGANTUA_BROWSER_ENTITLEMENTS=` と `GARGANTUA_ICLOUD_CONTAINER=` を空にしてビルドできます。シミュレーターでは専用コンテナを要求しません。専用コンテナを使わない場合も「ファイル」から選んだ同期フォルダとPC の登録コードを使えます。
 
+## エージェントタブ
+
+通常プロフィールで「エージェントタブを開く」を選びます。左にプロジェクトとセッション、右に会話を表示します。狭い画面では一画面ずつ移動します。[Mac と共通の UI](../macOS/Sources/GargantuaSync/AgentTabView.swift) が、クラウド同期で登録した管理 PC に LAN・VPN 経由で接続します。入力欄の下のモデル名をタップして、[管理 PC で表示するように設定したモデル](../docs/05-integrations/04-agents/01-models/README.md#モデルの選択と設定)から選べます。既存の会話では、選び直すまでそのセッションの設定を使います。一覧上部では Codex・Grok Build・OpenCode を切り替えます。OpenCode を選ぶと、[モデル選択](../macOS/Sources/GargantuaSync/OpenCodeModelPicker.swift)で提供元ごとにまとまった一覧を検索できます。導入・認証・アップデートは PC の「エージェントハーネス」で行います。端末の登録とは別に、PC の「外部操作」で「自分の端末として登録…」を許可してください。一時共有では接続できません。[操作の詳細](../docs/05-integrations/04-agents/README.md) を参照してください。
+
 ## 配布前の確認
 
 実機ではチームとプロビジョニングプロファイルを指定して署名します。通常のビルドはデフォルトブラウザ用の権限を要求しません。[Apple の要件](https://developer.apple.com/documentation/xcode/preparing-your-app-to-be-the-default-browser) を満たし承認を受けた構成だけ、`GARGANTUA_BROWSER_ENTITLEMENTS=iCloudDefaultBrowser.entitlements` で [両方の権限ファイル](iCloudDefaultBrowser.entitlements) を指定します。専用コンテナなしでは [DefaultBrowser.entitlements](DefaultBrowser.entitlements) を選択し、`GARGANTUA_ICLOUD_CONTAINER` を空にします。実機での既定アプリ選択やカメラ・マイクの許諾はシミュレーターでの試験と分けて確認します。

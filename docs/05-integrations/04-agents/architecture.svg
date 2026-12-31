@@ -1,0 +1,57 @@
+<svg id="light" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 580" width="920" height="580" role="img" aria-labelledby="title desc" xml:lang="ja">
+  <title id="title">端末からハーネスまでの経路</title>
+  <desc id="desc">PC の通常プロフィールは端末内で接続します。モバイルの要求は LAN・VPN を通り、PC 側で「自分の端末」の許可を検証します。どちらも PC のハーネス管理を経由し、標準入出力で Codex、Grok Build、OpenCode のいずれかを操作します。</desc>
+  <defs id="dark">
+    <style id="palette">
+      @media screen and (prefers-color-scheme: dark) { :root:not(:target) { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e } }
+      #dark:target, #dark:target ~ * { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e }
+    </style>
+    <style>
+      text {font-family:"Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif;text-anchor:middle;font-size:18px;fill:var(--heading,#151416)}
+      .canvas {fill:var(--paper,#faf9f7)}
+      .title {font-size:23px;font-weight:600;text-anchor:start}
+      .box {fill:var(--panel,#ffffff);stroke:var(--edge,#d5d0ca);stroke-width:1.5}
+      .label {font-weight:600;font-size:20px}
+      .detail {font-size:16px;fill:var(--muted,#635d59)}
+      .focus {fill:var(--selected,#d47e3124);stroke:var(--brand,#8b441b)}
+      .line {fill:none;stroke:var(--brand,#8b441b);stroke-width:2;marker-end:url(#send)}
+      .back {stroke:var(--text,#33302f);stroke-dasharray:6 5;marker-end:url(#reply)}
+      .request {fill:var(--brand,#8b441b)}
+      .response {fill:var(--text,#33302f)}
+      .rail {fill:none;stroke:var(--rail,#8b837c);stroke-width:1.5;stroke-dasharray:5 5}
+    </style>
+    <marker id="send" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path class="request" d="M1 1 11 6 1 11Z"/></marker>
+    <marker id="reply" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M1 1 10 6 1 11" fill="none" stroke="var(--text,#33302f)" stroke-width="2"/></marker>
+  </defs>
+  <rect width="920" height="580" rx="14" class="canvas"/>
+  <text class="title" x="32" y="48">端末からハーネスまでの経路</text>
+  <rect class="box" x="42" y="84" width="396" height="84" rx="12"/>
+  <text class="label" x="240" y="119">PC のエージェントタブ</text>
+  <text class="detail" x="240" y="146">Mac・Windows・Linux</text>
+  <rect class="box" x="482" y="84" width="396" height="84" rx="12"/>
+  <text class="label" x="680" y="119">モバイルのエージェントタブ</text>
+  <text class="detail" x="680" y="146">iPhone・iPad・Android</text>
+  <path class="line" d="M680 168V218"/>
+  <text class="detail" x="783" y="200">LAN・VPN</text>
+  <rect class="box" x="482" y="220" width="396" height="84" rx="12"/>
+  <text class="label" x="680" y="255">管理 PC が許可を確認</text>
+  <text class="detail" x="680" y="282">「自分の端末」のみ通過</text>
+  <path class="line" d="M240 168V346"/>
+  <text class="detail" x="324" y="259">端末内で接続</text>
+  <path class="line" d="M680 304V346"/>
+  <rect class="focus" x="42" y="348" width="836" height="84" rx="12"/>
+  <text class="label" x="460" y="383">PC のハーネス管理</text>
+  <text class="detail" x="460" y="410">プロジェクトとセッションを識別し、選択した CLI に操作を渡す</text>
+  <path class="line" d="M460 432v20H170V469"/>
+  <path class="line" d="M460 432v20H460V469"/>
+  <path class="line" d="M460 432v20H750V469"/>
+  <rect class="box" x="42" y="472" width="256" height="84" rx="12"/>
+  <text class="label" x="170" y="507">Codex</text>
+  <text class="detail" x="170" y="534">App Server</text>
+  <rect class="box" x="332" y="472" width="256" height="84" rx="12"/>
+  <text class="label" x="460" y="507">Grok Build</text>
+  <text class="detail" x="460" y="534">ACP</text>
+  <rect class="box" x="622" y="472" width="256" height="84" rx="12"/>
+  <text class="label" x="750" y="507">OpenCode</text>
+  <text class="detail" x="750" y="534">ACP</text>
+</svg>

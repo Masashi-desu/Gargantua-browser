@@ -49,6 +49,48 @@ macOS の通常タブの例です。元の版 38 を準備時に記録し、候�
 
 Windows と Linux の `cloud.*` はホストから親プロセスへの要求です。ホストは同期キーや書き込みパスを指定できません。本人確認と場所の選択はネイティブの別プロセスが担当します。取得できるタブは自プロフィール、ホームは確認済みの版に限ります。
 
+## エージェントの操作
+
+[エージェントタブ](../05-integrations/04-agents/README.md)は通常プロフィールのネイティブ UI から `harness.v1` を使います。操作には `profileId` が必要です。Web ページや自動操作 API には公開しません。要求と応答を再送用の記録に残さないため、`idempotencyKey` を指定した要求は拒否します。
+
+| 内部メソッド | 実行できる場所 | 動作 |
+|---|---|---|
+| `harness.configure` | PC | 確認済みの起動設定またはモデル設定をハーネスごとに保存 |
+| `harness.setup` | PC | `check` で状態確認。`install`、`login`、`update`、`disconnect` は本人の同意後に行う。OpenCode のキー登録と解除は接続先も指定 |
+| `harness.project` | PC | 存在するローカルフォルダを追加し、プロジェクト ID を返す |
+| `harness.visibility` | 各端末 | 接続先とハーネスごとに共通・プロフィール別の表示設定を取得または変更 |
+| `harness.start` | 各端末 | プロジェクトや会話に対する要求を開始し、チケットを返す |
+| `harness.poll` | 開始したプロフィール | 未完了なら `result: null`、完了時は結果を返しチケットを廃棄 |
+| `harness.cancel` | 開始したプロフィール | 結果の受け取りを取り消す。会話の実行を止めるには `interrupt` を使う |
+
+すべてのハーネスは初期状態でオフです。PC で `harness.configure` の `options.enabled` を有効にするまで、`check` は CLI を探索・起動せず、モデルやアカウントを取得しません。モデル設定の保存だけでは有効になりません。オフの間は PC と接続端末のどちらからの操作にも `disabled` を返します。
+
+OpenCode の `harness.setup` で `login` を行うときは、PC 上で本人が内容を確認した `confirmed: true` と、登録ごとの `termsAccepted: true` が必要です。`connection` は提供元の ID（Google AI Studio では `google`）、`expectedPath` は確認した CLI の絶対パスです。`disconnect` はこの PC の Gargantua が登録したキーに限ります。
+
+PC の状態確認結果にある `integrations` は接続先の `id`、`name`、キー単体で登録できるかを示す `acceptsKey`、CLI の認証方法があるかを示す `cliLogin` を持ちます。`connections` は登録元を `managed` または `external` で示します。この 2 項目と認証情報はモバイルには送りません。
+
+`harness.start` の `request.provider` はハーネスの識別子です。PC は設定した実行ファイルを起動し、プロセスごとに専用の標準入出力で通信します。
+
+| ハーネス | 識別子 | 標準の起動コマンド |
+|---|---|---|
+| [Codex](../05-integrations/04-agents/01-models/README.md#codex) | `codex` | `codex app-server --listen stdio://` |
+| [Grok Build](../05-integrations/04-agents/01-models/README.md#grok-build) | `grok` | `grok agent --no-leader stdio` |
+| [OpenCode](../05-integrations/04-agents/01-models/README.md#opencode) | `opencode` | `opencode acp` |
+
+モバイルでは登録した PC を指定します。PC は包括許可を検証し、次の操作だけを受け付けます。
+
+| `request.action.kind` | 主な入力 | 意味 |
+|---|---|---|
+| `list` | 必要なら `cursor` | プロジェクト、セッション、選択可能なモデルと既定値を取得 |
+| `read` | `session`、必要なら `before` | 会話、実行状態、応答可能な確認を取得。ほかの端末が開始した実行の閲覧時は `observing` を返す |
+| `send` | `project`、`text`、必要なら `session` と `model` | 新規または既存セッションに送信。本文は空白のみ・NUL を拒否し、UTF-8 で最大 64 KiB |
+| `decide` | `session`、`approval`、`accept` | 指定した確認に一度だけ回答 |
+| `interrupt` | `session`、`turn` | 対象の実行に停止を要求 |
+
+`list` の [モデル候補](../05-integrations/04-agents/01-models/README.md#シーケンス図)では、送信用の `id` を表示名 `name`、提供元 `llmProvider`、重複時の補足 `namespace` と分けます。`send` の `model` には選択した ID をそのまま渡します。端末から実行ファイルや任意の RPC、作業ディレクトリのパスを送ることはできません。
+
+要求と応答の型は `core/peers/src/harness.rs`、チケットの管理は `core/runtime/src/harness.rs` にあります。モデルが無効なときは `invalidModel` として再選択を求めます。変更を伴う要求の結果が不明なときは `unconfirmed` として、実行状況を再取得します。
+
 ## エンジン切り替えの例
 
 以下は実際にメモリ上の Rust サービスに送った要求と応答です。ID と時刻はこの試験の値です。実行時には接続・タブごとの ID と未来の期限を使い、`system.hello` と両エンジンの登録を済ませてください。

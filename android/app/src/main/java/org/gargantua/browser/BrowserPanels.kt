@@ -50,6 +50,7 @@ internal class BrowserPanels(private val owner: BrowserActivity, private val mod
         val url = active.committed.takeIf { model.files.path == null }
         choose(profile.name, buildList {
             add(Action("新しいタブ") { model.submit { newTab() } })
+            if (!profile.privateMode) add(Action("エージェントタブを開く") { model.submit { openAgentTab() } })
             add(Action("フォルダを開く") { owner.chooseLocalFolder() })
             if (!profile.privateMode) add(Action("ほかの端末のファイル") { devices() })
             add(Action("このタブを閉じる") { model.submit { closeTab(active.tab.id) } })
@@ -105,8 +106,10 @@ internal class BrowserPanels(private val owner: BrowserActivity, private val mod
         val active = model.active?.tab ?: return
         choose("タブ  ·  " + model.profile.name, buildList {
             add(Action("＋  新しいタブ") { model.submit { newTab() } })
+            if (!model.profile.privateMode) add(Action("エージェントタブを開く") { model.submit { openAgentTab() } })
             model.tabs.forEach { tab ->
-                val title = model.files.location(tab.id)?.item?.name ?: tab.title.ifBlank { tab.url ?: "新しいタブ" }
+                val title = if (model.isAgentTab(tab.id)) "エージェント" else
+                    model.files.location(tab.id)?.item?.name ?: tab.title.ifBlank { tab.url ?: "新しいタブ" }
                 add(Action((if (active.id == tab.id) "✓  " else "") + title.take(96)) { model.submit { selectTab(tab.id) } })
             }
             if (!model.profile.privateMode && model.cloud.options.enabled) {
@@ -171,7 +174,7 @@ internal class BrowserPanels(private val owner: BrowserActivity, private val mod
         val state = model.cloud.devices
         if (!state.enabled) {
             current = dialog("ほかの端末のファイル")
-                .setMessage("「クラウド同期」でこの端末を PC に登録し、両端末で「端末間のファイル共有」をオンにしてください。")
+                .setMessage("「クラウド同期」でこの端末を PC に登録し、両端末で「外部操作（ファイル・エージェント）」をオンにしてください。")
                 .setPositiveButton("クラウド同期") { _, _ -> owner.cloudPanel.show() }
                 .setNegativeButton("閉じる", null).show()
             return

@@ -137,7 +137,7 @@ internal class DeviceClient(private val core: CoreBridge, private val cache: Fil
     }
 
     private suspend fun <T> connected(block: suspend (String) -> T): T {
-        val secret = key() ?: throw CloudIssue("クラウド同期とファイル共有をオンにしてください。")
+        val secret = key() ?: throw CloudIssue("クラウド同期と外部操作をオンにしてください。")
         return try {
             val result = withContext(Dispatchers.IO) { block(secret) }
             if (secret != key()) throw CloudIssue("共有設定が変更されました。")

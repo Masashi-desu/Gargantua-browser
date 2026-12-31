@@ -12,6 +12,7 @@ import tempfile
 import time
 import uuid
 
+import open_providers
 from sync_smoke import core, register
 
 LAN = "192.168.56.17"
@@ -27,6 +28,10 @@ def free(address):
 def exercise(binary, directory):
     home = Path(directory)
     os.environ["HOME"] = directory
+    os.environ["GARGANTUA_CODEX"] = str(Path(__file__).resolve().with_name("harness_fixture.py"))
+    os.environ["GARGANTUA_GROK"] = str(Path(__file__).resolve().with_name("grok_fixture.py"))
+    os.environ["GARGANTUA_OPENCODE"] = str(Path(__file__).resolve().with_name("opencode_fixture.py"))
+    (home / ".test-harness").touch()
     # Never use a developer's real desktop Trash, even with XDG overrides.
     trash = home / ".local" / "share" / "Trash"
     os.environ["XDG_DATA_HOME"] = str(trash.parent)
@@ -63,6 +68,27 @@ def exercise(binary, directory):
                 if update["payload"]:
                     files[update["fileName"]] = update
 
+        profiles = {
+            client: client("profile.create", name="Agent", engineId="org.gargantua.engine.chromium")["id"]
+            for client in (phone, other)
+        }
+
+        def agent(device, kind="list", denied=False, provider="codex", **params):
+            profile = profiles[device]
+            started = device("harness.start", key=keys[device], peer=peers[pc][1], profileId=profile,
+                             request=dict(provider=provider, action=dict(kind=kind, **params)))
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline:
+                response = device("harness.poll", ticket=started["ticket"], profileId=profile,
+                                  expected_error="Denied" if denied else None)
+                if denied and response.get("error") == "Denied":
+                    return
+                if response.get("result") is not None:
+                    assert not denied, "Unexpected agent access"
+                    return response["result"]
+                time.sleep(0.01)
+            raise TimeoutError("Agent request did not finish")
+
         def fetch(peer, query, error=None):
             started = peer("sync.files.start", key=keys[peer], peer=peers[pc][1], query=query, expected_error=error)
             if error and started.get("error") == error:
@@ -90,7 +116,7 @@ def exercise(binary, directory):
         exchange(pc)
         assert pc("sync.files.grant", key=secret, peer=peers[phone][1],
                   path=str(home), expected_error="ConfirmHome") == {"error": "ConfirmHome"}
-        for params in ({}, {"home": True}, {"writable": True},
+        for params in ({}, {"home": True}, {"writable": True}, {"home": True, "writable": True},
                        {"home": True, "writable": True, "path": str(folder)}):
             pc("sync.files.trust", key=secret, peer=peers[phone][1], expected_error="Denied", **params)
         pc("sync.files.grant", key=secret, peer=peers[phone][1], path=str(folder),
@@ -101,6 +127,11 @@ def exercise(binary, directory):
         assert not grant["grants"][0]["home"]
         for peer in (pc, phone, other):
             exchange(peer)
+        agent(phone, denied=True)
+        agent(other, denied=True)
+        agent(phone, provider="grok", denied=True)
+        assert not (home / ".test-events").exists()
+        assert not (home / ".test-grok-events").exists()
         roots = fetch(phone, {})
         assert roots["network"] == "lan"
         items = roots["page"]["entries"]
@@ -144,6 +175,9 @@ def exercise(binary, directory):
         assert base64.b64decode(end["data"]) == b"end"
         print("PASS: read a sparse file across the 4 GiB offset")
         wide = pc("sync.files.grant", key=secret, peer=peers[other][1], home=True)
+        agent(other, denied=True)
+        agent(other, provider="grok", denied=True)
+        agent(other, provider="opencode", denied=True)
         other_grant = next(g for g in wide["grants"] if g["home"])
         home_query = {"share": other_grant["id"]}
         visible = fetch(other, home_query)["page"]["entries"]
@@ -187,7 +221,7 @@ def exercise(binary, directory):
         token = peers[phone][1]
 
         def register_phone():
-            return pc("sync.files.trust", key=secret, peer=token, home=True, writable=True)["grants"][0]["id"]
+            return pc("sync.files.trust", key=secret, peer=token, home=True, writable=True, external=True)["grants"][0]["id"]
 
         first_id = register_phone()
         assert first_id == register_phone()
@@ -203,6 +237,98 @@ def exercise(binary, directory):
         assert root == first_id
         assert fetch(phone, {})["page"]["entries"][0]["writable"]
         fetch(other, {}, "Denied")
+        manager = pc("profile.create", name="Host", engineId="org.gargantua.engine.chromium")["id"]
+        pc("harness.configure", profileId=manager, provider="codex", confirmed=True,
+           preferences=dict(visibility={"other.1": False}, model="test-model"))
+        assert agent(phone)["error"] == "disabled"
+        pc("harness.configure", profileId=manager, provider="codex", confirmed=True, options=dict(enabled=True))
+        menu = agent(phone)
+        assert menu["models"] == [dict(id="test-model", name="Codex Default")]
+        assert menu["defaultModel"] == "test-model" and "preferences" not in menu
+        project = menu["projects"][0]
+        stale = dict(session="chat", project=project["id"], model="other.1", text="switch")
+        assert agent(phone, "send", **stale)["error"] == "invalidModel"
+        pc("harness.configure", profileId=manager, provider="codex", confirmed=True, preferences={})
+        assert [m["id"] for m in agent(phone)["models"]] == ["test-model", "other.1"]
+        assert project["name"] == "Projects" and project["sessions"][0]["id"] == "chat"
+        assert agent(phone, "read", session="chat")["messages"][0]["text"] == "prior"
+        live = agent(phone, "read", session="active")
+        assert live["observing"] and live["turn"] == "last" and not live["approval"]
+        assert agent(phone, "send", session="active", project=project["id"], text="overlap")["error"] == "busy"
+        assert "thread/resume" not in (home / ".test-events").read_text()
+        agent(other, denied=True)
+        prompt = dict(session="chat", project=project["id"], text="fixture")
+        approval = agent(phone, "send", **prompt)["approval"]
+        assert "pwd" in approval["description"]
+        agent(phone, "decide", session="chat", approval=approval["id"], accept=True)
+        for _ in range(90):
+            result = agent(phone, "read", session="chat")
+            if not result["turn"]:
+                break
+            time.sleep(.02)
+        assert [m["text"] for m in result["messages"]] == ["prior", "fixture", "received"]
+        assert agent(phone, "decide", session="chat", approval=approval["id"], accept=True)["error"] == "denied"
+        print("PASS: a temporary file grant cannot access Codex, personal trust allows chat and one-shot approval")
+        def grok_prompt():
+            menu = agent(phone, provider="grok")
+            assert menu["models"] == [dict(id="test-model", name="Grok Default"), dict(id="other.1", name="Second")]
+            assert "private provider output" not in str(menu) and "rules" not in menu
+            project = menu["projects"][0]
+            assert project["sessions"][0]["title"] == "Build"
+            current = agent(phone, "read", provider="grok", session="chat")
+            assert current["messages"][0]["text"] == "grok prior"
+            waiting = agent(phone, "send", provider="grok", project=project["id"], session="chat",
+                            text="fixture", model="other.1")
+            for _ in range(90):
+                if waiting["approval"]:
+                    break
+                time.sleep(.02)
+                waiting = agent(phone, "read", provider="grok", session="chat")
+            assert waiting["turn"] and "pwd" in waiting["approval"]["description"]
+            return waiting
+
+        assert agent(phone, provider="grok")["error"] == "disabled"
+        pc("harness.configure", profileId=manager, provider="grok", confirmed=True, options=dict(enabled=True))
+        pending = grok_prompt()
+        assert "session/set_config_option" in (home / ".test-grok-events").read_text()
+        print("PASS: peer model menus, stale model rejection and Grok selection without disclosing local settings")
+        agent(phone, "decide", provider="grok", session="chat", approval=pending["approval"]["id"], accept=True)
+        for _ in range(90):
+            result = agent(phone, "read", provider="grok", session="chat")
+            if not result["turn"]:
+                break
+            time.sleep(.02)
+        assert [m["text"] for m in result["messages"]] == ["grok prior", "fixture", "received"]
+        assert agent(phone, "decide", provider="grok", session="chat",
+                     approval=pending["approval"]["id"], accept=True)["error"] == "denied"
+        print("PASS: Grok Build shares personal trust, isolates sessions and exposes one-shot approval only")
+        assert agent(phone, provider="opencode")["error"] == "disabled"
+        open_providers.enable(pc, manager)
+        for key, models in open_providers.CATALOGS.items():
+            remote = agent(phone, provider="opencode")
+            options = {item["id"]: item for item in remote["models"]}
+            assert all(options[m]["llmProvider"]["id"] == key for m in models)
+            assert all(key not in options[m]["name"].lower() for m in models)
+            assert open_providers.test_key(key) not in str(remote) and "connections" not in remote and "integrations" not in remote
+            project_id = remote["projects"][0]["id"]
+            args = dict(provider="opencode", project=project_id, session="saved")
+            assert agent(phone, "send", **args, model="unknown/fake", text="must not send")["error"] == "invalidModel"
+            waiting = agent(phone, "send", **args, model=models[1], text="from phone")
+            assert waiting["model"] == models[1]
+            for _ in range(90):
+                waiting = agent(phone, "read", provider="opencode", session="saved")
+                if not waiting["turn"]:
+                    break
+                time.sleep(.02)
+            assert waiting["messages"][-1] == dict(role="assistant", text=key + " reply")
+        print("PASS: trusted peers switch models within one OpenCode session without copying credentials")
+        events = home / ".test-events"
+        sent = events.read_text().splitlines().count("turn/start")
+        lost = agent(phone, "send", **dict(prompt, text="drop-reply"))
+        assert lost["error"] == "unconfirmed"
+        assert agent(phone)["projects"][0]["id"] == project["id"]
+        assert events.read_text().splitlines().count("turn/start") == sent + 1
+        print("PASS: losing the app-server reply does not replay a prompt or prevent reconnect")
         note = {"share": root, "parts": ["public.txt"]}
         original = fetch(phone, note)["page"]
         upload(other, note, 0, b"outside", True, error="Denied")
@@ -319,6 +445,7 @@ def exercise(binary, directory):
             assert [r["network"] for r in refreshed["routes"]] == ["vpn"]
             roots = fetch(phone, {})
             assert roots["network"] == "vpn"
+            agent(phone, denied=True)
             over_vpn = dict(entry, share=roots["page"]["entries"][0]["share"])
             head = fetch(phone, over_vpn)
             tail = fetch(phone, dict(over_vpn, offset=1024*1024, version=head["page"]["version"]))
@@ -377,7 +504,7 @@ def exercise(binary, directory):
             token = device("sync.files.configure", key=key, deviceName=name, enabled=True)["code"]
             card = device("sync.files.exchange", key=key, files=[], deviceName=name)
             pc("sync.files.exchange", key=secret, link=pending["id"], files=[card], deviceName="PC")
-            pc("sync.files.trust", key=secret, peer=token, home=True, writable=True)
+            pc("sync.files.trust", key=secret, peer=token, home=True, writable=True, external=True)
             host = pc("sync.files.exchange", key=secret, link=pending["id"], files=[card], deviceName="PC")
             device("sync.files.exchange", key=key, files=[card, host], deviceName=name)
             return pending
@@ -388,12 +515,39 @@ def exercise(binary, directory):
         assert len(restart_pc()["grants"]) == 2
         grant_id = fetch(phone, {})["page"]["entries"][0]["share"]
         assert fetch(other, {})["page"]["entries"]
+        assert agent(phone)["projects"]
+        assert agent(other)["projects"]
+        waiting = agent(phone, "send", **prompt)
+        assert waiting["turn"] and waiting["approval"]
+        viewer = agent(other, "read", session="chat")
+        assert viewer["observing"] and viewer["approval"] is None and not waiting["observing"]
+        assert agent(other, "interrupt", session="chat", turn=waiting["turn"])["error"] == "denied"
+        grok_waiting = grok_prompt()
+        grok_viewer = agent(other, "read", provider="grok", session="chat")
+        assert grok_viewer["observing"] and not grok_viewer["approval"]
+        assert agent(other, "decide", provider="grok", session="chat",
+                     approval=grok_waiting["approval"]["id"], accept=True)["error"] == "denied"
         target = {"share": grant_id, "parts": ["Projects", "interrupted.txt"]}
         upload(phone, target, 0, b"incomplete", False)
         assert list(folder.glob(".gargantua-*.part"))
         pc("sync.pair.revoke", key=secret, device=first["id"], code=first["code"])
         assert not list(folder.glob(".gargantua-*.part"))
         assert not (folder / "interrupted.txt").exists()
+        agent(phone, denied=True)
+        assert agent(other)["projects"]
+        agent(phone, provider="grok", denied=True)
+        assert agent(other, provider="grok")["projects"]
+        agent(phone, provider="opencode", denied=True)
+        assert agent(other, provider="opencode")["projects"]
+        for _ in range(150):
+            log = (home / ".test-events").read_text()
+            grok_log = (home / ".test-grok-events").read_text()
+            if "decline\nturn/interrupt" in log and "reject-once\nsession/cancel" in grok_log:
+                break
+            time.sleep(.02)
+        assert "decline\nturn/interrupt" in log
+        assert "reject-once\nsession/cancel" in grok_log
+        print("PASS: deleting the sync key also rejects pending approvals and interrupts the revoked device's turn")
         fetch(phone, {}, "Denied")
         assert fetch(other, {})["page"]["entries"]
         assert len(restart_pc()["grants"]) == 1

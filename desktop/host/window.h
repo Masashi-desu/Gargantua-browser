@@ -17,6 +17,7 @@
 namespace gargantua {
 template<typename T> using Ref = CefRefPtr<T>;
 class Page;
+class AgentTab;
 void OpenWindow(const std::shared_ptr<Connection>& connection);
 
 class Window final : public CefWindowDelegate,
@@ -57,6 +58,21 @@ class Window final : public CefWindowDelegate,
   void Select(const std::string& id);
   void Attach(Dict tab, Dict binding);
   void ShowContent();
+  friend class AgentTab;
+  bool AgentSelected() const;
+  void OpenAgents(bool settings = false);
+  void AskProvider(const std::string& question, std::function<void(bool)> answer);
+  void AskProviderValue(const std::string& field, const std::string& label, const std::string& value);
+  void AskExecutable(const std::string& path);
+  void DropAgent(const std::string& id);
+  void AskProject();
+  std::shared_ptr<AgentTab> agents_;
+  Ref<CefRequestContext> agent_context_;
+  Ref<CefPanel> composer_;
+  Ref<CefTextfield> prompt_;
+  Ref<CefLabelButton> send_;
+  bool agent_ready_ = false;
+  bool agent_opening_ = false;
   void VisitLocal(const std::string& path, const std::string& cache = {});
   void ShowLocal(Ref<Page> page);
   void ReadLocal(Ref<Page> page);
@@ -97,6 +113,7 @@ class Window final : public CefWindowDelegate,
   std::string selected_, profile_name_;
   bool closing_ = false;
   bool forced_ = false;
+  std::string provider_field_;
   int editing_ = 0;
   uint64_t prompt_generation_ = 0;
   std::function<void(bool)> permission_;

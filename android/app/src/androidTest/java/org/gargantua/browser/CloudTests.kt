@@ -279,10 +279,25 @@ class CloudTests {
             val computer = DeviceState.parse(peers).peers.single()
             assertEquals(remote.getString("id"), computer.id)
             assertTrue(computer.routes.isEmpty())
+            val profile = phone.command("profile.create", "name" to "Mobile", "engineId" to ENGINE_ID).getString("id")
+            for (provider in AgentProvider.entries) {
+                val list = fields("provider" to provider.key, "action" to fields("kind" to "list"))
+                val local = runCatching {
+                    phone.command("harness.start", "profileId" to profile, "request" to list)
+                }.exceptionOrNull()
+                assertEquals("Denied", (local as? CoreFailure)?.kind)
+                val offline = runCatching {
+                    phone.command("harness.start", "profileId" to profile, "request" to list, "key" to key, "peer" to computer.id)
+                }.exceptionOrNull()
+                assertEquals("PeerOffline", (offline as? CoreFailure)?.kind)
+            }
+            assertTrue(runCatching {
+                phone.command("harness.setup", "profileId" to profile, "provider" to "grok", "operation" to "check")
+            }.isFailure)
             for (method in listOf("sync.files.grant", "sync.files.trust")) {
                 val denied = runCatching {
                     phone.command(method, "key" to key, "peer" to remote.getString("id"),
-                        "home" to true, "writable" to true)
+                        "home" to true, "writable" to true, "external" to true)
                 }.exceptionOrNull()
                 assertEquals("Denied", (denied as? CoreFailure)?.kind)
             }

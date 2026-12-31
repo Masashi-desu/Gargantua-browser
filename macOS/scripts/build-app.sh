@@ -37,6 +37,7 @@ cp "$ROOT/Documentation/ImplementationStatus.md" "$CONTENTS/SharedSupport/IMPLEM
 # either flat or versioned depending on the build backend.
 RESOURCES="$ROOT/Sources/GargantuaApp/Resources"
 cp -R "$RESOURCES/DefaultDashboard" "$RESOURCES/Gargantua.icns" "$CONTENTS/Resources/"
+cp -R "$ROOT/Sources/GargantuaSync/ProviderIcons" "$CONTENTS/Resources/"
 
 CODE_SIGN_IDENTITY=${CODE_SIGN_IDENTITY:--} \
   "$ROOT/scripts/embed-cef.sh" "$APP" "$ARCH" Release

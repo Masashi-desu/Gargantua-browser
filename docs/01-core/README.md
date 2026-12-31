@@ -21,7 +21,8 @@ Rust のドメイン層は入力を検証し、次の状態と実行してほし
 | `contracts` | 値型、ID、エラーの定義のみ | 他の製品モジュールに依存しない |
 | `domain` | [ルールとプロフィール](01-profiles/README.md)、[タブの状態](02-tabs/README.md)、[権限規則](03-permissions/README.md) | `contracts` |
 | `store` | 通常・一時テーブル、排他、トランザクション、再送結果 | `contracts`、SQLite |
-| `runtime` | 実行中の状態、変更一覧、エンジンの登録、締切 | `domain`、`store`、`contracts` |
+| `runtime` | 実行中の状態、変更一覧、エンジンの登録、締切 | `domain`、`store`、`contracts`、`peers` |
+| `peers` | [端末間のファイル共有](../04-data/04-handoff/README.md#端末間のファイル共有)、[ハーネスの操作](../02-bridges/README.md#エージェントの操作) | 端末の許可、PC の CLI |
 | `bridge` | FFI の受け渡し、子プロセスのフレーム | `runtime`、`contracts` |
 
 ドメインに OS のビュー、データベースの接続、CEF の型、FFI ポインターを持ち込みません。時刻と採番値も入力として与え、同じ事象の列から判断を再現できるようにします。

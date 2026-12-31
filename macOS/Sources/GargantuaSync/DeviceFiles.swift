@@ -87,18 +87,31 @@ public struct DeviceFiles: Decodable, Sendable, Equatable {
             else { throw SyncError.invalidFile }
             let directory = FileManager.default.temporaryDirectory
                 .appending(path: Self.prefix + UUID().uuidString, directoryHint: .isDirectory)
-            self.url = directory.appendingPathComponent(name, isDirectory: folder)
-            self.version = version
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            let manager = FileManager.default
+            let destination = directory.appendingPathComponent(name, isDirectory: folder)
+            try manager.createDirectory(at: directory, withIntermediateDirectories: false,
+                                        attributes: [.posixPermissions: 0o700])
             do {
                 if folder {
-                    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-                } else { try data.write(to: url, options: [.withoutOverwriting, .completeFileProtection]) }
-            }
-            catch {
-                try? FileManager.default.removeItem(at: directory)
+                    try manager.createDirectory(at: destination, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+                } else {
+                    #if os(iOS)
+                    try data.write(to: destination, options: [.withoutOverwriting, .completeFileProtection])
+                    #else
+                    // macOS can reject the mobile protection class with EPERM.
+                    // The parent is private from the moment it is created.
+                    try data.write(to: destination, options: .withoutOverwriting)
+                    try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+                    #endif
+                }
+            } catch {
+                try? manager.removeItem(at: directory)
                 throw error
             }
+            // Only a successfully created preview owns cleanup in deinit.
+            self.url = destination
+            self.version = version
         }
 
         deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

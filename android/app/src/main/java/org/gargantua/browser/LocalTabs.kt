@@ -54,8 +54,9 @@ internal class LocalTabs(
     suspend fun open(next: LocalPath, replaceRoot: Boolean = false) {
         val page = model.active ?: return
         if (next.device != null && (model.profile.privateMode || !model.cloud.devices.enabled)) {
-            throw CloudIssue("通常のプロフィールでファイル共有をオンにしてください。")
+            throw CloudIssue("通常のプロフィールで外部操作をオンにしてください。")
         }
+        model.leaveAgent(web = false)
         val entering = path == null
         if (replaceRoot || history?.root?.device != next.device) histories.remove(page.tab.id)
         histories.getOrPut(page.tab.id) { LocalHistory() }.visit(next)

@@ -47,6 +47,34 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
     internal val runtime by lazy { GeckoRuntime.getDefault(application) }
     private val selection = application.getSharedPreferences("browser.window", Context.MODE_PRIVATE)
     internal val files = LocalTabs(this, application, viewModelScope)
+    private val agents = mutableMapOf<String, AgentWorkspace>()
+    internal val agentTab get() = agents[active?.tab?.id]
+    internal fun isAgentTab(tab: String) = tab in agents
+
+    internal suspend fun openAgentTab() {
+        require(!profile.privateMode) { "通常のプロフィールで開いてください。" }
+        val existing = tabs.firstOrNull { it.id in agents }
+        if (existing != null) {
+            selectTab(existing.id)
+            return
+        }
+        val tab = bridge.call("tab.open", fields("profileId" to profileId, "engineId" to ENGINE_ID,
+            "requireAvailable" to true), uuid()) as JSONObject
+        agents[tab.getString("id")] = AgentWorkspace(this, viewModelScope, profileId)
+        refresh()
+        present()
+    }
+
+    internal suspend fun leaveAgent(web: Boolean) {
+        val page = active ?: return
+        val agent = agents.remove(page.tab.id) ?: return
+        agent.close()
+        if (web) {
+            page.session.setActive(true)
+            page.renewSurface(true)
+            screen?.render()
+        }
+    }
     internal var showsHidden: Boolean
         get() = selection.getBoolean("showHiddenFiles", false)
         set(value) {
@@ -124,7 +152,8 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
         submit {
             if (screen !== activity || !ready) return@submit
             cloud.visibility(visible)
-            active?.renewSurface(visible && files.path == null)
+            active?.renewSurface(visible && files.path == null && agentTab == null)
+            if (visible) screen?.renderAgents() else agentTab?.stopWatching()
             if (visible && receiver != null) checkIncoming()
         }
     }
@@ -137,6 +166,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
         val value = bridge.command("state.snapshot", "limit" to 2000)
         state = withContext(Dispatchers.Default) { Snapshot.parse(value) }
         files.retain(state.tabs)
+        for (id in agents.keys.toList()) if (state.tabs.none { it.id == id }) agents.remove(id)?.close()
         if (syncChanges) cloud.localChange()
     }
 
@@ -243,6 +273,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
         val tab = tabs.first { it.id == state.selected[profileId] }
         check(tab.engine == ENGINE_ID) { "指定されたエンジンをこの端末で開けません。" }
         if (active?.tab?.id != tab.id) {
+            agentTab?.stopWatching()
             screen?.detachPage()
             active?.let { previous ->
                 screen?.broker?.invalidate(previous)
@@ -251,7 +282,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
             }
             active = null
             val page = sessions[tab.id] ?: EngineSession.create(this, tab, profile).also { sessions[tab.id] = it }
-            val local = files.location(tab.id) != null
+            val local = files.location(tab.id) != null || tab.id in agents
             if (!page.fresh || local) page.renewSurface(!local)
             active = page
             page.session.setActive(!local)
@@ -266,6 +297,11 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
 
     internal suspend fun submitAddress(input: String) {
         try {
+            if (input.trim().startsWith("gargantua://agents", ignoreCase = true)) {
+                require(input.trim().trimEnd('/').equals("gargantua://agents", ignoreCase = true)) { "エージェントの URL が正しくありません。" }
+                openAgentTab()
+                return
+            }
             if (input.startsWith("gargantua://devices", ignoreCase = true)) {
                 require(!profile.privateMode) { "通常のプロフィールで開いてください。" }
                 if (input.trimEnd('/').equals("gargantua://devices", true)) screen?.deviceFolders()
@@ -292,6 +328,7 @@ class BrowserModel(application: Application) : AndroidViewModel(application) {
         val target = result.getString("profileID")
         require(result.text("engineID") in listOf(null, ENGINE_ID)) { "指定されたエンジンを利用できません。" }
         if (target == profileId) {
+            leaveAgent(web = true)
             files.leave()
             active?.navigate(url)
         } else openInProfile(target, url, "typed")

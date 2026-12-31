@@ -8,7 +8,7 @@ import GargantuaSync
 import GargantuaWebKit
 
 enum Panel: String, Identifiable {
-    case tabs, profiles, favorites, history, downloads, settings, routing, devices
+    case tabs, profiles, favorites, history, downloads, settings, routing, devices, sync
     var id: String { rawValue }
 }
 
@@ -36,7 +36,7 @@ final class BrowserStore: ObservableObject {
         didSet {
             if oldValue !== page {
                 oldValue?.setVisible(false)
-                page?.setVisible(!showingFiles)
+                page?.setVisible(!showingFiles && agentTab == nil)
             }
         }
     }
@@ -50,6 +50,8 @@ final class BrowserStore: ObservableObject {
     private var pendingExpiry: Task<Void, Never>?
     let documents: LocalFolder
     @Published var localFiles: [TabID: MobileFiles] = [:]
+    @Published private(set) var agentTabs: [TabID: AgentWorkspace] = [:]
+    var agentTab: AgentWorkspace? { page.flatMap { agentTabs[$0.tab.id] } }
     var fileReads: [TabID: Task<Void, Never>] = [:]
     @Published var showsHidden: Bool {
         didSet { defaults.set(showsHidden, forKey: LocalFileBrowser.hiddenFilesKey) }
@@ -153,6 +155,7 @@ final class BrowserStore: ObservableObject {
     func refresh(syncChanges: Bool = true) async throws {
         guard let core else { throw ShellIssue.unavailable }
         snapshot = try await core.checkedSnapshot()
+        for id in agentTabs.keys where !snapshot.tabs.contains(where: { $0.id == id }) { agentTabs.removeValue(forKey: id) }
         for id in localFiles.keys where !snapshot.tabs.contains(where: { $0.id == id }) { clearFiles(id) }
         if syncChanges { cloud?.localChange() }
     }
@@ -187,6 +190,28 @@ final class BrowserStore: ObservableObject {
         if selected == nil { try await newTab() }
         else { try await display() }
         panel = nil
+    }
+
+    func openAgentTab() async throws {
+        guard let profileID, !isPrivate, let cloud, let core else { throw ShellIssue.noTarget }
+        if let existing = tabs.first(where: { agentTabs[$0.id] != nil }) {
+            try await select(existing.id)
+            return
+        }
+        // The core gets an empty tab. The PC's path, prompt and transcript
+        // never become navigation, history, a sync URL or a WebKit request.
+        let tab = try await core.openTab(profileID: profileID, url: nil, engineID: .webkit)
+        agentTabs[tab.id] = AgentWorkspace(profile: profileID, sync: cloud)
+        try await refresh()
+        try await display()
+        panel = nil
+    }
+
+    func leaveAgent(_ id: TabID) {
+        if agentTabs.removeValue(forKey: id) != nil && page?.tab.id == id {
+            page?.setVisible(true)
+            address = displayAddress
+        }
     }
 
     func newTab(url: URL? = nil) async throws {
@@ -283,7 +308,7 @@ final class BrowserStore: ObservableObject {
         )
         sessions[tab.id] = session
         page = session
-        address = files?.address ?? tab.url?.absoluteString ?? ""
+        address = agentTab == nil ? (files?.address ?? tab.url?.absoluteString ?? "") : GargantuaInternalURL.agents.absoluteString
         if let url = tab.url {
             guard tab.replaySafety == .safeGET else { message = ShellIssue.unsafeRestore.localizedDescription; return }
             session.open(url, transition: transition)
@@ -293,6 +318,13 @@ final class BrowserStore: ObservableObject {
     func submit(_ text: String) async throws {
         guard let core else { throw ShellIssue.unavailable }
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed.lowercased().hasPrefix("gargantua://agents") {
+            guard let url = URL(string: typed), GargantuaInternalURL.destination(for: url) == .agents, !isPrivate else {
+                throw ShellIssue.badAddress
+            }
+            try await openAgentTab()
+            return
+        }
         if typed.lowercased().hasPrefix("gargantua://devices") {
             try await submitDevicePath(typed)
             return
@@ -315,6 +347,7 @@ final class BrowserStore: ObservableObject {
             guard let page else { throw ShellIssue.noTarget }
             editing = false
             panel = nil
+            leaveAgent(page.tab.id)
             clearFiles(page.tab.id)
             page.open(url)
         }

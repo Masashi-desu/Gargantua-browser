@@ -58,6 +58,10 @@ set(HOST_SOURCES
   host/browser.cc
   host/cloud_home.cc
   host/static_view.cc
+  host/agent_tab.cc
+  host/agent_providers.cc
+  host/agent_connections.cc
+  host/agent_models.cc
   host/local_files.cc
   host/window.cc
   host/platform.cc
@@ -81,7 +85,7 @@ else()
 endif()
 # Both operating systems render the same local application artwork. Embed
 # the PNGs so that no renderer can influence an icon via its current directory.
-foreach(icon titlebar gargantua)
+foreach(icon titlebar gargantua provider_codex provider_grok provider_opencode provider_groq provider_openrouter provider_chip)
   set(png "${CMAKE_CURRENT_SOURCE_DIR}/assets/${icon}.png")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${png}")
   file(READ "${png}" bytes HEX)
@@ -97,6 +101,7 @@ endif()
 target_link_libraries(gargantua-host PRIVATE libcef_dll_wrapper libcef_lib ${CEF_STANDARD_LIBS})
 
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(GARGANTUA_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo" CACHE PATH "Rust build directory")
 set(GARGANTUA_RUST_TARGET "" CACHE STRING "Optional explicit Rust target triple")
 set(CARGO_FLAGS --locked --release --package gargantua-desktop --target-dir "${GARGANTUA_TARGET_DIR}")
@@ -136,7 +141,7 @@ endif()
 install(TARGETS gargantua-sync RUNTIME DESTINATION .)
 
 add_custom_target(gargantua ALL
-  COMMAND "${CARGO_EXECUTABLE}" ${CARGO_ACTION} ${CARGO_FLAGS}
+  COMMAND "${Python3_EXECUTABLE}" core/build-release.py "${CARGO_EXECUTABLE}" ${CARGO_ACTION} ${CARGO_FLAGS}
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
   VERBATIM)
 if(WIN32)

@@ -170,6 +170,10 @@ struct TabRail: View {
                     ForEach(browser.tabs) { tab in TabRow(browser: browser, tab: tab) }
                     Button("新しいタブ", systemImage: "plus") { browser.run { try await browser.newTab() } }
                         .keyboardShortcut("t")
+                    if !browser.isPrivate {
+                        Button("エージェントタブを開く", systemImage: "terminal") { browser.run { try await browser.openAgentTab() } }
+                            .keyboardShortcut("j", modifiers: [.command, .shift])
+                    }
                     Button("タブ一覧", systemImage: "square.on.square") { browser.panel = .tabs }
                 }
             }.listStyle(.sidebar)
@@ -189,10 +193,12 @@ struct TabRow: View {
             } label: {
                 HStack {
                     let files = browser.localFiles[tab.id]
-                    if let files, files.title != nil { Image(systemName: files.browser.symbol).frame(width: 28) }
+                    let agents = browser.agentTabs[tab.id] != nil
+                    if agents { Image(systemName: "terminal").frame(width: 28) }
+                    else if let files, files.title != nil { Image(systemName: files.browser.symbol).frame(width: 28) }
                     else if let url = tab.url { SiteInitial(url: url, size: 28) }
                     else { Image(systemName: "globe").frame(width: 28) }
-                    Text(files?.title ?? (tab.title.isEmpty ? tab.url?.host ?? "新しいタブ" : tab.title))
+                    Text(agents ? "エージェント" : files?.title ?? (tab.title.isEmpty ? tab.url?.host ?? "新しいタブ" : tab.title))
                         .foregroundStyle(.primary).lineLimit(1)
                     Spacer()
                 }.contentShape(Rectangle())

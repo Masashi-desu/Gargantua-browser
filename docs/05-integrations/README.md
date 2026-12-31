@@ -1,8 +1,14 @@
 # 外部連携
 
-外部からの操作は入口ごとに認証し、共通コアの操作へ変換します。要求元にアプリ全体の権限や汎用のネイティブブリッジを渡しません。
+外部からブラウザを操作する場合と、ブラウザから PC のハーネスを操作する場合で、認証方法と操作対象が異なります。
 
-> ここで扱うダッシュボード、拡張管理、ワークスペース、外部操作 API は macOS の機能です。保存と権限評価は `core/runtime/src/library.rs` と `core/domain/src/policy.rs` に接続します。
+## エージェントタブ
+
+[エージェントタブ](04-agents/README.md)は Mac・Windows・Linux 上の [Codex・Grok Build・OpenCode](04-agents/01-models/README.md) と接続します。PC だけで使う場合は同期不要です。モバイルからの操作には管理 PC の「自分の端末」の許可と LAN・VPN が必要です。
+
+## ブラウザを外部から操作する
+
+以下の図は macOS のダッシュボード、拡張管理、CLI・MCP がブラウザを操作する経路です。権限評価には `core/runtime/src/library.rs` と `core/domain/src/policy.rs` を使います。
 
 ## アーキテクチャ図
 

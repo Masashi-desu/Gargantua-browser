@@ -67,6 +67,9 @@ impl Browser {
         let mut browser = Self {
             runtime: Runtime::open(path)?,
         };
+        browser
+            .runtime
+            .set_provider_key_prompt(crate::cloud::provider_key);
         browser.call(
             "system.hello",
             json!({"minVersion": VERSION, "maxVersion":VERSION,
@@ -288,6 +291,29 @@ impl Browser {
             }
             "window.close" => return Ok(Reply::effect(Effect::Close)),
             "tab.open" => self.open_tab(owner, p["url"].as_str(), key)?,
+            "harness.open" => {
+                allowed(
+                    !self.profile(owner)?.is_ephemeral
+                        && p.as_object().is_some_and(|v| v.is_empty()),
+                )?;
+                self.open_tab(owner, None, key)?
+            }
+            "harness.setup" | "harness.configure" | "harness.visibility" | "harness.project"
+            | "harness.start" | "harness.poll" | "harness.cancel" => {
+                allowed(
+                    !self.profile(owner)?.is_ephemeral
+                        && p.is_object()
+                        && p.get("key").is_none()
+                        && p.get("apiKey").is_none()
+                        && p.get("peer").is_none()
+                        && request.meta.idempotency_key.is_none(),
+                )?;
+                p["profileId"] = owner_id;
+                // The native view needs to finish its pending state even on
+                // failure. Never relay raw provider errors to a renderer.
+                self.call(method, p)
+                    .unwrap_or_else(|e| json!({"failure":e.kind}))
+            }
             "address.open" => {
                 let url = match native_address(text(&p["text"])?)? {
                     NativeAddress::LocalPath(path) => {
@@ -444,6 +470,38 @@ mod tests {
                     )
                     .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn agent_gateway_binds_the_native_owner_and_excludes_private_windows() {
+        let mut browser = Browser::open(None).unwrap();
+        let owner = browser.first().unwrap();
+        let private = browser.create("Private", true, Uuid::new_v4()).unwrap();
+        let tab = browser
+            .dispatch(owner, request("harness.open", json!({})))
+            .unwrap()
+            .data;
+        assert!(tab["url"].is_null());
+        assert!(
+            browser
+                .dispatch(private, request("harness.open", json!({})))
+                .is_err()
+        );
+        let mut display = request("harness.visibility", json!({"item":"s-test","hidden":true}));
+        display.meta.idempotency_key = None;
+        assert_eq!(
+            browser.dispatch(owner, display.clone()).unwrap().data["hidden"],
+            json!(["s-test"])
+        );
+        assert!(browser.dispatch(private, display.clone()).is_err());
+        for p in [
+            json!({"key":"x"}),
+            json!({"peer":"x"}),
+            json!({"profileId":private}),
+        ] {
+            display.params = p;
+            assert!(browser.dispatch(owner, display.clone()).is_err());
         }
     }
 

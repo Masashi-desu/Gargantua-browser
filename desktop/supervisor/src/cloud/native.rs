@@ -41,6 +41,28 @@ fn helper(action: &str, input: &str) -> Result<String> {
     }
 }
 
+pub(crate) fn provider_key(provider: &str, path: &Path) -> Option<String> {
+    let name = match provider {
+        "groq" => "Groq",
+        "openrouter" => "OpenRouter",
+        "google" => "Google AI Studio (Gemini API)",
+        // The core already verified this ID against the active OpenCode catalog.
+        id if (1..=128).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) =>
+        {
+            id
+        }
+        _ => return None,
+    };
+    let prompt = format!(
+        "{name} の利用条件に同意し、本人の API キーを OpenCode に登録します（{}）。",
+        path.display()
+    );
+    helper("provider-key", &prompt).ok()
+}
+
 pub(super) fn key(settings: &Settings) -> Result<String> {
     helper("read", &settings.account.ok_or(ACCOUNT)?.to_string())
 }
@@ -213,13 +235,14 @@ pub(super) fn devices(
             helper(
                 "confirm",
                 &format!(
-                    "「{}」を自分の端末として登録しますか？ 確認コード {} を相手の画面と照合してください。ホーム全体の書類を読み取り、追加・上書き・名前変更・移動・ゴミ箱への移動ができます。今後追加されるファイルや個人情報も対象です。隠し項目・リンク・一部の鍵ファイルなどは除外します。再起動後も再確認せずに接続できます。紛失時はこの端末のアクセスを解除してください。",
+                    "「{}」を自分の端末として登録しますか？ 確認コード {} を相手の画面と照合してください。ホーム全体の書類を読み取り、追加・上書き・名前変更・移動・ゴミ箱への移動ができます。今後追加されるファイルや個人情報も対象です。ファイル共有では隠し項目・リンク・一部の鍵ファイルなどを除外します。この PC で有効なすべてのハーネス（Codex・Grok Build・OpenCode）で、全プロジェクトと会話の閲覧・送信も許可します。各エージェントは自身の権限でコマンドを実行し、共有範囲外のファイルも変更できます。再起動後も有効です。紛失時はこの端末のアクセスを解除してください。",
                     peer.name, peer.id
                 ),
             )?;
             params["peer"] = json!(peer.id);
             params["home"] = json!(true);
             params["writable"] = json!(true);
+            params["external"] = json!(true);
             "sync.files.trust"
         }
         DeviceAction::Forget(peer) => {

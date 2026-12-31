@@ -4,9 +4,11 @@
   "scripts": {
     "icons": "node tools/export-icons.mjs",
     "doc": "node tools/docs/serve.mjs",
+    "docs:diagrams": "node tools/docs/diagrams.mjs",
     "test:doc": "node --test tools/docs/*.test.mjs",
     "icons:pages": "node tools/pages/export-icons.mjs",
     "pages": "node tools/pages/serve.mjs",
+    "build:pages": "node tools/pages/build.mjs",
     "test:pages": "node --test tools/pages/*.test.mjs"
   },
   "dependencies": {

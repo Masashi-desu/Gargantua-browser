@@ -23,7 +23,7 @@ macOS 版は SwiftUI / AppKit の UI で、WebKit と Chromium をプロフィ�
 
 「設定 → グローバル → クラウド同期」で有効にします。[Apple 共通の UI と同期処理](Sources/GargantuaSync/) は、iCloud Drive、OS の同期フォルダ、HTTPS WebDAV を組み合わせて使えます。初期状態では同期はオフです。クラウド同期をオンにして「QRコードを表示」から端末を追加します。キーと WebDAV のパスワードはキーチェーンで管理します。ホームの共有は別にオンにします。[操作手順と対象データ](../docs/04-data/04-handoff/README.md)を確認してください。
 
-[端末間のファイル共有](Sources/GargantuaSync/DeviceSettings.swift) で確認コードを照合します。「自分の端末として登録…」でホーム内の読み書きを次回起動後も許可できます。「一時共有…」では終了までの間、フォルダ単位またはホーム全体で読み取りのみ・読み書きを選べます。読み書きには名前変更・移動・Mac のゴミ箱への移動も含まれます。[接続と共有の手順](../docs/04-data/04-handoff/README.md) を参照してください。
+[外部操作（ファイル・エージェント）](Sources/GargantuaSync/DeviceSettings.swift) で確認コードを照合します。「自分の端末として登録…」でホーム内の読み書きと有効なエージェントの操作を次回起動後も許可できます。「一時共有…」では終了までの間、フォルダ単位またはホーム全体で読み取りのみ・読み書きを選べます。読み書きには名前変更・移動・Mac のゴミ箱への移動も含まれます。[接続と共有の手順](../docs/04-data/04-handoff/README.md) を参照してください。
 
 - フォルダ選択なしで iPhone・iPad と同期する開発時は `Gargantua iCloud Development` を使います。アプリ専用の同期ファイルはコンテナ内の `Sync/` に保存します。
 - 自動で専用コンテナを使うには、[Apple の iCloud 設定](https://developer.apple.com/documentation/xcode/configuring-icloud-services)で Mac と iOS の App ID に同じ `iCloud.org.gargantua.browser` と iCloud Documents を割り当てます。キーは端末内のキーチェーンで保管します。 [権限ファイル](Packaging/Gargantua.iCloud.entitlements) を許可するプロビジョニングが必要です。
@@ -31,6 +31,10 @@ macOS 版は SwiftUI / AppKit の UI で、WebKit と Chromium をプロフィ�
 - 通常のプレビュー版と `Gargantua Signed Development` はコンテナ権限を要求しません。新規設定では既存の個人用 iCloud Drive を確認できる場合に限り、直下の「Gargantua Sync」を自動で用意します。iPhone・iPad は「別の同期先を使う」でこのフォルダを選び、Mac の QRコードを読み取ります。既存の同期先やアカウントが利用できなくなっても別の場所に切り替えません。
 
 `swift test --filter GargantuaSyncTests` はテスト用のキーストア、一時フォルダと模擬 WebDAV を使います。先に `make rust` で最新のコアを用意してください。
+
+## エージェントタブ
+
+通常プロフィールで ⇧⌘J を押すと [SwiftUI のタブ](Sources/GargantuaSync/AgentTabView.swift) を開きます。「設定 → グローバル → [エージェントハーネス](Sources/GargantuaSync/ProviderSettingsView.swift)」で Codex・Grok Build・OpenCode のうち使いたいものを有効にし、導入、接続設定、更新を行います。初期状態はすべてオフです。実行ファイルを個別に選択できます。[モデルと会話の設定](Sources/GargantuaSync/ProviderModels.swift) は CLI の候補と対応項目から選びます。OpenCode の[モデル選択](Sources/GargantuaSync/OpenCodeModelPicker.swift)は提供元を見出しにし、各モデルを直接選べます。[接続先](Sources/GargantuaSync/OpenCodeConnections.swift)には設定済みの提供元を表示し、「接続先を追加」から名前や ID で検索できます。料金にかかわらず、モデルごとに既定値と表示を設定できます。[Mac の登録画面](Sources/GargantuaSync/ProviderKeyView.swift)で利用条件に同意して本人のキーを OpenCode に渡します。OAuth や追加設定が必要な場合は OpenCode で認証し、「再確認」を押します。表示するモデルと新しい会話の既定値はこの Mac の全プロフィールで共通です。自動検出では `~/.local/bin`、`~/.grok/bin`、`~/.opencode/bin`、Homebrew などを調べます。アプリ起動時に `GARGANTUA_CODEX`、`GARGANTUA_GROK`、`GARGANTUA_OPENCODE` で各実行ファイル、`CODEX_HOME` と `GROK_HOME` で各設定ディレクトリを絶対パスで指定できます。ブラウザのヘルパーはシェル設定ファイルを読み込みません。[利用手順と権限](../docs/05-integrations/04-agents/README.md) を参照してください。
 
 ## ビルドとテスト
 

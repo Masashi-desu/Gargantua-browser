@@ -69,6 +69,10 @@ class BrowserActivity : ComponentActivity() {
     }
 
     internal fun deviceFolders() = panels.devices()
+    private lateinit var agents: AgentTabView
+    internal fun renderAgents() {
+        if (::agents.isInitialized && model.ready && !isFinishing && !isDestroyed) agents.render(model.agentTab)
+    }
 
     internal val deviceCommands = DeviceCommands(this)
     internal fun updateFileProgress() {
@@ -252,6 +256,8 @@ class BrowserActivity : ComponentActivity() {
         content.addView(error, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
         local = LocalFileView(this)
         content.addView(local.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        agents = AgentTabView(this)
+        content.addView(agents.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         tabs = label("", 15f, ink, true).apply {
             gravity = Gravity.CENTER
             setOnClickListener { if (model.ready) panels.tabs() }
@@ -279,6 +285,7 @@ class BrowserActivity : ComponentActivity() {
             val active = model.active
             when {
                 address.hasFocus() -> { exitEditing(); render() }
+                model.agentTab != null -> if (!agents.back()) panels.tabs()
                 model.files.path != null -> model.submit { files.back() }
                 active?.fullScreen == true -> active.session.exitFullScreen()
                 active?.canGoBack == true -> model.submit { files.back() }
@@ -335,12 +342,13 @@ class BrowserActivity : ComponentActivity() {
             lastTab = current.tab.id
         }
         val path = model.files.path
-        val web = path == null
+        val agent = model.agentTab
+        val web = path == null && agent == null
         if (web && page.session !== current.session && current.session.isOpen) {
             detachPage()
             page.setSession(current.session)
         }
-        val visibleURL = if (path?.device != null) {
+        val visibleURL = if (agent != null) "gargantua://agents" else if (path?.device != null) {
             listOfNotNull(model.files.network, path.item.name).joinToString(" · ")
         } else path?.address ?: current.displayAddress.orEmpty()
         if (!address.hasFocus() && address.text.toString() != visibleURL) address.setText(visibleURL)
@@ -350,16 +358,18 @@ class BrowserActivity : ComponentActivity() {
         tools?.isVisible = !full
         if (wide) (side.parent as View).isVisible = !full
         progress.visibility = if (full || !web) View.GONE else if (loading) View.VISIBLE else View.INVISIBLE
-        reload.isVisible = loading || visibleURL.isNotBlank()
+        reload.isVisible = agent == null && (loading || visibleURL.isNotBlank())
         reload.setImageResource(if (loading) R.drawable.ic_stop else R.drawable.ic_reload)
         reload.contentDescription = if (loading) "停止" else "再読み込み"
-        settings.isVisible = !web
+        settings.isVisible = path != null
         bookmark.isVisible = web && current.committed != null && !privateMode
         val saved = model.favorites.any { it.url == current.committed }
         bookmark.contentDescription = if (saved) "お気に入りから削除" else "お気に入りに追加"
         bookmark.setImageResource(if (saved) R.drawable.ic_bookmarked else R.drawable.ic_star)
         bookmark.imageTintList = ColorStateList.valueOf(if (saved) accent else ink)
-        up.isVisible = !web
+        up.isVisible = path != null
+        back.isVisible = agent == null
+        forward.isVisible = agent == null
         up.isEnabled = path?.parent != null
         up.alpha = if (up.isEnabled) 1f else 0.35f
         back.isEnabled = !web || current.canGoBack
@@ -375,6 +385,7 @@ class BrowserActivity : ComponentActivity() {
         welcome.isVisible = web && current.committed == null && !loading && !error.isVisible
         page.isVisible = web && !welcome.isVisible && !error.isVisible
         local.render()
+        renderAgents()
         if (wide && (lastSnapshot !== model.state || lastPath != path)) buildSidebar()
         if (lastSnapshot !== model.state) buildHome()
         lastSnapshot = model.state
@@ -454,10 +465,11 @@ class BrowserActivity : ComponentActivity() {
         side.removeAllViews()
         side.addView(item(model.state.displayName(model.profile), "プロフィール", true) { profiles() })
         side.addView(item("＋  新しいタブ", null) { model.submit { newTab() } })
+        if (!model.profile.privateMode) side.addView(item("エージェント", "Codex / Grok Build") { model.submit { openAgentTab() } })
         side.addView(label("タブ", 14f, muted, true).apply { padded(this, 8, 12) })
         for (tab in model.tabs) {
             val path = model.files.location(tab.id)
-            side.addView(item(path?.item?.name ?: tab.title.ifBlank { "新しいタブ" },
+            side.addView(item(if (model.isAgentTab(tab.id)) "エージェント" else path?.item?.name ?: tab.title.ifBlank { "新しいタブ" },
                 path?.address ?: tab.url, model.active?.tab?.id == tab.id) {
                 model.submit { selectTab(tab.id) }
             })

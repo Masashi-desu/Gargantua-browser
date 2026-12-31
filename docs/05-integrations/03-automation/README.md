@@ -2,6 +2,8 @@
 
 `automation-gateway` はアプリ内の操作と外部からの操作を同じドメイン規則に接続します。API が利用可能でも、実行中のプロフィールやページへの権限がなければ操作できません。
 
+PC の Codex、Grok Build、OpenCode と会話する場合は[エージェントタブ](../04-agents/README.md)を使います。自動操作サーバーを起動する必要はありません。
+
 > macOS の `GargantuaAutomation` で認証し、`RuntimeAutomation.swift` が許可対象を確認します。プライベートプロフィールは一覧や外部操作の対象から外します。監査の読み取りには `audit.read` の許可が必要です。
 
 ## アーキテクチャ図

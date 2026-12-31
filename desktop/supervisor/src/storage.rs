@@ -27,6 +27,7 @@ pub fn set_show_hidden(home: &Path, enabled: bool) -> io::Result<()> {
 pub enum StaticView {
     Home,
     Files,
+    Agents,
 }
 
 pub struct Storage {
@@ -34,6 +35,7 @@ pub struct Storage {
     _private: Option<TempDir>,
     home_cache: Option<TempDir>,
     files_cache: Option<TempDir>,
+    agent_cache: Option<TempDir>,
 }
 
 pub fn home() -> io::Result<PathBuf> {
@@ -125,7 +127,9 @@ impl Storage {
                 let entry = entry?;
                 if entry.file_type()?.is_dir()
                     && entry.file_name().to_str().is_some_and(|s| {
-                        s.starts_with("GargantuaHome-") || s.starts_with("GargantuaFiles-")
+                        s.starts_with("GargantuaHome-")
+                            || s.starts_with("GargantuaFiles-")
+                            || s.starts_with("GargantuaAgents-")
                     })
                     && managed(&entry.path(), id)
                 {
@@ -138,6 +142,7 @@ impl Storage {
             _private: temp,
             home_cache: None,
             files_cache: None,
+            agent_cache: None,
         })
     }
 
@@ -148,11 +153,12 @@ impl Storage {
             return Err(io::Error::other("Unrecognized engine data directory."));
         }
         let (cache, prefix) = match view {
-            StaticView::Home if self._private.is_some() => {
-                return Err(io::Error::other("Home view unavailable."));
+            StaticView::Home | StaticView::Agents if self._private.is_some() => {
+                return Err(io::Error::other("View unavailable."));
             }
             StaticView::Home => (&mut self.home_cache, "GargantuaHome-"),
             StaticView::Files => (&mut self.files_cache, "GargantuaFiles-"),
+            StaticView::Agents => (&mut self.agent_cache, "GargantuaAgents-"),
         };
         if cache.is_none() {
             let mut builder = tempfile::Builder::new();
@@ -250,6 +256,12 @@ mod tests {
             .to_owned();
         assert_eq!(path.parent(), Some(store.path.as_path()));
         assert_ne!(path, store.path.join("Default"));
+        let agents = store
+            .view_cache(owner, StaticView::Agents)
+            .unwrap()
+            .to_owned();
+        assert_ne!(agents, path);
+        assert_ne!(agents, files);
         assert_ne!(files, path);
         assert_ne!(files, store.path.join("Default"));
         assert_eq!(store.view_cache(owner, StaticView::Files).unwrap(), files);
@@ -257,6 +269,7 @@ mod tests {
         drop(store);
         assert!(!path.exists());
         assert!(!files.exists());
+        assert!(!agents.exists());
         let mut store = Storage::open(dir.path(), owner, false).unwrap();
         let stale = store
             .view_cache(owner, StaticView::Home)
@@ -272,6 +285,7 @@ mod tests {
         assert!(!stale_files.exists());
         let mut private = Storage::open(dir.path(), owner, true).unwrap();
         assert!(private.view_cache(owner, StaticView::Home).is_err());
+        assert!(private.view_cache(owner, StaticView::Agents).is_err());
         let local = private
             .view_cache(owner, StaticView::Files)
             .unwrap()

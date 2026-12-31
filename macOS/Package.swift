@@ -36,7 +36,8 @@ let package = Package(
         .target(name: "GargantuaBridge", dependencies: [
             .target(name: "GargantuaCoreFFI", condition: .when(platforms: [.iOS]))
         ]),
-        .target(name: "GargantuaSync", dependencies: ["GargantuaBridge", "GargantuaCore"]),
+        .target(name: "GargantuaSync", dependencies: ["GargantuaBridge", "GargantuaCore"],
+                resources: [.copy("ProviderIcons")]),
         .target(name: "GargantuaCore", dependencies: ["GargantuaBridge"]),
         .target(name: "GargantuaFiles"),
         .target(

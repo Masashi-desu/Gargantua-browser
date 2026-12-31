@@ -121,6 +121,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     private enum PageSelection: Equatable {
         case tab(TabID)
+        case agents
         case settings
     }
 
@@ -144,7 +145,13 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     @Published var selectedTabID: TabID?
     @Published private(set) var tabPageTransitionDirection: TabPageTransitionDirection = .none
     @Published private(set) var isSettingsTabOpen = false
-    @Published private(set) var isSettingsTabSelected = false
+    @Published private var toolTab: PageSelection?
+    @Published private var agentTabs: [ProfileID: AgentWorkspace] = [:]
+    var isSettingsTabSelected: Bool { toolTab == .settings }
+    var isAgentTabSelected: Bool { toolTab == .agents }
+    var showingTool: Bool { toolTab != nil }
+    var agentTab: AgentWorkspace? { activeProfileID.flatMap { agentTabs[$0] } }
+    @Published var providerSelection = AgentProvider.codex
     @Published private(set) var settingsPage: InternalSettingsPage = .profile
     @Published var addressText = ""
     @Published private(set) var localFiles: [TabID: LocalFileBrowser] = [:]
@@ -625,6 +632,29 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         } catch { alertMessage = error.localizedDescription }
     }
 
+    func openAgentTab() {
+        guard let profile = activeProfile, !profile.isEphemeral, let cloud else {
+            alertMessage = "エージェントは通常のプロフィールで利用できます。"
+            return
+        }
+        if agentTabs[profile.id] == nil {
+            agentTabs[profile.id] = AgentWorkspace(profile: profile.id, sync: cloud)
+        }
+        preparePageTransition(to: .agents)
+        toolTab = .agents
+        showProfileChooser = false
+        syncAddress()
+    }
+
+    func closeAgentTab() {
+        if isAgentTabSelected {
+            if let selectedTabID { preparePageTransition(to: .tab(selectedTabID)) }
+            toolTab = nil
+        }
+        if let activeProfileID { agentTabs.removeValue(forKey: activeProfileID) }
+        syncAddress()
+    }
+
     func openSettingsTab(page: InternalSettingsPage? = nil) {
         guard activeProfile?.isEphemeral != true else {
             if selectedLocalURL != nil && (page == nil || page == .files) {
@@ -635,10 +665,10 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             return
         }
         if let page { settingsPage = page }
-        else if selectedLocalURL != nil && !isSettingsTabSelected { settingsPage = .files }
+        else if selectedLocalURL != nil && !showingTool { settingsPage = .files }
         preparePageTransition(to: .settings)
         isSettingsTabOpen = true
-        isSettingsTabSelected = true
+        toolTab = .settings
         showProfileChooser = false
         syncAddress()
     }
@@ -646,7 +676,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     func selectSettingsTab() {
         guard isSettingsTabOpen else { return }
         preparePageTransition(to: .settings)
-        isSettingsTabSelected = true
+        toolTab = .settings
         syncAddress()
     }
 
@@ -661,7 +691,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             preparePageTransition(to: .tab(selectedTabID))
         }
         isSettingsTabOpen = false
-        isSettingsTabSelected = false
+        if isSettingsTabSelected { toolTab = nil }
         syncAddress()
     }
 
@@ -715,7 +745,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             let remaining = activeTabs.filter { $0.id != tabID }
             if selectedTabID == tabID {
                 if let fallbackTabID = remaining.last?.id {
-                    if isSettingsTabSelected {
+                    if showingTool {
                         selectedTabID = fallbackTabID
                     } else {
                         selectBrowserTabInUI(fallbackTabID, orderedTabIDs: tabOrderBeforeClose)
@@ -773,7 +803,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func goToParentFolder() async {
-        guard !isSettingsTabSelected, let id = selectedTabID, let parent = localFiles[id]?.parent else { return }
+        guard !showingTool, let id = selectedTabID, let parent = localFiles[id]?.parent else { return }
         await openLocalItem(parent, in: id)
     }
 
@@ -790,6 +820,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     private func navigateInternal(_ destination: GargantuaInternalDestination) async {
         switch destination {
+        case .agents:
+            openAgentTab()
         case let .settings(page):
             pendingInternalDestination = nil
             openSettingsTab(page: page)
@@ -1243,6 +1275,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 alertMessage = "Gargantua内のURLが正しくありません。"
                 return
             }
+            // Opening an agent tab can start a provider CLI. Accept this route only
+            // from native commands and the address field, never a deep link.
+            guard destination != .agents else { return }
             guard runtime != nil else {
                 pendingInternalDestination = destination
                 return
@@ -2399,7 +2434,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     private func mediaPermissionContextIsCurrent(_ request: EngineMediaPermissionRequest) -> Bool {
         guard NSApp.isActive, !showProfileChooser, pendingExternalOpen == nil,
-              request.isTopLevelSameOriginRequest, selectedTabID == request.tabID, !isSettingsTabSelected,
+              request.isTopLevelSameOriginRequest, selectedTabID == request.tabID, !showingTool,
               let session = session(for: request.tabID),
               session.sessionID == request.sessionID,
               session.engineID == request.engineID,
@@ -2446,7 +2481,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     func lease(for request: EngineDownloadRequest) async -> EngineDownloadLease? {
         guard let runtime,
-              selectedTabID == request.tabID, !isSettingsTabSelected, !showProfileChooser,
+              selectedTabID == request.tabID, !showingTool, !showProfileChooser,
               session(for: request.tabID)?.sessionID == request.sessionID,
               sessions[request.tabID]?.engineID == request.engineID,
               sessions[request.tabID]?.configuration.isEphemeral == false else { return nil }
@@ -2456,7 +2491,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         panel.isExtensionHidden = false
         panel.title = "ダウンロード先を選択"
         let response = await panel.begin()
-        guard selectedTabID == request.tabID, !isSettingsTabSelected, !showProfileChooser,
+        guard selectedTabID == request.tabID, !showingTool, !showProfileChooser,
               session(for: request.tabID)?.sessionID == request.sessionID else { return nil }
         guard response == .OK, let destination = panel.url else {
             await runtime.declineDownload(request)
@@ -2598,6 +2633,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func profileDeletionDidFinish(_ profileID: ProfileID, succeeded: Bool) async {
+        if succeeded { agentTabs.removeValue(forKey: profileID) }
         deletingProfileIDs.remove(profileID)
     }
 
@@ -3313,7 +3349,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         case let .popupRequested(url):
             guard !pendingSwitch,
                   let sourceTab = (await runtime.snapshot()).tabs.first(where: { $0.id == tabID }),
-                  selectedTabID == tabID, localFiles[tabID]?.url == nil, url.user == nil, url.password == nil,
+                  !showingTool, selectedTabID == tabID, localFiles[tabID]?.url == nil, url.user == nil, url.password == nil,
                   ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { break }
             do {
                 let tab = try await runtime.openTab(
@@ -3730,7 +3766,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     private func syncAddress() {
         let address: String
-        if isSettingsTabSelected {
+        if isAgentTabSelected {
+            address = GargantuaInternalURL.agents.absoluteString
+        } else if isSettingsTabSelected {
             address = GargantuaInternalURL.settings(settingsPage).absoluteString
         } else if let url = selectedLocalURL {
             address = url.path
@@ -3749,22 +3787,20 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         showsPrivateFileSettings = false
         preparePageTransition(to: .tab(tabID), orderedTabIDs: orderedTabIDs)
         selectedTabID = tabID
-        isSettingsTabSelected = false
+        toolTab = nil
     }
 
     private func clearSelectedTabInUI() {
         tabPageTransitionDirection = .none
         selectedTabID = nil
-        isSettingsTabSelected = false
+        toolTab = nil
     }
 
     private func preparePageTransition(
         to target: PageSelection,
         orderedTabIDs: [TabID]? = nil
     ) {
-        let current = isSettingsTabSelected
-            ? PageSelection.settings
-            : selectedTabID.map(PageSelection.tab)
+        let current = toolTab ?? selectedTabID.map(PageSelection.tab)
         guard let current, current != target else {
             tabPageTransitionDirection = .none
             return
@@ -3773,12 +3809,12 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         let currentTabID: TabID?
         switch current {
         case let .tab(tabID): currentTabID = tabID
-        case .settings: currentTabID = selectedTabID
+        case .settings, .agents: currentTabID = selectedTabID
         }
         let targetTabID: TabID?
         switch target {
         case let .tab(tabID): targetTabID = tabID
-        case .settings: targetTabID = selectedTabID
+        case .settings, .agents: targetTabID = selectedTabID
         }
         let currentProfileID = currentTabID.flatMap { id in
             snapshot.tabs.first(where: { $0.id == id })?.profileID
@@ -3802,8 +3838,10 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             switch selection {
             case let .tab(tabID):
                 tabIDs.firstIndex(of: tabID)
-            case .settings:
+            case .agents:
                 tabIDs.count
+            case .settings:
+                tabIDs.count + 1
             }
         }
 
@@ -3819,7 +3857,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     private func showBrowserContent() {
-        isSettingsTabSelected = false
+        toolTab = nil
     }
 
     private func presentNextExternalSelection() {

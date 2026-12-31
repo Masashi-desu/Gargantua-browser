@@ -81,7 +81,7 @@ struct SyncDeviceSettings: View {
             Text("端末ごとの同期キー")
         } footer: {
             Text(sync.enabled
-                 ? "1 台ずつ QRコードで登録します。キーを削除すると、その端末との同期とファイル共有がすぐに止まります。"
+                 ? "1 台ずつ QRコードで登録します。キーを削除すると、その端末との同期と外部操作がすぐに止まります。"
                  : "端末を追加するときは、クラウド同期をオンにしてください。キーの削除はオフでもできます。")
         }
         .disabled(sync.changingPairing)
@@ -90,14 +90,14 @@ struct SyncDeviceSettings: View {
             Button("承認") { Task { await sync.managePairing("approve", device: device) } }
             Button("キャンセル", role: .cancel) {}
         } message: { device in
-            let warning = device.replacing != nil ? "\n\nこの端末の以前のキーとファイル共有の許可を取り消して再登録します。" : ""
+            let warning = device.replacing != nil ? "\n\nこの端末の以前のキーと外部操作の許可を取り消して再登録します。" : ""
             Text("「\(device.name)」の確認コードが \(device.code.uppercased()) と一致することを確認してください。\(warning)")
         }
         .alert("同期キーを削除しますか？", isPresented: present($remove), presenting: remove) { device in
             Button("キーを削除", role: .destructive) { Task { await sync.managePairing("revoke", device: device) } }
             Button("キャンセル", role: .cancel) {}
         } message: { device in
-            Text("「\(device.name)」との同期とファイル共有をこの PC ですぐに停止します。取得済みのデータは相手に残ります。再登録には新しい QRコードが必要です。")
+            Text("「\(device.name)」との同期と外部操作をこの PC ですぐに停止します。取得済みのデータは相手に残ります。再登録には新しい QRコードが必要です。")
         }
     }
 

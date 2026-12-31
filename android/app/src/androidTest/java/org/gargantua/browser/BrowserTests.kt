@@ -6,6 +6,10 @@ import android.content.ComponentCallbacks2
 import android.net.Uri
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.EditText
+import android.widget.ListView
+import android.widget.TextView
+import androidx.core.view.allViews
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -73,6 +77,163 @@ class BrowserTests {
             assertFalse(blocked, webUrl(blocked))
         }
         assertTrue(webUrl("https://example.org/"))
+    }
+
+    @Test
+    fun openCodeModelListSeparatesProviderHeadingsFromSelectableModels() {
+        val groq = AgentLlmProvider("groq", "Groq")
+        val router = AgentLlmProvider("openrouter", "OpenRouter")
+        val first = AgentModel("groq/openai/gpt-oss-20b", "GPT-OSS 20B", groq)
+        val second = AgentModel("openrouter/openai/gpt-oss-20b", first.name, router)
+        val extra = AgentModel("groq/openai/gpt-oss-120b", "GPT-OSS 120B", groq)
+        val google = AgentModel("google/gemini-demo", "Gemini", AgentLlmProvider("google", "Google"))
+        val dynamic = AgentModel("deepseek/test", "Example", AgentLlmProvider("deepseek", "DeepSeek"))
+        val standard = AgentModel("openrouter/example/sample", "Sample", router)
+        val tagged = AgentModel("openrouter/example/sample:free", "Sample:free", router)
+        ActivityScenario.launch(BrowserActivity::class.java).use { screen ->
+            screen.awaitModel("core ready") { ready }
+            screen.onActivity { activity ->
+                var selected: String? = null
+                val dialog = AgentTabView(activity).openCodeModelDialog(
+                    listOf(first, second, extra, google, dynamic, standard, tagged), first.id
+                ) { selected = it }
+                dialog.show()
+                try {
+                    val views = checkNotNull(dialog.window).decorView.allViews
+                    val list = views.filterIsInstance<ListView>().single()
+                    val search = views.filterIsInstance<EditText>().single()
+                    val rows = list.adapter
+                    assertEquals(11, rows.count)
+                    search.setText("sample")
+                    assertEquals(3, rows.count)
+                    for ((index, choice) in listOf(standard, tagged).withIndex()) {
+                        assertTrue(rows.isEnabled(index + 1))
+                        val name = rows.getView(index + 1, null, list).allViews.filterIsInstance<TextView>().first()
+                        assertEquals(choice.name, name.text.toString())
+                    }
+                    search.setText(":free")
+                    assertEquals(2, rows.count)
+                    assertEquals(tagged.id, (rows.getItem(1) as AgentModelRow.Choice).model.id)
+                    for (choice in listOf(google, dynamic)) {
+                        val source = checkNotNull(choice.llmProvider)
+                        search.setText(source.name)
+                        assertEquals(2, rows.count)
+                        val heading = rows.getView(0, null, list).allViews.filterIsInstance<TextView>().first()
+                        assertEquals(source.name, heading.text.toString())
+                        assertNotNull(heading.compoundDrawablesRelative[0])
+                        val name = rows.getView(1, null, list).allViews.filterIsInstance<TextView>().first()
+                        assertEquals(choice.name, name.text.toString())
+                    }
+                    search.setText("20b")
+                    assertEquals(4, rows.count)
+                    for ((index, item) in listOf(first, second).withIndex()) {
+                        val heading = index * 2
+                        assertFalse(rows.isEnabled(heading))
+                        val title = rows.getView(heading, null, list).allViews.filterIsInstance<TextView>().first()
+                        assertEquals(checkNotNull(item.llmProvider).name, title.text.toString())
+                        assertTrue(rows.isEnabled(heading + 1))
+                        val row = rows.getView(heading + 1, null, list)
+                        val name = row.allViews.filterIsInstance<TextView>().first().text.toString()
+                        assertEquals(item.name, name)
+                        assertEquals(item.id == first.id, row.isSelected)
+                    }
+                    assertNull(selected)
+                    search.setText("openrouter 20b")
+                    assertEquals(2, rows.count)
+                    list.performItemClick(rows.getView(1, null, list), 1, rows.getItemId(1))
+                    assertEquals(second.id, selected)
+                    assertFalse(dialog.isShowing)
+                } finally {
+                    dialog.dismiss()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun agentTabIsNativeScopedAndRestoresAfterRotation() {
+        ActivityScenario.launch(BrowserActivity::class.java).use { screen ->
+            screen.awaitModel("core ready") { ready }
+            val original = screen.perform { profileId }
+            val profile = screen.perform { createProfile("Agent"); profileId }
+            val first = screen.perform { checkNotNull(active).tab.id }
+            val agent = screen.perform {
+                submitAddress("gargantua://agents")
+                check(active?.committed == null && tabs.all { it.url == null } && history.isEmpty())
+                check(tabs.size == 2 && agentTab != null)
+                val workspace = checkNotNull(agentTab)
+                val firstModel = fields("id" to "m1", "name" to "First")
+                val secondModel = fields("id" to "m2", "name" to "Second")
+                workspace.replaceModels(fields("models" to JSONArray(listOf(firstModel, secondModel)), "defaultModel" to "m1"))
+                check(workspace.modelName == "First" && workspace.requestedModel == null)
+                workspace.chooseModel("m2")
+                check(workspace.modelName == "Second")
+                workspace.chooseModel("not-listed")
+                check(workspace.selectedModel == "m2")
+                workspace.replaceModels(fields("models" to JSONArray(listOf(firstModel))))
+                check(workspace.selectedModel == null && workspace.modelName == AgentProvider.CODEX.title)
+                workspace.chooseModel("m1")
+                workspace.filter = "codex only"
+                check(AgentProvider.entries.map { it.key } == listOf("codex", "grok", "opencode"))
+                workspace.selectProvider(AgentProvider.OPENCODE)
+                check(workspace.provider.title == "OpenCode")
+                check(workspace.models.isEmpty() && workspace.selectedModel == null && workspace.filter.isEmpty())
+                check(workspace.modelName == "モデルを選択")
+                val groq = fields("id" to "groq/openai/gpt-oss-20b", "name" to "GPT-OSS 20B",
+                    "llmProvider" to fields("id" to "groq", "name" to "Groq"))
+                val router = fields("id" to "openrouter/google/gemma-4-31b-it:free", "name" to "Gemma 4 31B:free",
+                    "llmProvider" to fields("id" to "openrouter", "name" to "OpenRouter"))
+                val same = fields("id" to "openrouter/openai/gpt-oss-20b", "name" to "GPT-OSS 20B",
+                    "llmProvider" to fields("id" to "openrouter", "name" to "OpenRouter"))
+                val google = fields("id" to "google/gemini-example", "name" to "Gemini Example",
+                    "llmProvider" to fields("id" to "google", "name" to "Google"))
+                workspace.replaceModels(fields("models" to JSONArray(listOf(groq, router, same, google)),
+                    "defaultModel" to groq.getString("id")))
+                check(workspace.selectedModel == null && workspace.requestedModel == groq.getString("id"))
+                for ((id, choice) in workspace.models) {
+                    workspace.chooseModel(id)
+                    check(workspace.modelName == choice.name && workspace.provider == AgentProvider.OPENCODE)
+                    check(workspace.activeChoice == choice && choice.llmProvider?.id == id.substringBefore('/'))
+                    check(workspace.requestedModel == id)
+                    check(choice.matches("Gemma :free") == id.contains("gemma"))
+                }
+                val models = workspace.models.values.toList()
+                val rows = modelRows(models, "20b")
+                check(rows.filterIsInstance<AgentModelRow.Heading>().map { it.source.name } == listOf("Groq", "OpenRouter"))
+                check(rows.filterIsInstance<AgentModelRow.Choice>().map { it.model.id } == listOf(models[0].id, models[2].id))
+                check(modelRows(models, "OpenRouter 20b").size == 2)
+                check(!AgentModel("groq/openai/gpt-oss-120b", "GPT-OSS 120B").matches("groq 20b"))
+                check(AgentModel.hiddenRoute(models[0].id).llmProvider == models[0].llmProvider)
+                check(AgentModel.hiddenRoute("google/gemini-example").llmProvider == AgentLlmProvider("google", "Google"))
+                check(modelRows(models, "Google Gemini").filterIsInstance<AgentModelRow.Choice>().single().model == models[3])
+                check(workspace.models.size == 4)
+                workspace.filter = "opencode"
+                workspace.selectProvider(AgentProvider.GROK)
+                check(workspace.provider == AgentProvider.GROK && workspace.filter.isEmpty())
+                check(workspace.selectedModel == null && workspace.models.isEmpty())
+                checkNotNull(active).tab.id
+            }
+            screen.recreate()
+            screen.awaitModel("agent tab restored") {
+                ready && agentTab?.provider == AgentProvider.GROK && active?.tab?.id == agent
+            }
+            screen.perform {
+                selectTab(first)
+                check(agentTab == null)
+                openAgentTab()
+                check(active?.tab?.id == agent)
+                check(runCatching { submitAddress("gargantua://agents?prompt=unsafe") }.isFailure)
+                check(runCatching { receive("gargantua://agents") }.isFailure)
+                closeTab(agent)
+                check(!isAgentTab(agent))
+                createProfile("Private", true)
+                check(runCatching { openAgentTab() }.isFailure)
+                check(agentTab == null)
+                closeTab(checkNotNull(active).tab.id)
+                activate(original)
+                deleteProfile(profile)
+            }
+        }
     }
 
     @Test

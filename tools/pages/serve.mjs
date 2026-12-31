@@ -28,7 +28,13 @@ export function pagesServer() {
       return send(405, 'Method not allowed')
     }
     try {
-      const route = decodeURIComponent(req.url.split('?')[0])
+      const pathOnly = req.url.split('?')[0]
+      const mount = pathOnly.startsWith(base) ? base + 'docs' : '/docs'
+      if (pathOnly === mount || pathOnly.startsWith(mount + '/')) {
+        const { serveDocs } = await import('../docs/serve.mjs')
+        return serveDocs(req, res, mount)
+      }
+      const route = decodeURIComponent(pathOnly)
       if (route === base.slice(0, -1)) {
         res.setHeader('Location', base)
         return send(308, '')

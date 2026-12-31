@@ -26,7 +26,11 @@ else
     set -- "$@" --target "$TRIPLE"
     BIN="$CARGO_TARGET_DIR/$TRIPLE/$PROFILE/gargantua-core"
 fi
-cargo build --locked --package gargantua-bridge --bin gargantua-core "$@"
+set -- cargo build --locked --package gargantua-bridge --bin gargantua-core "$@"
+if [ "$PROFILE" = release ]; then
+    set -- python3 core/build-release.py "$@"
+fi
+"$@"
 if [ -n "$APP" ]; then
     DEST="$APP/Contents/Helpers"
 else

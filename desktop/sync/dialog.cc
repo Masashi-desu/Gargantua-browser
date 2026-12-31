@@ -113,11 +113,22 @@ int ChooseFolder(bool share) {
   return status;
 }
 
+struct KeyRequest {
+  std::string& key;
+  std::string provider;
+};
+
 INT_PTR CALLBACK KeyDialog(HWND dialog, UINT message, WPARAM param, LPARAM data) {
   if (message == WM_INITDIALOG) {
-    auto* key = reinterpret_cast<std::string*>(data);
+    auto* request = reinterpret_cast<KeyRequest*>(data);
+    auto* key = &request->key;
+    if (!request->provider.empty()) {
+      SetWindowTextW(dialog, L"Gargantua API キーを登録");
+      SetDlgItemTextW(dialog, 101, Wide(request->provider).c_str());
+      SetDlgItemTextW(dialog, IDOK, L"同意して登録");
+    }
     SetWindowLongPtrW(dialog, DWLP_USER, data);
-    SendDlgItemMessageW(dialog, 102, EM_SETLIMITTEXT, 64, 0);
+    SendDlgItemMessageW(dialog, 102, EM_SETLIMITTEXT, request->provider.empty() ? 64 : 4097, 0);
     if (key->empty()) {
       SendDlgItemMessageW(dialog, 102, EM_SETPASSWORDCHAR, 0x25cf, 0);
     } else {
@@ -134,22 +145,24 @@ INT_PTR CALLBACK KeyDialog(HWND dialog, UINT message, WPARAM param, LPARAM data)
   if (message != WM_COMMAND) return FALSE;
   if (LOWORD(param) == IDCANCEL) { EndDialog(dialog, kCancel); return TRUE; }
   if (LOWORD(param) != IDOK) return FALSE;
-  auto* key = reinterpret_cast<std::string*>(GetWindowLongPtrW(dialog, DWLP_USER));
-  if (key && key->empty()) {
-    wchar_t value[65]{};
-    GetDlgItemTextW(dialog, 102, value, 65);
+  auto* request = reinterpret_cast<KeyRequest*>(GetWindowLongPtrW(dialog, DWLP_USER));
+  if (request && request->key.empty()) {
+    auto* key = &request->key;
+    wchar_t value[4098]{};
+    GetDlgItemTextW(dialog, 102, value, 4098);
     *key = UTF8(value);
     SecureZeroMemory(value, sizeof(value));
-    if (!Invitation(*key)) { key->clear(); MessageBeep(MB_ICONWARNING); return TRUE; }
+    if (request->provider.empty() && !Invitation(*key)) { key->clear(); MessageBeep(MB_ICONWARNING); return TRUE; }
     std::cout << *key;
   }
   EndDialog(dialog, 0);
   return TRUE;
 }
 
-int AskKey(std::string& key) {
+int AskKey(std::string& key, const std::string& provider = {}) {
+  KeyRequest request{key, provider};
   return static_cast<int>(DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(100),
-      nullptr, KeyDialog, reinterpret_cast<LPARAM>(&key)));
+      nullptr, KeyDialog, reinterpret_cast<LPARAM>(&request)));
 }
 
 INT_PTR CALLBACK QRDialog(HWND dialog, UINT message, WPARAM param, LPARAM data) {
@@ -228,19 +241,25 @@ int ChooseFolder(bool share) {
   gtk_widget_destroy(dialog);
   return result;
 }
-int AskKey(std::string& key) {
+int AskKey(std::string& key, const std::string& provider = {}) {
   const bool enter = key.empty();
-  auto* dialog = gtk_dialog_new_with_buttons("Gargantua クラウド同期", nullptr, GTK_DIALOG_MODAL,
-      enter ? "設定" : "閉じる", GTK_RESPONSE_OK, nullptr);
+  auto* dialog = gtk_dialog_new_with_buttons(provider.empty() ? "Gargantua クラウド同期" : "Gargantua API キーを登録",
+      nullptr, GTK_DIALOG_MODAL, !provider.empty() ? "同意して登録" : enter ? "設定" : "閉じる", GTK_RESPONSE_OK, nullptr);
   if (enter) gtk_dialog_add_button(GTK_DIALOG(dialog), "キャンセル", GTK_RESPONSE_CANCEL);
   auto* content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
   gtk_container_set_border_width(GTK_CONTAINER(content), 20);
   gtk_box_set_spacing(GTK_BOX(content), 12);
   auto* prompt = gtk_label_new(enter ? "管理する PC に表示した登録コードを入力してください。"
                                      : "発行から10分間、1台のみ有効です。登録後に確認コードを照合してください。");
+  if (!provider.empty()) {
+    gtk_label_set_text(GTK_LABEL(prompt), provider.c_str());
+    gtk_label_set_line_wrap(GTK_LABEL(prompt), TRUE);
+    gtk_label_set_line_wrap_mode(GTK_LABEL(prompt), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_max_width_chars(GTK_LABEL(prompt), 64);
+  }
   auto* entry = gtk_entry_new();
   gtk_entry_set_width_chars(GTK_ENTRY(entry), 64);
-  gtk_entry_set_max_length(GTK_ENTRY(entry), 64);
+  gtk_entry_set_max_length(GTK_ENTRY(entry), provider.empty() ? 64 : 4097);
   gtk_entry_set_visibility(GTK_ENTRY(entry), !enter);
   gtk_editable_set_editable(GTK_EDITABLE(entry), enter);
   if (!enter) gtk_entry_set_text(GTK_ENTRY(entry), key.c_str());
@@ -255,9 +274,9 @@ int AskKey(std::string& key) {
   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
     if (enter) {
       key = gtk_entry_get_text(GTK_ENTRY(entry));
-      if (Invitation(key)) std::cout << key;
+      if (!provider.empty() || Invitation(key)) std::cout << key;
     }
-    result = Invitation(key) ? 0 : kError;
+    result = !provider.empty() || Invitation(key) ? 0 : kError;
   }
   if (timer) g_source_remove(timer);
   gtk_widget_destroy(dialog);
@@ -340,6 +359,10 @@ int main(int argc, char** argv) {
   if (op == "confirm" && !data.empty()) return Confirm(data);
   if (op == "qr" && data.size() == kSide * kSide && data.find_first_not_of("01") == std::string::npos) {
     return ShowQR(data);
+  }
+  if (op == "provider-key" && !data.empty()) {
+    std::string key;
+    return AskKey(key, data);
   }
   if ((op == "show" && Invitation(data)) || (op == "pair" && data.empty())) return AskKey(data);
   return kError;
