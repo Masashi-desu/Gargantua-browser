@@ -59,6 +59,13 @@ public final class AgentWorkspace: ObservableObject {
             && draft.utf8.count <= 65_536 && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    // Keep the picker on a writable key path. Older Swift compilers crash
+    // when reabstracting selectProvider as an actor-isolated Binding setter.
+    var providerSelection: AgentProvider {
+        get { provider }
+        set { selectProvider(newValue) }
+    }
+
     public func selectProvider(_ value: AgentProvider) {
         guard value != provider else { return }
         if let key = sessionID ?? projectID { drafts[key] = draft.isEmpty ? nil : draft }

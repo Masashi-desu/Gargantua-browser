@@ -136,7 +136,7 @@ private struct AgentSidebar: View {
             #endif
             HStack(spacing: 8) {
                 Menu {
-                    Picker("エージェントハーネス", selection: Binding(get: { workspace.provider }, set: workspace.selectProvider)) {
+                    Picker("エージェントハーネス", selection: $workspace.providerSelection) {
                         ForEach(AgentProvider.allCases, id: \.self) { provider in
                             Label {
                                 Text(provider.title)

@@ -203,10 +203,10 @@ void AgentTab::EditPreference(const std::string& field, const std::string& value
     return;
   }
   if (!visible_ || !settings_ || !show_models_ || busy_ || !statuses_[provider_]) return;
-  auto id = value;
-  id.erase(0, id.find_first_not_of(" \n\r\t"));
-  id.erase(id.find_last_not_of(" \n\r\t") + 1);
-  PreferenceCommand({"pref", field, id});
+  auto trimmed = value;
+  trimmed.erase(0, trimmed.find_first_not_of(" \n\r\t"));
+  trimmed.erase(trimmed.find_last_not_of(" \n\r\t") + 1);
+  PreferenceCommand({"pref", field, trimmed});
 }
 
 void AgentTab::PreferenceCommand(const Link& link) {

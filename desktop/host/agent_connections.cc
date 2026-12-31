@@ -104,36 +104,36 @@ std::string AgentTab::Connections(Dict status) {
   if (status->GetList("models")) html += LinkTo("チャットを開く", {"chat"}, "primary");
   html += "</div><p>接続先はこの PC の OpenCode で共有します。接続後は「モデルと会話」で既定のモデルと表示する候補を選びます。</p>";
   auto render = [&](const ConnectionOption& item) {
-    const auto& id = item.id;
-    html += "<div class=\"row choice\"><span><b>" + SourceIcon(id) + Escape(item.name) + "</b><br><small>";
-    if (id == "google") html += "Gemini API　";
-    if (!item.guided) html += Escape(id) + "　";
+    const auto& service = item.id;
+    html += "<div class=\"row choice\"><span><b>" + SourceIcon(service) + Escape(item.name) + "</b><br><small>";
+    if (service == "google") html += "Gemini API　";
+    if (!item.guided) html += Escape(service) + "　";
     if (item.state == "managed") html += "キー登録済み";
     else if (item.state == "external") html += "OpenCode で設定済み";
     else html += "未接続";
     html += "</small></span><div class=\"options\">";
-    if (item.guided) html += LinkTo(item.state.empty() ? "キーを発行 ↗" : "キーを管理 ↗", {"keys", id});
-    if (item.state == "managed") html += LinkTo("キーを削除…", {"disconnect", id});
+    if (item.guided) html += LinkTo(item.state.empty() ? "キーを発行 ↗" : "キーを管理 ↗", {"keys", service});
+    if (item.state == "managed") html += LinkTo("キーを削除…", {"disconnect", service});
     if (item.state.empty()) {
-      if (item.accepts_key && Ready(status)) html += LinkTo("キーを登録…", {"login", id}, "selected");
+      if (item.accepts_key && Ready(status)) html += LinkTo("キーを登録…", {"login", service}, "selected");
       if (item.cli_login || !item.accepts_key) html += LinkTo("接続手順 ↗", {"connectGuide"});
     }
     html += "</div></div>";
     if (!item.guided) return;
     html += "<details><summary>利用条件と料金</summary><small>";
-    if (id == "google") {
+    if (service == "google") {
       html += "18 歳以上の開発者の業務・専門用途向けです。18 歳未満が利用する可能性のあるアプリは対象外です。"
               "EEA・英国・スイスの利用者に提供する場合は有料サービスに限られます。無料枠ではコード、会話や回答がサービス改善や人による確認に使われる場合があります。機密情報や個人情報を送信しないでください。";
-    } else if (id == "groq") {
+    } else if (service == "groq") {
       html += "開発者・事業者向けです。一般消費者としては利用できません。料金や利用上限はモデルとプランによって異なります。";
     } else html += "料金やデータの取り扱いはモデルと転送先によって異なります。";
-    html += "</small><nav>" + LinkTo(id == "google" ? "Gemini API 追加規約 ↗" : "利用規約 ↗", {"terms", id}) +
-            LinkTo(id == "google" ? "Google API 規約 ↗" : id == "groq" ? "GPT-OSS の条件 ↗" : "データの扱い ↗", {"modelTerms", id}) +
-            LinkTo("料金 ↗", {"pricing", id});
-    if (id == "groq") html += LinkTo("利用上限 ↗", {"limits", id});
-    if (id == "google") html += LinkTo("提供地域 ↗", {"regions", id});
+    html += "</small><nav>" + LinkTo(service == "google" ? "Gemini API 追加規約 ↗" : "利用規約 ↗", {"terms", service}) +
+            LinkTo(service == "google" ? "Google API 規約 ↗" : service == "groq" ? "GPT-OSS の条件 ↗" : "データの扱い ↗", {"modelTerms", service}) +
+            LinkTo("料金 ↗", {"pricing", service});
+    if (service == "groq") html += LinkTo("利用上限 ↗", {"limits", service});
+    if (service == "google") html += LinkTo("提供地域 ↗", {"regions", service});
     html += "</nav>";
-    if (id == "groq")
+    if (service == "groq")
       html += "<small>Groq は Groq LLC またはその関連会社の商標です。掲載は同社との提携や推奨を意味しません。</small>";
     html += "</details>";
   };

@@ -403,7 +403,8 @@ final class AgentTests: XCTestCase {
         await model.load()
         await model.open("p-repo", session: "first")
         model.draft = "Codex draft"
-        model.selectProvider(.grok)
+        model.providerSelection = .grok
+        XCTAssertEqual(model.provider, .grok)
         XCTAssertTrue(model.current.messages.isEmpty)
         XCTAssertTrue(model.catalog.isEmpty)
         await model.load()
@@ -414,6 +415,7 @@ final class AgentTests: XCTestCase {
         let loading = Task { await model.load() }
         while fixture.pending == nil { await Task.yield() }
         model.selectProvider(.codex)
+        XCTAssertEqual(model.providerSelection, .codex)
         fixture.pending?.resume()
         await loading.value
         XCTAssertFalse(model.busy)
