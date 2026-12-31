@@ -350,7 +350,13 @@ struct WorkspaceServiceTests {
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let executable = root.appendingPathComponent("fake-openvscode")
-        try Data("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"\(root.path)/editor-args\"\nsleep 5\n".utf8).write(to: executable)
+        // The reader treats file existence as readiness. Publish only after printf closes the file.
+        try Data("""
+        #!/bin/sh -e
+        printf '%s\\n' "$@" > editor-args.tmp
+        /bin/mv editor-args.tmp editor-args
+        exec /bin/sleep 5
+        """.utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
         let grant = WorkspaceGrant(
             id: WorkspaceID(rawValue: "editor"),
@@ -402,7 +408,12 @@ struct WorkspaceServiceTests {
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let executable = root.appendingPathComponent("fake-openvscode")
-        try Data("#!/bin/sh\nprintf '%s' \"$$\" > \"$PWD/editor-pid\"\nsleep 30\n".utf8).write(to: executable)
+        try Data("""
+        #!/bin/sh -e
+        printf '%s' "$$" > editor-pid.tmp
+        /bin/mv editor-pid.tmp editor-pid
+        exec /bin/sleep 30
+        """.utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
         let grant = WorkspaceGrant(
             id: WorkspaceID(rawValue: "race-editor"),
