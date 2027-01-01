@@ -788,6 +788,7 @@ dependencies = [
  "cssparser",
  "flate2",
  "gtk",
+ "objc2",
  "quick-xml 0.42.0",
  "rfd",
  "serde",

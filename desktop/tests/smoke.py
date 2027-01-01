@@ -149,7 +149,7 @@ def sandboxed_renderer(host: int) -> bool:
     return False
 
 
-def windows_check_own_window(pid: int, home: Path) -> bool:
+def windows_check_own_window(pid: int, home: Path, observed: dict) -> bool:
     # Only used on a dedicated Windows CI runner. No global keys or mouse events.
     import ctypes
     from ctypes import wintypes
@@ -172,16 +172,20 @@ def windows_check_own_window(pid: int, home: Path) -> bool:
     user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    user32.EnumWindows.argtypes = [callback, wintypes.LPARAM]
     user32.EnumChildWindows.argtypes = [wintypes.HWND, callback, wintypes.LPARAM]
     user32.GetDpiForWindow.argtypes = [wintypes.HWND]
     user32.SetThreadDpiAwarenessContext.argtypes = [wintypes.HANDLE]
     user32.SetThreadDpiAwarenessContext.restype = wintypes.HANDLE
 
-    def unified(handle):
+    observed.clear()
+
+    def unified(handle, info):
         # Query only this test's own window. Collect the direct EDIT and
         # STATIC children in the same logical coordinates as the Tauri shell.
         client, origin = wintypes.RECT(), wintypes.POINT()
-        if user32.GetMenu(handle) or not user32.GetClientRect(handle, ctypes.byref(client)):
+        info["menu"] = bool(user32.GetMenu(handle))
+        if not user32.GetClientRect(handle, ctypes.byref(client)):
             return False
         if not user32.ClientToScreen(handle, ctypes.byref(origin)):
             return False
@@ -189,11 +193,12 @@ def windows_check_own_window(pid: int, home: Path) -> bool:
         if not scale:
             return False
         width, height = client.right / scale, client.bottom / scale
+        info.update(size=[width, height], scale=scale, children=[])
         seen = {}
 
         @callback
         def child(widget, _):
-            if user32.GetParent(widget) != handle or not user32.IsWindowVisible(widget):
+            if user32.GetParent(widget) != handle:
                 return True
             name, rect = ctypes.create_unicode_buffer(64), wintypes.RECT()
             user32.GetClassNameW(widget, name, len(name))
@@ -201,6 +206,10 @@ def windows_check_own_window(pid: int, home: Path) -> bool:
                 return True
             left, top = (rect.left - origin.x) / scale, (rect.top - origin.y) / scale
             right, bottom = (rect.right - origin.x) / scale, (rect.bottom - origin.y) / scale
+            visible = bool(user32.IsWindowVisible(widget))
+            info["children"].append([name.value, visible, left, top, right, bottom])
+            if not visible:
+                return True
             if name.value.upper() == "EDIT" and abs((top + bottom) / 2 - 24) <= 2 and right < width - 172:
                 seen["address"] = widget
             if (name.value.upper() == "STATIC" and abs(top - 48) <= 2 and abs(right - width) <= 2
@@ -209,7 +218,7 @@ def windows_check_own_window(pid: int, home: Path) -> bool:
             return True
 
         user32.EnumChildWindows(handle, child, 0)
-        return seen if seen.keys() == {"address", "page"} else None
+        return seen if not info["menu"] and seen.keys() == {"address", "page"} else None
 
     children_json = subprocess.check_output(
         ["powershell.exe", "-NoProfile", "-Command",
@@ -220,6 +229,7 @@ def windows_check_own_window(pid: int, home: Path) -> bool:
         return False
     own = json.loads(children_json)
     own = own if isinstance(own, list) else [own]
+    observed.update(hosts=own, windows=[])
     candidates = []
 
     @callback
@@ -229,9 +239,12 @@ def windows_check_own_window(pid: int, home: Path) -> bool:
         label = ctypes.create_unicode_buffer(512)
         if process_id.value in own and user32.IsWindowVisible(handle):
             user32.GetWindowTextW(handle, label, len(label))
-            if "test-site" in label.value and "Gargantua" in label.value:
-                if controls := unified(handle):
-                    candidates.append((handle, controls))
+            # Keep the last geometry for diagnostics, never the native input's contents.
+            info = {"app": "Gargantua" in label.value, "site": "test-site" in label.value}
+            observed["windows"].append(info)
+            controls = unified(handle, info)
+            if controls and info["site"] and info["app"]:
+                candidates.append((handle, controls))
         return True
 
     previous = user32.SetThreadDpiAwarenessContext(-4)  # Per-monitor v2, as in the host
@@ -487,7 +500,13 @@ def run(exe: Path):
                         marker = home / "Designs" / profile["id"] / ".gargantua-profile"
                         wait_for("Windows common UI", lambda: marker.is_file(), 40)
                         assert marker.read_text(encoding="utf-8") == profile["id"]
-                        wait_for("Windows unified toolbar and settings routes", lambda: windows_check_own_window(process.pid, home))
+                        observed = {}
+                        try:
+                            wait_for("Windows unified toolbar and settings routes",
+                                     lambda: windows_check_own_window(process.pid, home, observed))
+                        except AssertionError:
+                            print("Test window geometry:", json.dumps(observed), file=sys.stderr)
+                            raise
                     elif start:
                         linux_flow(process, home, base)
                     else:

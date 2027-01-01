@@ -489,7 +489,17 @@ pub(super) fn open(app: &AppHandle, hidden: bool) -> Result<usize> {
             label: "gargantua".into(),
             title_bar_style: tauri::TitleBarStyle::Overlay,
             hidden_title: true,
-            traffic_light_position: Some(tauri::utils::config::LogicalPosition { x: 14., y: 26. }),
+            // Tao reapplies this inset in drawRect, after AppKit has laid out
+            // the buttons. The native title-bar metrics changed in macOS 26.
+            // Both insets center the controls in the same 48-point strip.
+            traffic_light_position: Some(tauri::utils::config::LogicalPosition {
+                x: 14.,
+                y: if objc2::available!(macos = 26.0) {
+                    26.
+                } else {
+                    22.
+                },
+            }),
             ..Default::default()
         },
     )

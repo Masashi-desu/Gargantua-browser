@@ -105,12 +105,14 @@ struct DesktopProbe {
                 throw Failure("Missing standard button")
             }
             let rect = button.convert(button.bounds, to: parent)
-            guard rect.maxX < address.minX, abs(rect.midY - address.midY) < 2,
-                  let frame = parent.superview,
+            guard rect.maxX < address.minX, abs(rect.midY - address.midY) < 2 else {
+                throw Failure("Standard button misaligned. Button \(rect), field \(address), parent \(String(describing: button.superview?.frame))")
+            }
+            guard let frame = parent.superview,
                   let hit = frame.hitTest(button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY),
                                                          to: frame.superview)),
                   hit === button || hit.isDescendant(of: button) else {
-                throw Failure("Standard button not aligned or covered. Button \(rect), field \(address)")
+                throw Failure("Standard button covered. Button \(rect), field \(address)")
             }
         }
     }

@@ -19,7 +19,7 @@ path = "src/cli.rs"
 
 [features]
 default = ["host"]
-host = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:gtk"]
+host = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:gtk", "dep:objc2"]
 
 [dependencies]
 tauri = { version = "2.13.1", default-features = false, features = ["unstable", "custom-protocol", "wry", "x11", "common-controls-v6"], optional = true }
@@ -38,6 +38,9 @@ rfd = { version = "0.18", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.19", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
 
 [build-dependencies]
 tauri-build = { version = "2.8", optional = true }
