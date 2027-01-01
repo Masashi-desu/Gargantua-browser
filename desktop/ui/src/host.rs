@@ -91,19 +91,34 @@ fn report(result: Result<()>) {
     }
 }
 
+// The first document is already navigating to the bundled shell. Reloading
+// it before WebView2 commits that navigation can leave the window blank.
+// Always discard the old DOM when switching away from an actual owner.
+#[derive(Debug, PartialEq, Eq)]
+enum ProfileChange {
+    Unchanged,
+    Initial,
+    Replace,
+}
+
+fn profile_change(current: &Snapshot, next: &Snapshot) -> ProfileChange {
+    if current.profile == next.profile && current.private == next.private {
+        ProfileChange::Unchanged
+    } else if current.profile.is_empty() && !current.private && current.mode.is_empty() {
+        ProfileChange::Initial
+    } else {
+        ProfileChange::Replace
+    }
+}
+
 fn publish(app: &AppHandle, state: Snapshot) -> Result<()> {
-    let (new_profile, changed, update) = {
-        let m = model(app);
-        (
-            m.state.profile != state.profile || m.state.private != state.private,
-            m.state.changed_context(&state),
-            m.state != state,
-        )
-    };
-    if !update {
+    let mut m = model(app);
+    if m.state == state {
         return Ok(());
     }
-    let mut m = model(app);
+    let profile = profile_change(&m.state, &state);
+    let new_profile = profile != ProfileChange::Unchanged;
+    let changed = m.state.changed_context(&state);
     let menu_changed = m.state.profile_menu != state.profile_menu;
     if menu_changed || new_profile {
         m.profile_menu = None;
@@ -134,7 +149,7 @@ fn publish(app: &AppHandle, state: Snapshot) -> Result<()> {
         m.reload();
     }
     drop(m);
-    if new_profile {
+    if profile == ProfileChange::Replace {
         window::clear(app)?
     }
     if changed {
@@ -742,4 +757,34 @@ pub extern "C" fn gargantua_ui_shortcut(key: u32, ctrl: bool, shift: bool, alt: 
     let Some(app) = APP.get() else { return false };
     app.run_on_main_thread(move || window::command(app, id))
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_owner_keeps_the_initial_navigation_but_switches_reset_the_dom() {
+        let empty = Snapshot::default();
+        let mut current = Snapshot {
+            profile: uuid::Uuid::new_v4().to_string(),
+            mode: "browser".into(),
+            ..Snapshot::default()
+        };
+        let mut next = current.clone();
+        assert_eq!(profile_change(&empty, &current), ProfileChange::Initial);
+        next.selected = "another-tab".into();
+        assert_eq!(profile_change(&current, &next), ProfileChange::Unchanged);
+        next.profile = uuid::Uuid::new_v4().to_string();
+        assert_eq!(profile_change(&current, &next), ProfileChange::Replace);
+        next = current.clone();
+        next.private = true;
+        assert_eq!(profile_change(&empty, &next), ProfileChange::Initial);
+        assert_eq!(profile_change(&current, &next), ProfileChange::Replace);
+        assert_eq!(profile_change(&next, &current), ProfileChange::Replace);
+        current.profile.clear();
+        current.mode = "native".into();
+        assert_eq!(profile_change(&next, &current), ProfileChange::Replace);
+        assert_eq!(profile_change(&current, &next), ProfileChange::Replace);
+    }
 }

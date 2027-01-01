@@ -477,7 +477,10 @@ def run(exe: Path):
         try:
             revision = 0
             history = set()
-            for start in [True, False]:
+            # On Windows a fresh WebView2 shell must finish its first navigation
+            # even when restoring an existing profile immediately on startup.
+            for launch in range(3 if IS_WINDOWS else 2):
+                start = launch == 0
                 command = [str(exe)]
                 process = subprocess.Popen(command, env=dict(os.environ, GARGANTUA_HOME=folder),
                                            stdout=sys.stdout, stderr=sys.stderr)

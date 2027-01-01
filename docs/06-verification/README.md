@@ -67,7 +67,7 @@
 
 ## PC の共通 UI
 
-[PC 版 UI の共通化規約](../02-bridges/03-ui/README.md#pc-版-ui-の共通化規約)に沿って、変更した画面とその遷移先を検査します。macOS の `make quality` は署名済みのアプリに含まれる UI ライブラリ、WebKit と CEF を使います。Linux では `desktop/tests/linux-session.sh` から `desktop/tests/shared_ui.py` を実行し、通常のデスクトップと隔離した X11 で検査します。Windows CI の `desktop/tests/smoke.py` は起動したウィンドウのアドレス欄と CEF の親 HWND を画面の倍率に合わせて検査します。アドレス欄から設定一覧、ブックマーク、エージェントハーネス、プロフィール、ブラウザへ移動し、閲覧面が隠れ、閲覧タブの並びと履歴が変わらないことも確認します。拡大率の変更、ボタン操作と IME は Windows 上での手動確認対象です。
+[PC 版 UI の共通化規約](../02-bridges/03-ui/README.md#pc-版-ui-の共通化規約)に沿って、変更した画面とその遷移先を検査します。macOS の `make quality` は署名済みのアプリに含まれる UI ライブラリ、WebKit と CEF を使います。Linux では `desktop/tests/linux-session.sh` から `desktop/tests/shared_ui.py` を実行し、通常のデスクトップと隔離した X11 で検査します。Windows CI の `desktop/tests/smoke.py` は起動したウィンドウのアドレス欄と CEF の親 HWND を画面の倍率に合わせて検査します。初回起動と同じプロフィールでの 2 回の再起動で、アドレス欄と閲覧領域が表示されることを確認します。各回とも、アドレス欄から設定一覧、ブックマーク、エージェントハーネス、プロフィール、ブラウザへ移動し、閲覧面が隠れ、閲覧タブの並びと履歴が変わらないことも確認します。拡大率の変更、ボタン操作と IME は Windows 上での手動確認対象です。
 
 以下は手動確認を含む受け入れ条件です。変更した部品は標準配置と、HTML・CSS で配置や表示条件を変えた状態で比較します。
 
