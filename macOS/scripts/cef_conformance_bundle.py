@@ -62,6 +62,8 @@ def sign(path: pathlib.Path, entitlements: pathlib.Path = None) -> None:
     ]
     if path.name == "gargantua-core":
         command.extend(("--identifier", "org.gargantua.browser.core"))
+    elif path.name == "libgargantua_ui.dylib":
+        command.extend(("--identifier", "org.gargantua.browser.ui"))
     if entitlements is not None:
         command.extend(("--entitlements", str(entitlements)))
     command.append(str(path))
@@ -85,6 +87,8 @@ def assemble_app(
         run((ROOT / "scripts/build-rust.sh", app, "debug", architecture),
             env=dict(os.environ, SKIP_CODESIGN="1"), text=True, capture_output=True)
         sign(core)
+        sign(contents / "Frameworks/libgargantua_ui.dylib")
+        sign(contents / "SharedSupport/bin/gargantua-design")
         ditto(ROOT / "Sources/GargantuaApp/Resources/Gargantua.icns",
               contents / "Resources/Gargantua.icns")
         ditto(ROOT / "Sources/GargantuaApp/Resources/DefaultDashboard",

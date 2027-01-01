@@ -291,6 +291,12 @@ impl Browser {
             }
             "window.close" => return Ok(Reply::effect(Effect::Close)),
             "tab.open" => self.open_tab(owner, p["url"].as_str(), key)?,
+            "files.openTab" => {
+                // The OS picker path stays in its owning host. Only an
+                // empty browser tab is created in the shared session.
+                allowed(p.as_object().is_some_and(|v| v.is_empty()))?;
+                self.open_tab(owner, None, key)?
+            }
             "harness.open" => {
                 allowed(
                     !self.profile(owner)?.is_ephemeral
@@ -353,6 +359,7 @@ impl Browser {
             | "session.media.consume"
             | "tab.close"
             | "tab.select"
+            | "tab.reorder"
             | "session.bind"
             | "session.begin"
             | "session.event"
@@ -470,6 +477,38 @@ mod tests {
                     )
                     .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn directory_picker_allocates_a_blank_tab_without_a_path_in_the_core() {
+        let mut browser = Browser::open(None).unwrap();
+        let owner = browser.first().unwrap();
+        let private = browser.create("Private", true, Uuid::new_v4()).unwrap();
+        for profile in [owner, private] {
+            let page = browser
+                .open_tab(profile, Some("https://example.org/"), Uuid::new_v4())
+                .unwrap();
+            let before = browser.window(profile).unwrap();
+            assert!(
+                browser
+                    .dispatch(profile, request("files.openTab", json!({"path":"/secret"})))
+                    .is_err()
+            );
+            let tab = browser
+                .dispatch(profile, request("files.openTab", json!({})))
+                .unwrap()
+                .data;
+            assert_ne!(tab["id"], page["id"]);
+            assert!(tab["url"].is_null());
+            let after = browser.window(profile).unwrap();
+            let tabs = after["tabs"].as_array().unwrap();
+            assert_eq!(tabs.len(), before["tabs"].as_array().unwrap().len() + 1);
+            assert!(
+                tabs.iter()
+                    .any(|item| item["id"] == page["id"] && item["url"] == page["url"])
+            );
+            assert!(!after.to_string().contains("/secret"));
         }
     }
 

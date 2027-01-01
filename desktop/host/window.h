@@ -1,6 +1,7 @@
 #pragma once
 
 #include "connection.h"
+#include "settings_document.h"
 #include "include/cef_menu_model.h"
 #include "include/cef_menu_model_delegate.h"
 #include "include/cef_request_context.h"
@@ -13,9 +14,11 @@
 #include "include/views/cef_window_delegate.h"
 
 #include <set>
+#include <vector>
 
 namespace gargantua {
 template<typename T> using Ref = CefRefPtr<T>;
+class CommonUI;
 class Page;
 class AgentTab;
 void OpenWindow(const std::shared_ptr<Connection>& connection);
@@ -46,13 +49,49 @@ class Window final : public CefWindowDelegate,
   void Fullscreen(bool enabled);
   void Permission(const std::string& prompt, std::function<void(bool)> answer);
   bool Exiting() const { return closing_; }
-  bool CanPrompt(const std::string& id) const {
-    return Active(id) && window_ && window_->IsActive() && !window_->IsMinimized();
-  }
+  bool CanPrompt(const std::string& id) const;
   void ConfirmExit(std::function<void(bool)> answer);
   bool Active(const std::string& id) const;
   std::shared_ptr<Connection> connection;
  private:
+  friend class CommonUI;
+  friend class Page;
+  void DesktopAction(Dict event);
+  void PublishDesktop(bool sync_address = false);
+  Dict ProfileMenu() const;
+  void ActivateFallback();
+  std::unique_ptr<CommonUI> common_;
+  bool showing_settings_ = false;
+  bool settings_open_ = false;
+  // These routes never allocate a browser tab or enter the profile's history.
+  struct SettingsItem {
+    enum class Role { Action, Link, Toggle, Separator };
+    std::string title;
+    std::function<void()> run;
+    std::string detail;
+    Role role = Role::Action;
+    bool active = false;
+  };
+  struct Management {
+    std::vector<int> history;
+    size_t position = 0;
+    int page() const { return position ? history[position - 1] : 0; }
+    std::unique_ptr<SettingsDocument> document;
+    uint64_t revision = 0;
+    int rendered_page = 0;
+    Dict list_state;
+    std::string rule_target;
+    std::shared_ptr<AgentTab> providers;
+  } management_;
+  void OpenSettings(int command = 0);
+  bool SettingsAddress(const std::string& address);
+  void SettingsStep(bool forward);
+  bool ManagingProviders() const;
+  void RenderManagement();
+  std::vector<SettingsItem> ManagementItems(int command, bool embedded);
+  void DescribeManagement(SettingsDocument& doc, int command);
+  void ClearManagement();
+  bool quitting_ = false;
   void Notify(const std::string& message);
   void Apply(Dict state);
   void Select(const std::string& id);
@@ -60,7 +99,7 @@ class Window final : public CefWindowDelegate,
   void ShowContent();
   friend class AgentTab;
   bool AgentSelected() const;
-  void OpenAgents(bool settings = false);
+  void OpenAgents(bool settings = false, std::string provider = {});
   void AskProvider(const std::string& question, std::function<void(bool)> answer);
   void AskProviderValue(const std::string& field, const std::string& label, const std::string& value);
   void AskExecutable(const std::string& path);
@@ -74,12 +113,19 @@ class Window final : public CefWindowDelegate,
   bool agent_ready_ = false;
   bool agent_opening_ = false;
   void VisitLocal(const std::string& path, const std::string& cache = {});
+  // tab ID -> native path and isolated view cache until the session binds.
+  std::map<std::string, std::pair<std::string, std::string>> pending_folders_;
   void ShowLocal(Ref<Page> page);
   void ReadLocal(Ref<Page> page);
+  void DesktopLocalAction(Ref<Page> page, const std::string& operation, const std::string& path);
   void LocalAction(const std::string& id, uint64_t revision, int command, const std::string& path);
   void RemoveLocalView(Ref<Page> page);
   void SyncHome(Dict cloud);
   Ref<CefBrowserView> custom_home_;
+  Ref<CefBrowser> desktop_home_;
+  std::string home_slot_;
+  uint64_t home_generation_ = 0;
+  size_t home_children_ = 0;
   Ref<CefRequestContext> home_context_;
   Ref<CefRequestContext> files_context_;
   bool files_ready_ = false;
@@ -114,6 +160,7 @@ class Window final : public CefWindowDelegate,
   bool closing_ = false;
   bool forced_ = false;
   std::string provider_field_;
+  std::weak_ptr<AgentTab> provider_editor_;
   int editing_ = 0;
   uint64_t prompt_generation_ = 0;
   std::function<void(bool)> permission_;

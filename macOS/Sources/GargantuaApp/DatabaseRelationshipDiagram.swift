@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The profile schema has one widely referenced table. Keep its key in the
 /// middle and reserve the outer margins for self-references and sibling links.
-private struct DiagramLayout {
+struct DiagramLayout {
     static let cardWidth: CGFloat = 190
     static let headerHeight: CGFloat = 27
     static let rowHeight: CGFloat = 19
@@ -30,6 +30,27 @@ private struct DiagramLayout {
     let nodes: [Node]
     let size: CGSize
     let hubID: String?
+
+    struct Connector {
+        let start: CGPoint
+        let end: CGPoint
+        let sameSide: Bool
+        let sourceRight: Bool
+        let targetRight: Bool
+    }
+
+    func connectors(_ key: SQLiteForeignKeySummary) -> [Connector] {
+        guard let source = nodes.first(where: { $0.id == key.sourceTableID }),
+              let target = nodes.first(where: { $0.id == key.targetTableID }) else { return [] }
+        let sameSide = source.origin.x == target.origin.x
+        let right = sameSide ? source.origin.x > size.width / 2 : source.origin.x < target.origin.x
+        let targetRight = sameSide ? right : !right
+        return key.columns.compactMap { pair in
+            guard let start = source.anchor(column: pair.source, right: right),
+                  let end = target.anchor(column: pair.target, right: targetRight) else { return nil }
+            return Connector(start: start, end: end, sameSide: sameSide, sourceRight: right, targetRight: targetRight)
+        }
+    }
 
     init(overview: ProfileDatabaseOverview, allColumns: Bool) {
         let keys = overview.foreignKeys
@@ -213,15 +234,11 @@ struct DatabaseRelationshipDiagram: View {
     private func draw(
         _ key: SQLiteForeignKeySummary, in layout: DiagramLayout, context: inout GraphicsContext, highlighted: Bool
     ) {
-        guard let source = layout.nodes.first(where: { $0.id == key.sourceTableID }),
-              let target = layout.nodes.first(where: { $0.id == key.targetTableID }) else { return }
-        let sameSide = source.origin.x == target.origin.x
-        let fromRight = sameSide ? source.origin.x > layout.size.width / 2 : source.origin.x < target.origin.x
-        let toRight = sameSide ? fromRight : !fromRight
-        let color: Color = sameSide ? .teal : .blue
-        for pair in key.columns {
-            guard let start = source.anchor(column: pair.source, right: fromRight),
-                  let end = target.anchor(column: pair.target, right: toRight) else { continue }
+        for line in layout.connectors(key) {
+            let (start, end) = (line.start, line.end)
+            let (fromRight, toRight) = (line.sourceRight, line.targetRight)
+            let sameSide = line.sameSide
+            let color: Color = sameSide ? .teal : .blue
             var path = Path()
             path.move(to: start)
             if sameSide {

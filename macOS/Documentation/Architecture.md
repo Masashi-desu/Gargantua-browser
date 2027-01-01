@@ -1,7 +1,7 @@
 # Gargantua アーキテクチャ
 
 状態: Accepted（未実装部分は [Roadmap.md](Roadmap.md) に記載）
-最終更新 2026-12-27
+最終更新 2027-01-01
 
 共通コアと各 OS の配置は [ADR-0006](ADR-0006-rust-core-and-native-hosts.md) に従います。以下は macOS 固有の画面とプラットフォームサービスを中心に説明します。
 
@@ -22,7 +22,9 @@ Gargantua は、WebKit と Chromium をプロフィール／タブ単位で選�
 ## 2. レイヤー
 
 ```text
-macOS UI (SwiftUI App lifecycle + AppKit bridges)
+macOS UI (Tauri + Swift / AppKit)
+  ├─ desktop/ui → 外枠・エージェント・ディレクトリ・設定の共通 HTML / CSS
+  ├─ DesktopUI → アドレス入力・表示面の配置・ネイティブの確認
   ├─ GargantuaCore / GargantuaData → GargantuaBridge
   │    └─ gargantua-core (専用パイプ)
   │         ├─ runtime → domain / contracts
@@ -43,6 +45,7 @@ macOS UI (SwiftUI App lifecycle + AppKit bridges)
 
 | ターゲット | 所有するもの | 所有しないもの |
 |---|---|---|
+| `desktop/ui` | PC 共通の画面構成、デザインの読み込み・検査、画面ごとの操作の検査 | Web サイトの閲覧セッション、OS の秘密情報 |
 | `GargantuaBridge` | 専用パイプ、署名検証、要求 ID と失効、iOS の C ABI | UI、サイトデータ |
 | `GargantuaCore` | Swift の値型、状態取得、コマンド、セッション接続 | `NSView`、Cookie DB、CEF handle、SQLite handle |
 | `GargantuaEngine` | adapter protocol、engine session、capability、engine event | profile routing、永続化、権限判断 |
@@ -55,15 +58,11 @@ macOS UI (SwiftUI App lifecycle + AppKit bridges)
 
 ## 3. macOS UI
 
-アプリ lifecycle と宣言的な chrome（toolbar、tab strip、profile chooser、settings）は SwiftUI を使う。実ブラウザ surface、first-responder、menu、drag-and-drop、複数 window、CEF の native bridge は AppKit を使う。Apple は `NSHostingView` を AppKit view hierarchy に SwiftUI を載せる bridge として提供しているため、この混成は公開 API 上の通常構成である（[NSHostingView](https://developer.apple.com/documentation/swiftui/nshostingview)）。
+標準の外枠と内部画面は [PC 版 UI の共通化規約](../../docs/02-bridges/03-ui/README.md#pc-版-ui-の共通化規約)に従う。[GargantuaMain](../Sources/GargantuaApp/GargantuaApp.swift) は [DesktopUI](../Sources/GargantuaApp/DesktopUI.swift) を通じて Tauri を起動し、共通の HTML と CSS を WKWebView に表示する。タブやナビゲーションは Controls、エージェント・ディレクトリ・設定と各管理ページは Content に属する。管理項目の追加には既存の Settings WebView と [DesktopSettings](../Sources/GargantuaApp/DesktopSettings.swift) を使う。
 
-`BrowserSurfaceView` は SwiftUI から見える単一 abstraction だが、内部では次を切り替える。
+Swift / AppKit 側はプロフィール選択、アドレス入力と IME、ネイティブビューの配置、Overlay に出すメニューや保護された確認を担当する。アドレス欄を含む表示領域は、共通 UI が計測して Rust が検査した位置と寸法に合わせる。従来の SwiftUI による外枠は `GARGANTUA_UI=native` または `--native-ui` を指定した場合や、共通 UI を読み込めない場合に使う。
 
-- WebKit: `NSViewRepresentable` が `WKWebView` を所有する。
-- CEF 初期 bridge: Objective-C++ wrapper が返す `NSView` または開発用 placeholder。
-- CEF 分離後: engine host の off-screen rendering を `IOSurface` / Metal view に合成し、入力 event を IPC で戻す。
-
-SwiftUI の view identity を tab identity と混同しない。tab actor が engine session handle を所有し、view の再生成だけで navigation context を破棄しない。
+閲覧タブの [EngineContentView](../Sources/GargantuaApp/EngineContentView.swift) は、WebKit または CEF のセッションが所有する [ネイティブビュー](../Sources/GargantuaEngine/MacEngineSurface.swift)を表示する。タブの ID とビューの寿命を分け、レイアウトの変更やビューの再生成だけで閲覧セッションを破棄しない。[表示面の仕様](../../docs/02-bridges/05-surface/README.md)に現在の方式と将来の選択肢を示す。
 
 ## 4. Browser Core
 

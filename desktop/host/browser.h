@@ -11,6 +11,8 @@ bool WebURL(const std::string& url);
 // Position zero is the original web page. Local state never enters session events.
 struct LocalFiles {
   std::vector<std::string> paths;
+  Dict desktop;
+  std::map<std::string, std::string> targets;
   size_t position = 0;
   std::string title, parent;
   bool file = false;
@@ -23,7 +25,7 @@ struct LocalFiles {
 
 class Page final : public CefClient, public CefBrowserViewDelegate, public CefLifeSpanHandler,
                    public CefRequestHandler, public CefDisplayHandler, public CefLoadHandler,
-                   public CefPermissionHandler, public CefDownloadHandler, public CefJSDialogHandler {
+                   public CefInputHandler, public CefPermissionHandler, public CefDownloadHandler, public CefJSDialogHandler {
  public:
   Page(Ref<Window> window, Dict binding);
   void Create(const std::string& initial, Ref<CefRequestContext> context, bool restoring, Dict preferences);
@@ -45,6 +47,9 @@ class Page final : public CefClient, public CefBrowserViewDelegate, public CefLi
   bool back = false;
   bool forward = false;
 
+  Ref<CefInputHandler> GetInputHandler() override { return this; }
+  bool OnPreKeyboardEvent(Ref<CefBrowser>, const CefKeyboardInputEvent&,
+                          const CefInputEventContext&, bool*) override;
   Ref<CefJSDialogHandler> GetJSDialogHandler() override { return this; }
   bool OnBeforeUnloadDialog(Ref<CefBrowser>, const CefString&, bool, Ref<CefJSDialogCallback>) override;
   Ref<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }

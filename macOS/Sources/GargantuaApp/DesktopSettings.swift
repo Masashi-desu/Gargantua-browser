@@ -1,0 +1,290 @@
+import AppKit
+import GargantuaCore
+import GargantuaData
+import GargantuaFiles
+import GargantuaRuntime
+import GargantuaSync
+import UniformTypeIdentifiers
+
+/// State scoped to the selected profile and settings page. Durable writes
+/// always go through the same services as the platform's other entry points.
+@MainActor
+final class DesktopSettings {
+    unowned let model: BrowserAppModel
+    let prompts: DesktopProtectedSheets
+    let changed: @MainActor () -> Void
+    private var page: InternalSettingsPage?
+    private var profileID: ProfileID?
+    private var task: Task<Void, Never>?
+    private var services: DesktopServiceSettings?
+    private(set) var database: ProfileDatabaseOverview?
+    private(set) var sources: [ProfileDashboardSource] = []
+    private(set) var dashboards: URL?
+    private(set) var assets: URL?
+    private(set) var status = ""
+    var bookmarkRoot = BookmarkRoot.bar
+    var bookmarkFolder: BookmarkID?
+    var bookmarkEditor: (item: BookmarkID?, folder: Bool)?
+    var historyLimit = 100
+    var downloadLimit = 100
+    var selectedTable: String?
+    var databaseDiagram = true
+    var showAllColumns = false
+    var diagramScale = 90
+    var extensionEngines: [String: RenderingEngineID] = [:]
+
+    init(model: BrowserAppModel, prompts: DesktopProtectedSheets, changed: @escaping @MainActor () -> Void) {
+        self.model = model
+        self.prompts = prompts
+        self.changed = changed
+    }
+
+    func activate(_ next: InternalSettingsPage?) {
+        guard page != next || profileID != model.activeProfileID else { return }
+        task?.cancel()
+        profileID = model.activeProfileID
+        page = next
+        bookmarkRoot = .bar
+        bookmarkFolder = nil
+        bookmarkEditor = nil
+        historyLimit = 100
+        downloadLimit = 100
+        extensionEngines.removeAll()
+        selectedTable = nil
+        databaseDiagram = true
+        showAllColumns = false
+        diagramScale = 90
+        status = ""
+        database = nil
+        sources = []
+        dashboards = nil
+        assets = nil
+        services?.stop()
+        services = nil
+        prompts.close()
+        reload()
+    }
+
+    func reload() {
+        guard let profileID, let page else { return }
+        task?.cancel()
+        switch page {
+        case .sync, .providers:
+            services?.refresh()
+            return
+        case .database, .launcher, .extensions, .workspace:
+            status = "読み込み中…"
+        default: return
+        }
+        task = Task { [weak self, model] in
+            do {
+                switch page {
+                case .database:
+                    let overview = try await model.databaseOverview(profileID: profileID)
+                    try Task.checkCancellation()
+                    self?.database = overview
+                case .launcher:
+                    let root = await model.dashboardsRoot(profileID: profileID)
+                    let assets = await model.launcherAssetRoot(profileID: profileID)
+                    let sources = try await model.dashboardSources(profileID: profileID)
+                    try Task.checkCancellation()
+                    self?.dashboards = root
+                    self?.assets = assets
+                    self?.sources = sources
+                case .extensions, .workspace:
+                    await model.refreshProfileIntegrations()
+                default: return
+                }
+                guard !Task.isCancelled else { return }
+                self?.status = ""
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.status = error.localizedDescription
+            }
+            self?.changed()
+        }
+    }
+
+    func document(_ page: InternalSettingsPage, profile: BrowserProfile) -> DesktopSettingsDocument {
+        let doc = DesktopSettingsDocument(page: page.rawValue, summary: profile.displayName(in: model.profiles))
+        if !status.isEmpty {
+            doc.group("status", status, icon: "recovery")
+        }
+        switch page {
+        case .profile: identity(doc, profile)
+        case .design: design(doc, profile)
+        case .browser: browser(doc, profile)
+        case .permissions: permissions(doc, profile)
+        case .launcher: launcher(doc, profile)
+        case .bookmarks: bookmarks(doc, profile)
+        case .activity: activity(doc, profile)
+        case .database: databaseSettings(doc)
+        case .workspace: workspace(doc)
+        case .extensions: extensions(doc, profile)
+        case .files: files(doc)
+        case .routing: routing(doc, profile)
+        case .automation: automation(doc)
+        case .sync, .providers:
+            guard let cloud = model.cloud else {
+                doc.group("unavailable", "接続の準備中です")
+                return doc
+            }
+            if services == nil {
+                services = DesktopServiceSettings(cloud: cloud, profile: profile.id, prompts: prompts,
+                                                  provider: page == .providers ? model.providerSelection : nil, notify: changed)
+                services?.refresh()
+            }
+            if page == .sync {
+                services?.syncSettings(doc, profiles: model.profiles) { [model] id, url in
+                    await model.openSharedTab(id, url: url)
+                }
+            } else {
+                services?.providerSettings(doc, workspace: model.agentTab) { [model] provider in
+                    model.providerSelection = provider
+                    model.openAgentTab()
+                    model.agentTab?.selectProvider(provider)
+                }
+            }
+        }
+        return doc
+    }
+
+    private func identity(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
+        doc.group("identity", "プロフィール", icon: "profile")
+        doc.row("名前", controls: [doc.text("名前を保存", profile.name) { [model] value in
+            await model.renameActiveProfile(to: value)
+        }])
+        let avatar = profile.appearance.avatar
+        doc.row("アバター", controls: [
+            doc.form("色を使う", [doc.input("色", avatar.colorHex, kind: "color")]) { [model] in
+                await model.setActiveProfileAvatarColor($0[0])
+            },
+            doc.button(avatar.kind == .image ? "画像を変更…" : "画像を選択…", kind: "secure") { [model] in
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [.image]
+                guard panel.runModal() == .OK, let url = panel.url,
+                      model.activeProfileID == profile.id else { return }
+                await model.setActiveProfileAvatarImage(from: url)
+            }
+        ])
+        doc.group("profiles", "プロフィールを切り替える", icon: "profile")
+        for candidate in model.profiles where !candidate.isEphemeral {
+            let active = profile.id == candidate.id
+            doc.row(candidate.displayName(in: model.profiles), key: candidate.id.description, controls: [
+                doc.button(active ? "使用中" : "開く", enabled: !active) { [model] in
+                    try await model.activateProfile(candidate.id, offerIfUnavailable: true)
+                }
+            ])
+        }
+        let engines = model.availableEngines
+        let options = engines.map { ($0.id.rawValue, $0.displayName) }
+        let preferred = engines.first(where: { $0.id == profile.preferredEngine }) ?? engines.first
+        if let preferred {
+            doc.row("新しいプロフィール", controls: [
+                doc.form("作成", [doc.input("名前"), doc.input("閲覧エンジン", preferred.id.rawValue, options: options)]) { [model] fields in
+                    let name = fields[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty, let engine = engines.first(where: { $0.id.rawValue == fields[1] }) else { return }
+                    await model.createProfile(name: name, engineID: engine.id)
+                }
+            ])
+        }
+        doc.row("プライベート閲覧", controls: [
+            doc.button("プライベートで開く") { [model] in await model.newPrivateTab() }
+        ])
+        doc.group("removeProfile", "プロフィールの削除")
+        doc.row(profile.name, "この端末に保存されたプロフィールのデータが削除されます。", controls: [
+            doc.button("削除", kind: "danger", confirm: "「\(profile.name)」とこの端末のデータを削除しますか？") { [model] in
+                await model.deleteActiveProfile()
+            }
+        ])
+    }
+
+    private func design(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
+        doc.group("theme", "プロフィールのテーマ", "ライト・ナイトの配色とHTML/CSSは「設定」一覧で編集できます。", icon: "palette")
+        let palettes = BrowserThemePalette.presets + [.blackHole]
+        let colors = BrowserThemeColors(profile: profile).hexColors
+        let selected = profile.appearance.theme.identifier
+        var options = palettes.map { ($0.id, $0.name) }
+        if !palettes.contains(where: { $0.id == selected }) { options.append((selected, "カスタム")) }
+        doc.row("テーマ", controls: [doc.select("テーマ", selected, options) { [model] id in
+            if let item = palettes.first(where: { $0.id == id }) {
+                await model.setActiveProfileTheme(identifier: item.id, colors: item.colors)
+            }
+        }])
+        let inputs = colors.enumerated().map { doc.input("テーマ色 \($0.offset + 1)", $0.element, kind: "color") }
+        doc.row("カスタム", controls: [doc.form("保存", inputs) { [model] in
+            await model.setActiveProfileTheme(identifier: "custom", colors: $0)
+        }])
+    }
+
+    private func browser(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
+        let engines = model.availableEngines
+        doc.group("engine", "新しいタブ", "タブごとに後から閲覧エンジンを切り替えられます。", icon: "browser")
+        var options = engines.map { ($0.id.rawValue, $0.displayName) }
+        if !engines.contains(where: { $0.id == profile.preferredEngine }) {
+            options.insert((profile.preferredEngine.rawValue, "利用できません"), at: 0)
+        }
+        doc.row("既定の閲覧エンジン", controls: [
+            doc.select("閲覧エンジン", profile.preferredEngine.rawValue, options) { [model] id in
+                if let engine = engines.first(where: { $0.id.rawValue == id }) {
+                    await model.setPreferredEngine(engine.id)
+                }
+            }
+        ])
+        let webKit = profile.browserSettings.webKit
+        let chrome = profile.browserSettings.chrome
+        func option(_ key: BrowserAppModel.ProfileBrowserSetting, _ title: String, _ enabled: Bool) {
+            doc.row(title, controls: [doc.toggle(title, enabled) { [model] in
+                await model.setProfileBrowserSetting(key, enabled: $0)
+            }])
+        }
+        for engine in engines {
+            doc.group(engine.id.rawValue, engine.displayName, "変更すると対象のタブを再読み込みします。", icon: "browser")
+            if engine.id == .webkit {
+                option(.webKitJavaScript, "JavaScript", webKit.javaScriptEnabled)
+                option(.webKitLinkPreviews, "リンクのプレビュー", webKit.linkPreviewsEnabled)
+                option(.webKitMediaAutoplay, "メディアの自動再生", webKit.mediaAutoplayEnabled)
+                option(.webKitDeveloperTools, "開発者ツール", webKit.developerToolsEnabled)
+                if engine.capabilities.contains(.webKitExtensionLoading) {
+                    option(.webKitExtensions, "拡張機能", webKit.extensionsEnabled)
+                }
+            } else if engine.id == .chromium {
+                option(.chromeJavaScript, "JavaScript", chrome.javaScriptEnabled)
+                option(.chromeImages, "画像の読み込み", chrome.imagesEnabled)
+                option(.chromeLocalStorage, "ローカルストレージ", chrome.localStorageEnabled)
+                option(.chromeDeveloperTools, "開発者ツール", chrome.developerToolsEnabled)
+                if engine.capabilities.contains(.chromiumExtensionLoading) {
+                    option(.chromeExtensions, "拡張機能", chrome.extensionsEnabled)
+                }
+            }
+        }
+    }
+
+    private func files(_ doc: DesktopSettingsDocument) {
+        let key = LocalFileBrowser.hiddenFilesKey
+        doc.summary = "すべてのプロフィールに適用されます。"
+        doc.group("directory", "フォルダの表示", icon: "directory")
+        doc.row("隠しファイル", controls: [
+            doc.toggle("隠しファイルを表示", UserDefaults.standard.bool(forKey: key)) { enabled in
+                UserDefaults.standard.set(enabled, forKey: key)
+            }
+        ])
+    }
+
+    private func automation(_ doc: DesktopSettingsDocument) {
+        doc.summary = "この端末のすべてのプロフィールで共通の接続先です。"
+        doc.group("connection", "ローカルAPI", "ローカル接続に限定し、Bearer認証とスコープごとの権限を確認します。")
+        doc.row("エンドポイント", model.automationEndpoint ?? "準備中")
+        var controls: [DesktopSettingsDocument.Control] = []
+        if let path = model.automationTokenFile {
+            controls.append(doc.button("コマンドをコピー") {
+                let quoted = path.replacingOccurrences(of: "'", with: "'\\''")
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("gargantua --token-file '\(quoted)' server status", forType: .string)
+            })
+        }
+        doc.row("CLI · フル権限", model.automationTokenFile ?? "未作成", controls: controls)
+        doc.row("MCP · 読み取り専用", model.mcpTokenFile ?? "未作成")
+        doc.row("WebSocket", "同じローカルAPIで双方向通信を利用できます。")
+    }
+}

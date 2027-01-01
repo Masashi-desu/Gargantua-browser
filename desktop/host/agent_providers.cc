@@ -74,6 +74,7 @@ void AgentTab::ClearWorkspace() {
   default_model_.clear();
   model_filter_.clear();
   connection_filter_.clear();
+  adding_connection_ = false;
   show_models_ = false;
 }
 
@@ -216,6 +217,132 @@ void AgentTab::PollSetup(const std::string& key, const std::string& ticket, bool
   }, setup_operation_ == "check" ? 90 : 300);
 }
 
+Dict AgentTab::SettingLink(SettingsDocument& doc, const std::string& title, Link link, const std::string& kind) {
+  bool enabled = !busy_ || link.command == "cancel";
+  return doc.Button(title, [self = shared_from_this(), link] { self->Follow(link); }, kind, {}, enabled);
+}
+
+void AgentTab::DescribeProviders(SettingsDocument& doc) {
+  doc.Group("harness", "ハーネス", "この PC のすべてのプロフィールで共通です。", "agent");
+  SettingsDocument::Options choices;
+  for (const auto* key : providers) choices.emplace_back(key, Name(key));
+  doc.Row("使用するハーネス", {}, {
+    doc.Select("ハーネス", provider_, choices, [this](const auto& key) { SwitchProvider(key); }, !busy_),
+    SettingLink(doc, "再確認", {"reload"}, "link")
+  });
+  auto item = statuses_[provider_];
+  if (busy_) {
+    if (setup_operation_ == "login")
+      doc.Row("ログインを完了してください。", {}, {SettingLink(doc, "キャンセル", {"cancel"})});
+    else doc.Row(setup_operation_ == "install" ? "インストール中…" : setup_operation_ == "update" ? "更新中…" : "確認中…");
+  } else {
+    const auto issue = error_.empty() ? Failure(Text(item, "error")) : error_;
+    if (!issue.empty()) doc.Row(issue);
+    if (!notice_.empty()) doc.Row(notice_);
+  }
+  if (!item) return;
+  auto info = Summary(item);
+  if (!Text(item, "version").empty()) info += " · v" + Text(item, "version");
+  if (!OpenCode() && item->GetBool("signedIn") && !Text(item, "accountLabel").empty())
+    info += " · " + Text(item, "accountLabel");
+  const bool enabled = item->GetBool("enabled");
+  doc.Row(ProviderName(), info, {
+    doc.Toggle("この PC で使用", enabled, [this] { Follow({"toggle"}); }, {}, !busy_)
+  });
+  if (!enabled) {
+    doc.Row("有効にすると、この PC のモデルと会話を利用できます。");
+    return;
+  }
+  const bool can_select = !OpenCode() || item->GetList("models");
+  if (!can_select) show_models_ = false;
+  if (show_models_) {
+    doc.Row("モデルと会話", {}, {SettingLink(doc, "セットアップに戻る", {"overview"}, "link")});
+    DescribeModels(doc, item);
+    return;
+  }
+  std::vector<Dict> setup;
+  if (can_select) setup.push_back(SettingLink(doc, "モデルと会話", {"models"}, "link"));
+  if (item->GetBool("canInstall")) {
+    setup.push_back(SettingLink(doc, "インストール…", {"install"}, "secure"));
+  } else if (!Text(item, "path").empty()) {
+    const bool signed_in = item->GetBool("signedIn");
+    if (OpenCode() ? item->GetList("models") != nullptr :
+        (Text(item, "error").empty() && (signed_in || item->GetType("signedIn") != VTYPE_BOOL)))
+      setup.push_back(SettingLink(doc, "チャットを開く", {"chat"}, "link"));
+    if (!OpenCode()) setup.push_back(SettingLink(doc, signed_in ? "再ログイン…" : "ログイン…", {"login"}, "secure"));
+    setup.push_back(SettingLink(doc, "アップデート…", {"update"}, "secure"));
+  }
+  setup.push_back(SettingLink(doc, "公式のセットアップ手順", {"guide"}, "link"));
+  doc.Row("セットアップ", {}, std::move(setup));
+
+  const auto custom = Text(item, "executable");
+  std::vector<Dict> paths;
+  paths.push_back(doc.Input("設定", custom, "信頼できる CLI の絶対パス", [this](const std::string& path) {
+    if (path.empty()) return;
+    owner_->AskProvider(ProviderName() + " で次の実行ファイルを使用しますか？\n" + path,
+                        [weak = weak_from_this(), path](bool ok) {
+      if (auto self = weak.lock(); self && ok) self->SetExecutable(path);
+    });
+  }, false, !busy_));
+  if (!custom.empty()) paths.push_back(SettingLink(doc, "自動検出に戻す", {"auto"}, "secure"));
+  doc.Row("実行ファイル", Text(item, "path"), std::move(paths));
+  if (!Text(item, "config").empty()) doc.Row("設定フォルダ", Text(item, "config"));
+  if (owner_->agents_ && owner_->agents_->provider_ == provider_) DescribeProjects(doc);
+  if (OpenCode() && !Text(item, "path").empty()) DescribeConnections(doc, item);
+}
+
+void AgentTab::DescribeProjects(SettingsDocument& doc) {
+  auto chat = owner_->agents_;
+  const bool ready = !busy_ && !chat->busy_ && chat->approval_.empty();
+  doc.Group("projects", "プロジェクトと会話", chat->error_, "conversation");
+  doc.Row("プロジェクトを追加", {}, {
+    doc.Input("追加", {}, "フォルダの絶対パス", [this, chat](const std::string& path) {
+      if (path.empty() || owner_->agents_ != chat || chat->busy_) return;
+      owner_->AskProvider(ProviderName() + " でこのフォルダを使用しますか？\n" + path,
+                          [this, chat, path](bool ok) {
+        if (ok && owner_->agents_ == chat) {
+          chat->Add(path);
+          owner_->OpenAgents(false, provider_);
+        }
+      });
+    }, false, ready)
+  });
+  doc.Row("表示設定の範囲", "非表示にしてもアクセス権は変わりません。", {
+    doc.Toggle("全プロフィールで共通", chat->shared_, [chat] {
+      auto options = Object();
+      options->SetBool("shared", !chat->shared_);
+      chat->Settings(options, false);
+    }, {}, ready)
+  });
+  if (!chat->models_.empty()) {
+    SettingsDocument::Options choices = {{"", "既定のモデル"}};
+    for (const auto& model : chat->models_) choices.emplace_back(model.id, model.name);
+    doc.Row("現在の会話", {}, {
+      doc.Select("使用するモデル", chat->selected_model_, choices, [chat, this](const std::string& model) {
+        chat->selected_model_ = model;
+        Display();
+      }, ready && chat->turn_.empty())
+    });
+  }
+  auto visibility = [&](const std::string& key) {
+    const bool hidden = chat->hidden_.contains(key);
+    return doc.Toggle("表示", !hidden, [chat, key, hidden] {
+      auto options = Object();
+      options->SetString("item", key);
+      options->SetBool("hidden", !hidden);
+      chat->Settings(options, false);
+    }, {}, ready);
+  };
+  for (const auto& project : chat->projects_) {
+    doc.Row(project.name, project.location, {visibility(project.id)});
+    for (const auto& session : project.sessions)
+      doc.Row(session.title, project.name, {visibility("s-" + session.id)});
+  }
+  if (!chat->cursor_.empty()) {
+    doc.Row("過去の会話", {}, {doc.Button("さらに読み込む", [chat] { chat->ListProjects(true); }, "link", {}, ready)});
+  }
+}
+
 void AgentTab::ShowProviders() {
   std::string html = R"HTML(<!doctype html><html lang="ja"><meta charset="utf-8">
 <style>
@@ -255,7 +382,9 @@ summary:has(.route):before{content:"▸"}details[open]>summary:has(.route):befor
 .llm-group{margin:0;display:block}.llm-group>a{display:block}
 .choices .llm{position:sticky;top:0}.choices>*{flex-shrink:0}
 article>.llm-group>.llm{position:sticky;top:0}article:has(.staged)>.llm-group>.llm{top:50px}
-</style><main><div class="row"><h1>エージェントハーネス</h1>)HTML";
+</style>)HTML";
+  html += "<main>";
+  html += "<div class=\"row\"><h1>エージェントハーネス</h1>";
   html += LinkTo("再確認", {"reload"}) + "</div><p>この PC のすべてのプロフィールで共通です。</p><section><aside><div class=\"provider-list\">";
   for (const auto* key : providers) {
     const auto item = statuses_[key];
@@ -341,7 +470,8 @@ article>.llm-group>.llm{position:sticky;top:0}article:has(.staged)>.llm-group>.l
   if (!show_models_) html += LinkTo("公式のセットアップ手順 ↗", {"guide"});
   html += "</article></section>";
   html += "<p>有効なエージェントハーネスは「自分の端末」からも使えます。一時共有はファイルのみです。</p>";
-  html += LinkTo("エージェントタブに戻る", {"chat"}) + "</main></html>";
+  html += LinkTo("エージェントタブに戻る", {"chat"});
+  html += "</main></html>";
   Publish(html);
 }
 }  // namespace gargantua

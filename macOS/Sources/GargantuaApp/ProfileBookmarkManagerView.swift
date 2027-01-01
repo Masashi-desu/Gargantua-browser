@@ -65,73 +65,87 @@ struct ProfileBookmarkManagerView: View {
         }
     }
 
+    private var rootPicker: some View {
+        Picker("保存先", selection: $selectedRoot) {
+            ForEach(BookmarkRoot.allCases, id: \.self) { root in
+                Text(root.localizedTitle).tag(root)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(maxWidth: 430)
+    }
+
+    private var bookmarkActions: some View {
+        HStack(spacing: 10) {
+            Menu {
+                Button("新しいブックマーク", systemImage: "bookmark") {
+                    presentNewEditor(isFolder: false)
+                }
+                Button("新しいフォルダ", systemImage: "folder.badge.plus") {
+                    presentNewEditor(isFolder: true)
+                }
+            } label: {
+                Label("追加", systemImage: "plus")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+
+            Button {
+                guard let selectedBookmark else { return }
+                editor = .edit(selectedBookmark)
+            } label: {
+                Image(systemName: "pencil")
+            }
+            .disabled(selectedBookmark == nil)
+            .help("選択した項目を編集")
+            .accessibilityLabel("選択した項目を編集")
+
+            Button {
+                pendingDeletion = selectedBookmark
+            } label: {
+                Image(systemName: "trash")
+            }
+            .disabled(selectedBookmark == nil)
+            .help("選択した項目を削除")
+            .accessibilityLabel("選択した項目を削除")
+
+            Divider().frame(height: 18)
+
+            Button {
+                guard let selectedBookmarkID else { return }
+                Task { await model.moveBookmark(selectedBookmarkID, by: -1) }
+            } label: {
+                Image(systemName: "arrow.up")
+            }
+            .disabled(!canMoveSelected(by: -1))
+            .help("上へ移動")
+            .accessibilityLabel("選択した項目を上へ移動")
+
+            Button {
+                guard let selectedBookmarkID else { return }
+                Task { await model.moveBookmark(selectedBookmarkID, by: 1) }
+            } label: {
+                Image(systemName: "arrow.down")
+            }
+            .disabled(!canMoveSelected(by: 1))
+            .help("下へ移動")
+            .accessibilityLabel("選択した項目を下へ移動")
+        }
+    }
+
     private var manager: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Picker("保存先", selection: $selectedRoot) {
-                    ForEach(BookmarkRoot.allCases, id: \.self) { root in
-                        Text(root.localizedTitle).tag(root)
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    rootPicker
+                    Spacer()
+                    bookmarkActions
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 430)
-
-                Spacer()
-
-                Menu {
-                    Button("新しいブックマーク", systemImage: "bookmark") {
-                        presentNewEditor(isFolder: false)
-                    }
-                    Button("新しいフォルダ", systemImage: "folder.badge.plus") {
-                        presentNewEditor(isFolder: true)
-                    }
-                } label: {
-                    Label("追加", systemImage: "plus")
+                VStack(spacing: 10) {
+                    rootPicker
+                    bookmarkActions
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-
-                Button {
-                    guard let selectedBookmark else { return }
-                    editor = .edit(selectedBookmark)
-                } label: {
-                    Image(systemName: "pencil")
-                }
-                .disabled(selectedBookmark == nil)
-                .help("選択した項目を編集")
-                .accessibilityLabel("選択した項目を編集")
-
-                Button {
-                    pendingDeletion = selectedBookmark
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .disabled(selectedBookmark == nil)
-                .help("選択した項目を削除")
-                .accessibilityLabel("選択した項目を削除")
-
-                Divider().frame(height: 18)
-
-                Button {
-                    guard let selectedBookmarkID else { return }
-                    Task { await model.moveBookmark(selectedBookmarkID, by: -1) }
-                } label: {
-                    Image(systemName: "arrow.up")
-                }
-                .disabled(!canMoveSelected(by: -1))
-                .help("上へ移動")
-                .accessibilityLabel("選択した項目を上へ移動")
-
-                Button {
-                    guard let selectedBookmarkID else { return }
-                    Task { await model.moveBookmark(selectedBookmarkID, by: 1) }
-                } label: {
-                    Image(systemName: "arrow.down")
-                }
-                .disabled(!canMoveSelected(by: 1))
-                .help("下へ移動")
-                .accessibilityLabel("選択した項目を下へ移動")
             }
             .padding(14)
 
@@ -461,7 +475,7 @@ private struct BookmarkEditorView: View {
     }
 }
 
-private extension BookmarkRoot {
+extension BookmarkRoot {
     var localizedTitle: String {
         switch self {
         case .bar: "ブックマークバー"

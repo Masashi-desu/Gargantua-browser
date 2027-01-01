@@ -1,12 +1,12 @@
 # Gargantua Browser
 
-Gargantua は、端末ごとに専用の UI とブラウザエンジンを持つローカルファーストのブラウザです。[Rust コア](core/README.md) がプロフィール、URL 振り分け、タブ、履歴、ブックマーク、ダウンロードの状態、権限の判定を管理します。描画・入力・ファイル選択・秘密情報はプラットフォーム側で扱います。
+Gargantua は、PC とモバイルに対応するローカルファーストのブラウザです。[Rust コア](core/README.md) がプロフィール、URL 振り分け、タブ、履歴、ブックマーク、ダウンロードの状態、権限の判定を管理します。描画・入力・ファイル選択・秘密情報はプラットフォーム側で扱います。
 
 | 端末 | UI とエンジン | コアとの接続 | 開発手順 |
 |---|---|---|---|
-| macOS 14 以降（Apple Silicon / Intel） | SwiftUI / AppKit、WKWebView と Chromium（CEF） | 署名を検証した Rust 子プロセスと専用パイプ | [macOS](macOS/README.md) |
-| Windows x64 / ARM64 | CEF Views、Chromium | Rust 親プロセスとプロフィール別ホスト | [Windows](desktop/README.md#windows) |
-| Linux x86_64 / ARM64 | CEF Views、Chromium | Rust 親プロセスとプロフィール別ホスト | [Linux](desktop/README.md#linux) |
+| macOS 14 以降（Apple Silicon / Intel） | Tauri / WKWebView と AppKit、閲覧は WebKit と Chromium（CEF） | 署名を検証した Rust 子プロセスと専用パイプ | [macOS](macOS/README.md) |
+| Windows x64 / ARM64 | Tauri / WebView2、閲覧は Chromium（CEF） | Rust 親プロセスとプロフィール別ホスト | [Windows](desktop/README.md#windows) |
+| Linux x86_64 / ARM64 | Tauri / WebKitGTK、閲覧は Chromium（CEF） | Rust 親プロセスとプロフィール別ホスト | [Linux](desktop/README.md#linux) |
 | iPhone / iPad、OS 17 以降 | SwiftUI、WKWebView | C ABI で静的リンク | [iOS / iPadOS](iOS/README.md) |
 | Android API 26 以降 | Kotlin、GeckoView | JNI と C ABI | [Android](android/README.md) |
 
@@ -16,7 +16,21 @@ macOS ではタブ単位で両エンジンを切り替えられます。Apple �
 
 開発中の旧 DB の互換変換は行いません。macOS は新しい `~/Library/Application Support/Gargantua-v2` を使用します。旧版のデータはそのまま残ります。新しい DB はスキーマの版と内容を照合し、未知の形式であれば起動を停止します。検証用に `GARGANTUA_HOME` を使う場合は専用の空ディレクトリを用意してください。
 
-プライベートの閲覧記録はメモリ上で扱い、通常の復元対象から除外します。カスタムダッシュボード、ワークスペース、拡張機能の管理、CLI / MCP と自動操作サーバーは macOS 版の機能です。端末ごとの動作範囲と未検証項目は [適合試験](docs/06-verification/README.md) にまとめています。
+プライベートの閲覧記録はメモリ上で扱い、通常の復元対象から除外します。カスタムダッシュボード、ワークスペース、拡張機能の管理、ブラウザ操作用 CLI / MCP と自動操作サーバーは macOS 版の機能です。端末ごとの動作範囲と未検証項目は [適合試験](docs/06-verification/README.md) にまとめています。
+
+## PC の画面をカスタムする
+
+macOS、Windows、Linux の標準画面では、ウィンドウ操作ボタンとアドレス欄が最上段に並び、タブは左側に縦に並びます。一覧の「新しいタブ」の隣から、エージェント、フォルダ、設定をタブで開けます。通常のプロフィール名を押すと、同じ設定タブでプロフィールを切り替えたり作成したりできます。
+
+「設定」→「管理」でブックマークやクラウド同期などを選ぶと、同じ設定タブに[管理ページ](docs/02-bridges/03-ui/README.md#設定タブ内の移動)が開きます。「設定に戻る」で一覧へ戻れます。ツールバーの「戻る」「進む」も使えます。設定一覧と各ページは共通の `settings/layout.html` と `settings/style.css` で[配置や見た目を編集](docs/02-bridges/03-ui/README.md#設定ページの配置と装飾)できます。
+
+「設定」→「配色」で「システム」（初期値）、「ナイトモード」、「ライトモード」を選べます。通常プロフィールごとに表示モードを記憶します。外枠、エージェント、フォルダ、設定に使うアクセント・背景・文字の色をライトとナイトで別々に設定できます。
+
+タブやアドレス欄の配置を変えるときは、通常プロフィールの「設定」→「デザイン」→「編集用フォルダ」を開きます。標準の画面をもとに `shell/layout.html` と `shell/style.css` を編集し、「プレビュー」で確認します。「書き出す」で作成した ZIP はほかのプロフィールや端末でも読み込めます。両方の配色を共有でき、受け取った側の表示モードは変わりません。共通の CSS だけを変更した場合は `.css` 単体でも共有できます。
+
+[カスタマイズの例](desktop/ui/examples/) を「読み込む」から試すこともできます。たとえば [study.css](desktop/ui/examples/study.css) では、幅 960px 以上でタブが縦に並び、狭いときは横に並びます。
+
+[部品一覧・配置の例・デザイン専用 CLI と MCP](docs/02-bridges/03-ui/README.md) は PC 版共通です。表示が崩れたらアプリの「デザイン」メニューで「標準に戻す…」を選びます。
 
 ## ローカルのフォルダとファイルを開く
 
@@ -35,7 +49,7 @@ iPhone・iPad・Android では、メニューの「フォルダを開く」か�
 
 相対パスは表示中のフォルダを基準にします。ファイルの表示中はその親フォルダ、Web ページの表示中は `~` が基準です。一覧の項目は Mac ではダブルクリックまたは Return、Windows・Linux ではクリック、タッチ端末ではタップで開きます。
 
-- **上の階層へ移動**　「戻る」の左にある「↑」で親フォルダに移動します。Mac は ⌘↑、Windows・Linux は Alt+↑ も使えます。下部のパンくずから任意の上位フォルダに移動できます。「戻る」「進む」はタブ内で訪れた順に移動します。
+- **上の階層へ移動**　フォルダ画面の「↑」で親フォルダに移動します。Mac は ⌘↑、Windows・Linux は Alt+↑ も使えます。パンくずから任意の上位フォルダに移動できます。「戻る」「進む」はタブ内で訪れた順に移動します。
 - **隠しファイル**　初期状態では非表示です。ローカル表示中の「設定」から「隠しファイルを表示」を切り替えます。設定は端末ごとに保存され、同じ端末の全プロフィールで共通です。
 - **ファイル操作**　項目を右クリックすると、パスのコピーや既定アプリで開く操作を選べます。Mac では Finder、Windows ではエクスプローラー、Linux ではファイルマネージャーで場所を表示できます。タッチ端末では項目や下部のパスを長押しします。
 
@@ -45,7 +59,7 @@ iPhone・iPad・Android では、メニューの「フォルダを開く」か�
 
 ## クラウド同期
 
-同期は任意です。Mac は「設定 → グローバル → クラウド同期」、iPhone・iPad・Android は「設定 → クラウド同期」、Windows・Linux は `Ctrl+Shift+S` から開きます。iCloud 対応版の Mac・iPhone・iPad では、同期をオンにすると Gargantua の iCloud アプリデータ領域を自動で使います。フォルダの指定は不要です。Mac の Xcode では `Gargantua iCloud Development` スキームを使います。
+同期は任意です。PC は「設定」→「管理」→「クラウド同期」、iPhone・iPad・Android は「設定」→「クラウド同期」から開きます。Windows・Linux では `Ctrl+Shift+S` も使えます。iCloud 対応版の Mac・iPhone・iPad では、同期をオンにすると Gargantua の iCloud アプリデータ領域を自動で使います。フォルダの指定は不要です。Mac の Xcode では `Gargantua iCloud Development` スキームを使います。
 
 1. 管理する PC で同期先と対象項目を確認し、同期をオンにして「QRコードを表示」を選びます。
 2. iPhone・iPad・Android で同じ同期先を選び、同期がオフの状態で「QRコードを読み取る」→「この端末を登録」を選び、同期をオンにします。カメラが使えない場合は PC の登録コードを手入力します。
@@ -72,7 +86,7 @@ Mac・iPhone・iPad では、クラウド同期がオフでも「外部操作（
 
 ## エージェントタブ
 
-**Codex・Grok Build・OpenCode はすべて初期状態でオフです。** 管理 PC の「エージェントハーネス」で使いたいものを有効にし、モデルを指定します。Mac は「設定 → グローバル」、Windows・Linux はメニューから開きます。アドレスは `gargantua://settings/providers` です。
+**Codex・Grok Build・OpenCode はすべて初期状態でオフです。** 管理 PC の「設定」→「管理」→「エージェントハーネス」で使いたいものを有効にし、モデルを指定します。アドレスは `gargantua://settings/providers` です。
 
 - 未導入なら「インストール…」、導入済みなら「アップデート…」を使います。既存の実行ファイルの指定もできます。Codex と Grok Build の「ログイン…」はブラウザで完了します。
 - OpenCode を有効にすると、[OpenCode に接続済みのモデル](https://opencode.ai/docs/models/) をまとめて選べます。[OpenCode の接続先](docs/05-integrations/04-agents/01-models/README.md#opencode-の接続先と利用条件)の「接続先を追加」で、PC の OpenCode が対応する提供元を名前や ID で検索できます。キーの登録時は利用条件への同意が必要です。
@@ -97,7 +111,7 @@ PC だけで使う場合は、クラウド同期も外部操作の許可も不�
 
 ## 共通の開発環境
 
-Rust stable（1.90 以上）と Cargo、ホストの C コンパイラが必要です。端末別の SDK や署名は上の各手順を参照してください。Rust の検証をリポジトリ直下で実行できます。
+Rust stable（コアは 1.90 以上、PC の共通 UI は 1.92 以上）と Cargo、ホストの C コンパイラが必要です。端末別の SDK や署名は上の各手順を参照してください。Rust の検証をリポジトリ直下で実行できます。
 
 ```sh
 cargo fmt --all --check
@@ -194,7 +208,7 @@ open .build/app/Gargantua.app
 
 安定したKeychainアクセス主体を持つローカル開発版は、repository rootの`.env`と`.env.d/MAC_APP_DEVELOPMENT_CERTIFICATE.p12`を設定したうえで`make development-app`を使用します。Xcode向けには共有scheme `Gargantua Signed Development`を用意しています。詳細は[`macOS/README.md`](macOS/README.md)を参照してください。
 
-XcodeのApp targetはUI本体、Rust サービス、dashboard資源、固定・検証済みCEF framework、Objective-C++ bridge、CEF Helper appsをビルドします。CLI／MCP／standalone agentも同梱した完全なpreview bundleが必要な場合は、`make app`の成果物を使用してください。
+XcodeのApp targetはUI本体、Tauri ライブラリ、`gargantua-design`、Rust サービス、dashboard資源、固定・検証済みCEF framework、Objective-C++ bridge、CEF Helper appsをビルドします。ブラウザ操作用 CLI／MCP／standalone agentも同梱した完全なpreview bundleが必要な場合は、`make app`の成果物を使用してください。
 
 ## 変更箇所の探し方
 
@@ -203,6 +217,7 @@ XcodeのApp targetはUI本体、Rust サービス、dashboard資源、固定・�
 | 操作の型・エラーと入力検証 | [contracts](core/contracts/src/)・[domain](core/domain/src/) |
 | セッション・権限・一貫性 | [runtime](core/runtime/src/)・[store](core/store/src/) |
 | 言語境界とサービスのフレーム | [bridge](core/bridge/)・[Apple 共通トランスポート](macOS/Sources/GargantuaBridge/) |
+| PC 版の外枠・内部画面と遷移先 | [共通化規約](docs/02-bridges/03-ui/README.md#pc-版-ui-の共通化規約)・[共通 UI](desktop/ui/)・[レビュー項目](CONTRIBUTING.md#pc-版-ui-の変更とレビュー) |
 | Windows / Linux のプロセス、操作範囲、表示 | [supervisor](desktop/supervisor/src/)・[host](desktop/host/) |
 | モバイルの UI と OS 連携 | [SwiftUI](iOS/Sources/)・[Kotlin](android/app/src/main/java/org/gargantua/browser/) |
 | macOS の UI、プラットフォームサービス、外部操作 | [Swift パッケージ](macOS/Sources/)・[CEF ブリッジ](macOS/CEFBridge/) |

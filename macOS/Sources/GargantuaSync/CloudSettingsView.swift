@@ -347,7 +347,7 @@ public struct CloudTabsSection: View {
     }
 }
 
-private struct ServerEditor: View {
+struct ServerEditor: View {
     @ObservedObject var sync: CloudSyncController
     @Environment(\.dismiss) var dismiss
     @State private var url = ""

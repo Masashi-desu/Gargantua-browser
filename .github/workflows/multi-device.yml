@@ -18,6 +18,8 @@ jobs:
           rustup update stable --no-self-update
           rustup component add rustfmt clippy
           cargo fmt --all --check
+          cargo fmt --manifest-path desktop/ui/Cargo.toml --check
+          cargo test --locked --manifest-path desktop/ui/Cargo.toml --no-default-features
           cargo test --locked --workspace
           cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Check the minimum Rust version and the engine pins
@@ -98,29 +100,34 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - name: Install CEF dependencies and a private X display
+      - name: Install CEF and WebKitGTK dependencies and a private X display
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build libgtk-3-dev libsecret-1-dev pkg-config libx11-dev libnss3 libasound2t64 libgbm1 libxss1 libxtst6 \
-            apparmor xvfb xauth xdotool xclip dbus-x11 gnome-keyring fonts-noto-cjk
+            ninja-build libgtk-3-dev libwebkit2gtk-4.1-dev libsecret-1-dev pkg-config libx11-dev libnss3 libasound2t64 libgbm1 libxss1 libxtst6 \
+            apparmor xvfb xauth xdotool xclip x11-utils openbox dbus-x11 gnome-keyring fonts-noto-cjk
       - name: Build Linux, check the package and exercise the sandboxed browser
         if: runner.os == 'Linux'
         run: |
+          cargo test --manifest-path desktop/ui/Cargo.toml --locked
+          cargo clippy --manifest-path desktop/ui/Cargo.toml --locked --all-targets -- -D warnings
           cmake -S desktop -B build -G Ninja
           cmake --build build --parallel 3
           sudo cmake --install build --prefix /opt/gargantua
           python3 desktop/tests/verify.py /opt/gargantua ${{ matrix.platform }}
           sudo apparmor_parser -r /opt/gargantua/share/apparmor/gargantua.apparmor
-          desktop/tests/linux-smoke.sh /opt/gargantua/gargantua
+          bash desktop/tests/linux-session.sh desktop/tests/shared_ui.py /opt/gargantua/gargantua
+          GARGANTUA_UI=native desktop/tests/linux-smoke.sh /opt/gargantua/gargantua
           cargo build --target-dir build/cargo --locked --release --bin gargantua-core
-          desktop/tests/linux-sync.sh /opt/gargantua/gargantua build/cargo/release/gargantua-core
+          bash desktop/tests/linux-session.sh desktop/tests/sync_smoke.py /opt/gargantua/gargantua build/cargo/release/gargantua-core
+          GARGANTUA_UI=native desktop/tests/linux-sync.sh /opt/gargantua/gargantua build/cargo/release/gargantua-core
       - name: Build Windows with the CEF sandbox bootstrap
         if: runner.os == 'Windows'
         run: |
           rustup target add ${{ matrix.triple }}
           cargo test --locked -p gargantua-desktop --target ${{ matrix.triple }}
+          cargo test --locked --manifest-path desktop/ui/Cargo.toml --target ${{ matrix.triple }}
           cmake -S desktop -B build -A ${{ matrix.arch }} -DGARGANTUA_RUST_TARGET=${{ matrix.triple }}
           cmake --build build --config Release --parallel 3
           cmake --install build --config Release --prefix dist

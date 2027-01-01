@@ -41,7 +41,7 @@ std::string Request(const std::string& id, const std::string& method, Dict param
   meta->SetString("traceId", NewId());
   meta->SetDouble("deadlineUnixMs", UnixMillis() + 30000);
   meta->SetInt("protocolVersion", 1);
-  if (method == "tab.open" || method == "profile.create") {
+  if (method == "tab.open" || method == "files.openTab" || method == "profile.create") {
     meta->SetString("idempotencyKey", id);
   }
   request->SetDictionary("meta", meta);
@@ -99,6 +99,7 @@ bool Connection::Handshake() {
       Text(result, "engineId") != "org.gargantua.engine.chromium") return false;
   profile = Text(result, "profileId");
   root = Text(result, "root");
+  home = Text(result, "home");
   ephemeral = result->GetBool("isEphemeral");
   return !root.empty() && !profile.empty();
 }

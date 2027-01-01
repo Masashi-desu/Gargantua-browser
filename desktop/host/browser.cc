@@ -1,4 +1,5 @@
 #include "browser.h"
+#include "common_ui.h"
 #include "include/cef_parser.h"
 
 #include <algorithm>
@@ -56,8 +57,34 @@ void Page::Create(const std::string& initial, Ref<CefRequestContext> context, bo
   pending_get_ = WebURL(initial);
   restoring_ = restoring && pending_get_;
   pending_url_ = pending_get_ ? initial : std::string();
+  if (window_->common_) {
+    if (pending_get_) url = initial;
+    CefWindowInfo info;
+    window_->common_->Bind(id, info);
+    if (!CefBrowserHost::CreateBrowser(info, this, pending_get_ ? initial : "about:blank",
+                                       settings, nullptr, context)) {
+      window_->common_->Release(id);
+      window_->Status("Chromium を開始できませんでした。");
+      OnUI([self = Ref<Page>(this)] {
+        if (self->window_) self->window_->Closed(self->id);
+      });
+    }
+    return;
+  }
   view = CefBrowserView::CreateBrowserView(this, pending_get_ ? initial : "about:blank",
                                           settings, nullptr, context, this);
+}
+
+bool Page::OnPreKeyboardEvent(Ref<CefBrowser> source, const CefKeyboardInputEvent& event,
+                              const CefInputEventContext&, bool*) {
+  if (!window_ || !window_->common_ || !window_->Active(id)) return false;
+  if ((event.type == CEF_KEY_EVENT_RAWKEYDOWN || event.type == CEF_KEY_EVENT_KEYDOWN) &&
+      event.windows_key_code == 0x1B &&
+      source->GetHost()->IsFullscreen()) {
+    source->GetHost()->ExitFullscreen(true);
+    return true;
+  }
+  return window_->common_->HandleKey(event);
 }
 
 void Page::Load(const std::string& target) {
@@ -106,6 +133,14 @@ void Page::OnAfterCreated(Ref<CefBrowser> created) {
 }
 
 bool Page::DoClose(Ref<CefBrowser>) {
+#ifdef __linux__
+  // Alloy's X11 child must finish its own close before GTK destroys its
+  // parent. Closing the parent first loses OnBeforeClose.
+  if (window_ && window_->common_) {
+    closing_ = true;
+    return false;
+  }
+#endif
   // A BrowserView is a tab. CEF's default windowed action sends a close
   // request to the top-level window, including when just one tab was closed.
   closing_ = true;
@@ -260,8 +295,13 @@ void Page::OnRenderProcessTerminated(Ref<CefBrowser>, TerminationStatus, int, co
   if (window_->Active(id)) window_->Status("ページの処理が終了しました。再読み込みできます。");
   Changed();
 }
-void Page::OnFullscreenModeChange(Ref<CefBrowser>, bool full) {
-  if (window_ && window_->Active(id)) window_->Fullscreen(full);
+void Page::OnFullscreenModeChange(Ref<CefBrowser> source, bool full) {
+  if (!window_) return;
+  if (window_->common_) {
+    // A hidden tab must never take over the shared window.
+    if (full && !window_->CanPrompt(id)) source->GetHost()->ExitFullscreen(false);
+    else if (window_->Active(id)) window_->PublishDesktop();
+  } else if (window_->Active(id)) window_->Fullscreen(full);
 }
 
 bool Page::OnRequestMediaAccessPermission(Ref<CefBrowser>, Ref<CefFrame> frame,

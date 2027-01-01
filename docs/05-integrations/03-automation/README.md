@@ -18,6 +18,10 @@ PC の Codex、Grok Build、OpenCode と会話する場合は[エージェント
 
 画像の本体を内部の制御メッセージに含めず、一時参照を使います。取得中に別のサイトへ移った場合は参照を失効させ、画像を返しません。
 
+## PC のデザイン編集
+
+[デザイン専用の CLI と MCP](../../02-bridges/03-ui/README.md#cli-と-mcp) は macOS・Windows・Linux で使えます。`gargantua-design --profile UUID mcp` で対象を 1 つの通常プロフィールに固定します。初期状態では HTML、CSS、部品と現在の版の読み取りだけが可能です。`--write` を付けると候補の提示と適用の依頼、取り消しができます。本人の確認は PC のアプリで行います。以下のブラウザ操作用の権限やエージェントの権限は付与されません。
+
 ## 接続先と主体
 
 現行 macOS 版の `/v1/rpc`、`/v1/ws`、CLI、MCP の仕様は `macOS/Documentation/AutomationAPI.md` にあります。外部用 API と [内部 IPC](../../02-bridges/02-ipc/README.md) の公開範囲を分け、内部の全メソッドを外から呼べる形にしません。

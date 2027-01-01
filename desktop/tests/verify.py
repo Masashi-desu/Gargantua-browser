@@ -36,12 +36,13 @@ def verify(root: Path, platform: str):
     manifest = (Path(__file__).resolve().parents[1] / "cef.version.json").read_bytes()
     require((root / "cef.version.json").read_bytes() == manifest, "Wrong engine manifest")
     require(platform in json.loads(manifest)["platforms"], platform)
-    binaries = ["gargantua", "gargantua-sync", "gargantua-host", "libcef.so"]
+    binaries = ["gargantua", "gargantua-sync", "gargantua-host", "libcef.so",
+                "gargantua-design", "libgargantua_ui.so"]
     files = ["licenses/cef/LICENSE.txt", "licenses/cef/CREDITS.html", "locales/ja.pak",
              "locales/en-US.pak", "icudtl.dat", "resources.pak", "v8_context_snapshot.bin"]
     if platform.startswith("windows"):
         binaries = ["gargantua.exe", "gargantua-sync.exe", "gargantua-host.exe", "gargantua-host.dll",
-                    "libcef.dll", "chrome_elf.dll"]
+                    "libcef.dll", "chrome_elf.dll", "gargantua-design.exe", "gargantua_ui.dll"]
         require(b"RunWinMain\0" in (root / "gargantua-host.dll").read_bytes(), "Missing CEF entry")
     else:
         files.extend(["share/applications/gargantua.desktop", "share/apparmor/gargantua.apparmor",

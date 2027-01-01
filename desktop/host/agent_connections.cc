@@ -99,6 +99,54 @@ bool AgentTab::ConnectionCommand(const std::string& action, const std::string& s
   return true;
 }
 
+void AgentTab::DescribeConnections(SettingsDocument& doc, Dict status) {
+  doc.Group("connections", "OpenCode の接続先", "接続先はこの PC の OpenCode で共有します。", "agent");
+  doc.Row("接続方法", "CLI では /connect で接続先を選択し、完了後に再確認してください。", {
+    SettingLink(doc, "接続手順", {"connectGuide"}, "link"),
+    SettingLink(doc, "OpenCode の利用規約", {"opencodeTerms"}, "link")
+  });
+  doc.Row("提供元", {}, {
+    doc.Button(adding_connection_ ? "設定済みのみ表示" : "接続先を追加", [this] {
+      adding_connection_ = !adding_connection_;
+      connection_filter_.clear();
+      Display();
+    }, "link", {}, !busy_)
+  });
+  if (adding_connection_) doc.Row("接続先の検索", {}, {
+    doc.Search(connection_filter_, [this](const std::string& text) { EditPreference("connectionFilter", text); }, !busy_),
+    doc.Button("クリア", [this] { EditPreference("connectionFilter", ""); }, "link", {}, !busy_ && !connection_filter_.empty())
+  });
+  bool found = false;
+  for (const auto& item : OptionsFor(status)) {
+    const auto& service = item.id;
+    const auto search = service + " " + item.name + (service == "google" ? " Gemini API" : "");
+    if (adding_connection_ ? !MatchesAgentSearch(search, connection_filter_) : item.state.empty()) continue;
+    found = true;
+    std::vector<Dict> actions;
+    auto link = [&](const std::string& name, const std::string& command) {
+      actions.push_back(SettingLink(doc, name, {command, service}, "link"));
+    };
+    if (item.guided) {
+      link(item.state.empty() ? "キーを発行" : "キーを管理", "keys");
+      link(service == "google" ? "Gemini API 追加規約" : "利用規約", "terms");
+      link(service == "google" ? "Google API 規約" : service == "groq" ? "GPT-OSS の条件" : "データの扱い", "modelTerms");
+      link("料金", "pricing");
+      if (service == "groq") link("利用上限", "limits");
+      if (service == "google") link("提供地域", "regions");
+    }
+    if (item.state == "managed") {
+      actions.push_back(SettingLink(doc, "キーを削除…", {"disconnect", service}, "secure"));
+    } else if (item.state.empty()) {
+      if (item.accepts_key && Ready(status))
+        actions.push_back(SettingLink(doc, "キーを登録…", {"login", service}, "secure"));
+      if (item.cli_login || !item.accepts_key) link("接続手順", "connectGuide");
+    }
+    const auto state = item.state == "managed" ? "キー登録済み" : item.state == "external" ? "OpenCode で設定済み" : "未接続";
+    doc.Row(item.name, service + " · " + state, std::move(actions));
+  }
+  if (!found) doc.Row(adding_connection_ ? "一致する接続先がありません" : "設定済みの接続先はありません");
+}
+
 std::string AgentTab::Connections(Dict status) {
   std::string html = "<div class=\"row\"><h3>接続先</h3>";
   if (status->GetList("models")) html += LinkTo("チャットを開く", {"chat"}, "primary");

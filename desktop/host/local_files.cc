@@ -1,5 +1,6 @@
 #include "browser.h"
 #include "static_view.h"
+#include "include/cef_parser.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -74,6 +75,21 @@ using Links = std::map<std::string, Target>;
 struct Listing {
   Dict resources = Object();
   Links links;
+  Dict desktop = Object();
+  List items = CefListValue::Create(), crumbs = CefListValue::Create();
+  std::map<std::string, std::string> targets;
+
+  void Entry(List list, const fs::path& path, const std::string& name, bool folder, const std::string& detail = {}, bool file = false) {
+    auto id = std::to_string(targets.size());
+    targets[id] = Utf8(path);
+    auto item = Object();
+    item->SetString("id", id);
+    item->SetString("name", name);
+    item->SetString("detail", detail);
+    item->SetBool("folder", folder);
+    item->SetBool("file", file);
+    list->SetDictionary(list->GetSize(), item);
+  }
   bool file = false;
   std::optional<size_t> count;
 
@@ -128,6 +144,7 @@ std::string Directory(const fs::path& path, Listing& listing, bool show_hidden) 
   });
   std::string html = "<div class='row heading'><span>名前</span><span>種類</span><span>サイズ</span></div>";
   for (const auto& item : items) {
+    listing.Entry(listing.items, item.path, item.name, item.directory, item.size, item.file);
     html += "<a class='row";
     if (item.hidden) html += " hidden";
     if (item.directory) html += " folder";
@@ -144,6 +161,7 @@ std::string Preview(const fs::path& path, Listing& listing) {
   std::ifstream input(path, std::ios::binary);
   if (error || !input) return "<p>ファイルを読み取れません。アクセス権を確認してください。</p>";
   listing.file = true;
+  listing.desktop->SetString("preview", size ? "プレビューできません。右クリックでファイルの操作を選べます。" : "空のファイルです。");
   if (!size) return "<p>空のファイルです。</p>";
   auto ext = Utf8(path.extension());
   for (auto& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
@@ -154,10 +172,12 @@ std::string Preview(const fs::path& path, Listing& listing) {
   std::string data(static_cast<size_t>(size), '\0');
   if (!input.read(data.data(), static_cast<std::streamsize>(size))) return fallback;
   if (image) {
+    listing.desktop->SetString("raster", CefBase64Encode(data.data(), data.size()));
     listing.Add("image" + ext, data);
     return "<img src='image" + ext + "' alt='画像のプレビュー'>";
   }
   if (data.find('\0') != std::string::npos || CefString(data).ToString() != data) return fallback;
+  listing.desktop->SetString("preview", data);
   return "<pre>" + Escape(data) + "</pre>";
 }
 
@@ -165,6 +185,8 @@ std::string Footer(const fs::path& path, Listing& listing) {
   std::string html = "<footer><nav aria-label='現在の場所'><div>";
   auto current = path.root_path();
   auto crumb = [&](const fs::path& part) {
+    const bool file = listing.file && current == path;
+    listing.Entry(listing.crumbs, current, Utf8(part), !file, {}, file);
     const auto label = Escape(Utf8(part));
     if (current == path) html += "<strong aria-current='page'>" + label + "</strong>";
     else html += "<a href='" + listing.Link(current) + "'>" + label + "</a>";
@@ -218,6 +240,10 @@ img{display:block;max-width:100%;max-height:calc(100vh - 48px);margin:auto}
   else html += "<p>通常のファイルとフォルダのみ開けます。</p>";
   html += "</main>" + Footer(path, listing);
   if (fs::is_directory(status) || listing.file) listing.links.emplace("", Target{Utf8(path), listing.file});
+  listing.desktop->SetList("items", listing.items);
+  listing.desktop->SetList("crumbs", listing.crumbs);
+  listing.desktop->SetString("summary", listing.count ? std::to_string(*listing.count) + " 項目" :
+                             listing.file ? "" : "項目を読み取れません。パスとアクセス権を確認してください。");
   listing.Add("index.html", html);
   return listing;
 }
@@ -322,7 +348,7 @@ void Window::VisitLocal(const std::string& input, const std::string& cache) {
   path = path.lexically_normal().make_preferred();
   if (!path.has_filename() && path != path.root_path()) path = path.parent_path();
   if (!path.is_absolute()) { Status("ローカルパスを確認してください。"); return; }
-  if (!files_context_) {
+  if (!common_ && !files_context_) {
     files_context_ = StaticContext(cache, [self = Ref<Window>(this)](Ref<CefRequestContext>) {
       if (self->closing_) return;
       self->files_ready_ = true;
@@ -344,6 +370,8 @@ void Window::VisitLocal(const std::string& input, const std::string& cache) {
 
 void Window::RemoveLocalView(Ref<Page> page) {
   ++page->files.revision;
+  page->files.targets.clear();
+  page->files.desktop = nullptr;
   auto view = std::exchange(page->files.view, nullptr);
   if (view && view->IsValid() && view->IsAttached()) panel_->RemoveChildView(view);
   page->files.file = false;
@@ -365,7 +393,7 @@ void Window::ShowLocal(Ref<Page> page) {
   if (path != path.root_path()) page->files.parent = Utf8(path.parent_path());
   page->files.show_hidden = state_->GetBool("showHiddenFiles");
   Update(true);
-  if (files_ready_) ReadLocal(page);
+  if (common_ || files_ready_) ReadLocal(page);
 }
 
 void Window::ReadLocal(Ref<Page> page) {
@@ -378,6 +406,9 @@ void Window::ReadLocal(Ref<Page> page) {
       if (self->closing_ || it == self->pages_.end() || it->second->files.revision != revision) return;
       auto& files = it->second->files;
       files.file = listing.file;
+      files.desktop = listing.desktop;
+      files.targets = std::move(listing.targets);
+      if (self->common_) { self->Update(); return; }
       Ref<FileMenu> menu = new FileMenu(std::move(listing.links),
           [self, id, revision](int command, const std::string& path) {
             OnUI([self, id, revision, command, path] {
@@ -395,6 +426,13 @@ void Window::ReadLocal(Ref<Page> page) {
       }
     });
   });
+}
+
+void Window::DesktopLocalAction(Ref<Page> page, const std::string& operation, const std::string& path) {
+  if (operation.empty() || operation == "visit") VisitLocal(path);
+  else if (operation == "copy") LocalAction(page->id, page->files.revision, kCopyPath, path);
+  else if (operation == "reveal") LocalAction(page->id, page->files.revision, kReveal, path);
+  else if (operation == "launch") LocalAction(page->id, page->files.revision, kLaunch, path);
 }
 
 void Window::LocalAction(const std::string& id, uint64_t revision, int command, const std::string& path) {

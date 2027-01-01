@@ -176,15 +176,22 @@ impl Storage {
     }
 
     pub fn erase(home: &Path, id: Uuid) -> io::Result<()> {
-        let base = home.join("Chromium");
-        let root = base.join(id.to_string());
-        if !root.try_exists()? {
-            return Ok(());
+        let mut owned = Vec::new();
+        for name in ["Chromium", "Designs"] {
+            let base = home.join(name);
+            let root = base.join(id.to_string());
+            if !root.try_exists()? {
+                continue;
+            }
+            if base.is_symlink() || !managed(&root, id) {
+                return Err(io::Error::other("Refusing to delete unrecognized data."));
+            }
+            owned.push(root);
         }
-        if base.is_symlink() || !managed(&root, id) {
-            return Err(io::Error::other("Refusing to delete unrecognized data."));
+        for path in owned {
+            fs::remove_dir_all(path)?;
         }
-        fs::remove_dir_all(root)
+        Ok(())
     }
 
     /// Called only after acquiring the database's single-writer lease.
@@ -306,7 +313,14 @@ mod tests {
         fs::write(protected.join("keep"), "user data").unwrap();
         assert!(Storage::erase(root.path(), other).is_err());
         assert!(Storage::open(root.path(), other, false).is_err());
+        let designs = root.path().join("Designs").join(owner.to_string());
+        fs::create_dir_all(&designs).unwrap();
+        fs::write(designs.join(MARK), other.to_string()).unwrap();
+        assert!(Storage::erase(root.path(), owner).is_err());
+        assert!(first.path.is_dir());
+        fs::write(designs.join(MARK), owner.to_string()).unwrap();
         Storage::erase(root.path(), owner).unwrap();
+        assert!(!designs.exists());
         assert!(!first.path.exists());
         assert!(protected.join("keep").exists());
         let temporary = Storage::open(root.path(), owner, true).unwrap();

@@ -64,10 +64,27 @@ def main():
                                     dict(model="test-model"), dict(model="bad id")])
         elif method == "thread/list":
             result = dict(data=[thread, dict(thread, id="active", name="From a different client")])
+            if (HOME / ".test-ui-pages").exists():
+                if "cursor" in params:
+                    assert params["cursor"] == "conversations-2"
+                    result = dict(data=[dict(thread, id="old", updatedAt=100, name="Earlier")])
+                    with state.open("a") as log:
+                        log.write("older-conversations\n")
+                else:
+                    result["nextCursor"] = "conversations-2"
         elif method == "thread/turns/list":
             turn = dict(id="last", status="inProgress" if params["threadId"] == "active" else "completed",
                         items=[dict(id="a", type="agentMessage", text="prior")])
             result = dict(data=[turn])
+            if (HOME / ".test-ui-pages").exists() and params["threadId"] == "chat":
+                turn["items"].insert(0, dict(id="q", type="userMessage", content=[dict(type="text", text="prior")]))
+                if "cursor" in params:
+                    assert params["cursor"] == "messages-2"
+                    result = dict(data=[dict(turn, id="first", items=[dict(id="b", type="agentMessage", text="first")])])
+                    with state.open("a") as log:
+                        log.write("older-messages\n")
+                else:
+                    result["nextCursor"] = "messages-2"
         elif method in ("thread/read", "thread/resume", "thread/start"):
             if method != "thread/read":
                 assert params["cwd"] == str(PROJECT)

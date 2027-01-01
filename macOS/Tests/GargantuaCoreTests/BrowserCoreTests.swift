@@ -41,11 +41,10 @@ final class BrowserCoreTests: XCTestCase {
             GargantuaInternalURL.settings().absoluteString,
             "gargantua://settings/profile"
         )
-        XCTAssertEqual(
-            GargantuaInternalURL.destination(for: try XCTUnwrap(URL(string: "gargantua://settings"))),
-            .settings(.profile),
-            "The legacy root route remains an accepted alias"
-        )
+        XCTAssertEqual(GargantuaInternalURL.url(for: .settingsHome).absoluteString, "gargantua://settings")
+        for root in ["gargantua://settings", "gargantua://settings/"] {
+            XCTAssertEqual(GargantuaInternalURL.destination(for: try XCTUnwrap(URL(string: root))), .settingsHome)
+        }
         XCTAssertEqual(
             GargantuaInternalURL.settings(.routing).absoluteString,
             "gargantua://settings/routing"

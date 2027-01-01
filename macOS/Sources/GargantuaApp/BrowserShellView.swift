@@ -14,6 +14,7 @@ private enum BrowserContentIdentity: Hashable {
 }
 
 struct BrowserShellView: View {
+    var embedded = false
     @EnvironmentObject private var model: BrowserAppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var addressFocused: Bool
@@ -26,6 +27,8 @@ struct BrowserShellView: View {
                     .environmentObject(model)
                     .transition(.asymmetric(insertion: .opacity, removal: profileChooserRemovalTransition))
                     .zIndex(1)
+            } else if embedded {
+                embeddedContent
             } else {
                 browserContent
                     .transition(.opacity)
@@ -33,6 +36,11 @@ struct BrowserShellView: View {
             }
         }
         .animation(profileTransitionAnimation, value: model.showProfileChooser)
+        .sheet(isPresented: $model.showsAgentApproval) {
+            if let workspace = model.agentTab {
+                DesktopAgentApproval(workspace: workspace)
+            }
+        }
         .sheet(isPresented: $model.showsPrivateFileSettings) {
             VStack(alignment: .trailing, spacing: 16) {
                 LocalFileSettings()
@@ -91,6 +99,20 @@ struct BrowserShellView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .focusGargantuaAddress)) { _ in
             addressFocused = true
+        }
+    }
+
+    @ViewBuilder private var embeddedContent: some View {
+        if model.isBootstrapping {
+            ProgressView("Gargantuaを準備中…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
+        } else if model.showingTool || model.desktopDirectory != nil {
+            // The sibling WebView renders this tab. Keep the trusted sheets
+            // attached to the same NSWindow throughout the transition.
+            Color.clear
+        } else {
+            content
         }
     }
 

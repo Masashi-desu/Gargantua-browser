@@ -297,6 +297,17 @@ public final class WebKitEngineSession: NSObject, RenderingEngineSession, MacEng
         navigationContexts[ObjectIdentifier(navigation)] = context
     }
 
+    public func refreshLauncherStylesheet() async {
+        guard isDashboardAPIEnabled, !isClosed, let dashboard = configuration.dashboard,
+              let url = webView.url, dashboard.logicalURL(for: url) != nil else { return }
+        _ = try? await webView.evaluateJavaScript("""
+            (() => {
+              const sheet = document.querySelector('link[rel="stylesheet"][href^="dashboard.css"]');
+              if (sheet) sheet.href = 'dashboard.css?appearance=' + performance.now();
+            })()
+            """)
+    }
+
     public func evaluateJavaScript(_ source: String) async throws -> JSONValue {
         guard !isClosed else { throw RenderingEngineError.sessionClosed }
         let value = try await webView.evaluateJavaScript(source)

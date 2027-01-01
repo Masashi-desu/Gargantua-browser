@@ -12,6 +12,17 @@
 
 エンジンの固定版を変更する場合は [更新候補の確認手順](tools/engines/README.md) を参照してください。端末別の CI は [.github/workflows/](.github/workflows/) にあります。試験には一時的なデータディレクトリを使ってください。
 
+PC 版の [共通 UI](docs/02-bridges/03-ui/README.md) は `desktop/ui` に独立した Cargo ワークスペースを持ちます。OS の WebView 依存をモバイルに取り込まないためです。変更時は同ディレクトリで `cargo fmt --check`、`cargo test --locked`、`cargo clippy --locked --all-targets -- -D warnings` を実行します。Linux では [WebKitGTK などの開発パッケージ](desktop/README.md#linux) が必要です。
+
+## PC 版 UI の変更とレビュー
+
+macOS・Windows・Linux の画面を改修・追加するときは、[PC 版 UI の共通化規約](docs/02-bridges/03-ui/README.md#pc-版-ui-の共通化規約)に従います。入口から遷移先まで、次の点を設計時とレビュー時に確認してください。
+
+1. **役割と層**　各部品を役割で命名し、[Overlay・Controls・Content のどの層](docs/02-bridges/03-ui/README.md#表示の3層構造)に属するかを決めます。位置や配色を変えても操作対象、キーボード操作、読み上げ名が保たれることを確認します。
+2. **共通化の範囲**　通常の画面と遷移先は [共通テンプレート](desktop/ui/templates/)を使います。OS 固有の項目は利用可能な機能に応じて出し分けます。ネイティブの処理を追加する場合は、共通側との境界、必要な理由と未対応 OS での動作を説明します。
+3. **カスタムとの互換性**　部品の追加・変更時は [部品定義](desktop/ui/src/layout.rs)、標準 HTML・CSS、[操作の検査](desktop/ui/src/protocol.rs)、[プレビュー](desktop/ui/src/host/review.rs)、[CLI・MCP](desktop/ui/src/cli.rs) と [部品一覧](docs/02-bridges/03-ui/README.md#編集できる部品)の整合を取ります。旧デザインでの表示と標準への復帰も確認します。
+4. **検証**　[PC の共通 UI の適合試験](docs/06-verification/README.md#pc-の共通-ui)から変更に関わるケースを選び、標準とカスタムの両方で確認します。OS ごとにビルド、操作確認、未確認の範囲を分けて報告します。
+
 ## 仕様とドキュメントの更新
 
 仕様の追加・変更・廃止は、**該当する設計資料と検証手順を同じ変更で更新して完了**とします。対象は UI、初期値、対応端末、権限、保存・同期、外部連携、内部 API、上限やエラー処理など、利用者や呼び出し元から見える振る舞いです。実装と説明の不一致はレビュー時に解消します。
@@ -26,7 +37,7 @@
 
 ## 前提環境
 
-- Rust stable（1.90 以上）、Cargo と rustup
+- Rust stable（コアは 1.90 以上、PC 版は 1.92 以上）、Cargo と rustup
 - macOSとXcode
 - Xcode Command Line Tools
 - Git
@@ -84,7 +95,7 @@ make app
 open .build/app/Gargantua.app
 ```
 
-`make app`はnative UI、CEF Framework、bridge、5種類のCEF Helper、CLI、MCP、standalone agentをまとめます。ad-hoc署名ではTeam IDが存在しないため、preview専用entitlementに限ってLibrary Validationの例外を使用します。
+`make app`は Tauri の共通 UI、ネイティブホスト、CEF Framework、bridge、5種類のCEF Helper、CLI、MCP、standalone agentをまとめます。ad-hoc署名ではTeam IDが存在しないため、preview専用entitlementに限ってLibrary Validationの例外を使用します。
 
 ## Apple Development署名の初期設定
 
@@ -214,7 +225,7 @@ make development-app
 make xcode-development-build
 ```
 
-`make quality`は XcodeGen、Rust のテストと Clippy、CEF の構成と起動・終了、Swift の警告をエラーとするビルドとテスト、実エンジンの切り替え・障害復帰、ad-hoc Xcode アプリのビルドと署名を検証します。
+`make quality`は XcodeGen、Rust のテストと Clippy、CEF の構成と起動・終了、Swift の警告をエラーとするビルドとテスト、実エンジンの切り替え・障害復帰、ad-hoc Xcode アプリのビルドと署名、共通 UI と両エンジンの組み合わせを検証します。
 
 ## よくあるエラー
 

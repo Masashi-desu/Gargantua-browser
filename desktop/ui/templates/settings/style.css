@@ -1,0 +1,46 @@
+.workspace {
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 36px 28px;
+  display: grid;
+  gap: 16px;
+}
+
+section {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 21px 24px;
+}
+
+[data-ui="profile"] { margin-bottom: 5px; }
+
+[data-ui="about"] {
+  font-size: 12px;
+  text-align: center;
+  color: var(--muted);
+  padding: 8px;
+}
+
+@media (max-width: 600px) {
+  .workspace { padding: 16px; }
+  section { padding: 16px; }
+}
+
+[data-ui="pageTitle"] { margin-top: 4px; }
+[data-ui="pageSummary"] { margin-top: -10px; }
+[data-ui="pageContent"] { gap: 16px; }
+[data-ui="pageContent"] [data-part="group"] { padding: 20px 24px; }
+[data-page="activity"] [data-part="detail"],
+[data-page="bookmarks"] [data-part="detail"] { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 600px) {
+  [data-ui="pageContent"] [data-part="group"] { padding: 16px; }
+  [data-ui="pageContent"] { gap: 12px; }
+}
+
+[data-page="database"] [data-part="diagram"] {
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+[data-group="tables"] [data-part="detail"] { font-family: ui-monospace, monospace; }

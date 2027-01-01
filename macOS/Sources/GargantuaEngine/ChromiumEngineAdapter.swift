@@ -198,6 +198,7 @@ private final class CEFBridgeHost {
     private(set) var pointer: UnsafeMutableRawPointer?
     private let sink = CEFEventSink()
     private var sessions: [String: WeakCEFSession] = [:]
+    private var closingSessions: Set<String> = []
     private var isShutdown = false
 
     private static let eventCallback: CEFEventCallback = { sessionID, bytes, length, context in
@@ -331,20 +332,38 @@ private final class CEFBridgeHost {
     }
 
     func closeSession(identifier: String, pointer: UnsafeMutableRawPointer) {
-        sessions.removeValue(forKey: identifier)
+        if sessions.removeValue(forKey: identifier) != nil { closingSessions.insert(identifier) }
         library.closeSession(pointer)
     }
 
-    func shutdown() {
+    func prepareForShutdown() async {
         guard !isShutdown else { return }
         isShutdown = true
+        // Closing an Alloy child is asynchronous. Let AppKit release its
+        // views and CEF deliver OnBeforeClose on the running main loop
+        // before entering the synchronous CefShutdown fallback.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !closingSessions.isEmpty && ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(10)) }
+            catch { break }
+        }
+        closingSessions.removeAll()
         sessions.removeAll()
+    }
+
+    func shutdown() {
         if let pointer { library.shutdownHost(pointer) }
         pointer = nil
         sink.host = nil
     }
 
     private func receive(identifier: String, data: Data) {
+        if closingSessions.contains(identifier) {
+            if (try? JSONDecoder().decode(CEFBridgeEvent.self, from: data))?.type == "closed" {
+                closingSessions.remove(identifier)
+            }
+            return
+        }
         guard !isShutdown else { return }
         guard let session = sessions[identifier]?.value else {
             sessions.removeValue(forKey: identifier)
@@ -358,6 +377,7 @@ private final class CEFBridgeHost {
 public final class ChromiumEngineAdapter: RenderingEngineAdapter, RenderingEngineAdapterLifecycle {
     private let library: CEFBridgeLibrary?
     private var host: CEFBridgeHost?
+    private let finalizeAfterEventLoop: Bool
     private var isShuttingDown = false
 
     public let descriptor: EngineDescriptor
@@ -366,7 +386,8 @@ public final class ChromiumEngineAdapter: RenderingEngineAdapter, RenderingEngin
         isAvailable ? nil : "このGargantuaではChromium を利用できません。"
     }
 
-    public init() {
+    public init(finalizeAfterEventLoop: Bool = false) {
+        self.finalizeAfterEventLoop = finalizeAfterEventLoop
         let library = CEFBridgeLibrary()
         self.library = library
         var capabilities: Set<EngineCapability> = [
@@ -407,6 +428,14 @@ public final class ChromiumEngineAdapter: RenderingEngineAdapter, RenderingEngin
 
     public func shutdownAll() async {
         isShuttingDown = true
+        await host?.prepareForShutdown()
+        if !finalizeAfterEventLoop { finishShutdown() }
+    }
+
+    /// An embedding app that owns the event loop must call this after
+    /// run() returns. No queued AppKit callbacks may run after CefShutdown.
+    public func finishShutdown() {
+        guard isShuttingDown else { return }
         host?.shutdown()
         host = nil
     }
@@ -526,6 +555,11 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
     public func goForward() async throws {
         guard !isClosed else { throw RenderingEngineError.sessionClosed }
         try host.send(["command": "forward"], to: pointer)
+    }
+
+    public func refreshLauncherStylesheet() async {
+        guard isDashboardAPIEnabled, !isClosed, configuration.dashboard != nil else { return }
+        try? host.send(["command": "refreshLauncherStylesheet"], to: pointer)
     }
 
     public func evaluateJavaScript(_ source: String) async throws -> JSONValue {

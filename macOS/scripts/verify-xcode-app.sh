@@ -22,12 +22,18 @@ esac
 test -d "$APP"
 test -x "$EXECUTABLE"
 test -x "$APP/Contents/Helpers/gargantua-core"
+test -f "$APP/Contents/Frameworks/libgargantua_ui.dylib"
+test -x "$APP/Contents/SharedSupport/bin/gargantua-design"
+codesign --verify --strict "$APP/Contents/Frameworks/libgargantua_ui.dylib"
+codesign --verify --strict "$APP/Contents/SharedSupport/bin/gargantua-design"
+codesign -d --verbose=4 "$APP/Contents/Frameworks/libgargantua_ui.dylib" 2>&1 | grep -q '^Identifier=org.gargantua.browser.ui$'
+codesign -d --verbose=4 "$APP/Contents/SharedSupport/bin/gargantua-design" 2>&1 | grep -q '^Identifier=org.gargantua.browser.design$'
 codesign --verify --strict "$APP/Contents/Helpers/gargantua-core"
 codesign -d --verbose=4 "$APP/Contents/Helpers/gargantua-core" 2>&1 | grep -q '^Identifier=org.gargantua.browser.core$'
 test -f "$INFO_PLIST"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$INFO_PLIST")" = Gargantua.icns
 test -s "$APP/Contents/Resources/Gargantua.icns"
-for ASSET in index.html dashboard.css dashboard.js; do
+for ASSET in index.html dashboard.css dashboard.js appearance.css; do
   test -s "$APP/Contents/Resources/DefaultDashboard/$ASSET"
 done
 test -x "$APP/Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"
@@ -56,12 +62,18 @@ test "$(LC_ALL=C grep -a -o 'Gargantua Browser Key' "$CEF_BINARY" | wc -l | tr -
 test "$(LC_ALL=C grep -a -o 'Chromium Safe Storage' "$CEF_BINARY" | wc -l | tr -d ' ')" = 0
 CEF_RESOURCES="$APP/Contents/Frameworks/Chromium Embedded Framework.framework/Resources"
 for CPU in $ARCH; do
+  if ! otool -arch "$CPU" -D "$APP/Contents/Frameworks/libgargantua_ui.dylib" \
+       | grep -Fxq '@rpath/libgargantua_ui.dylib'; then
+    echo "nonportable desktop UI library ID for $CPU" >&2
+    exit 1
+  fi
   test -s "$CEF_RESOURCES/v8_context_snapshot.$CPU.bin"
   test -s "$CEF_RESOURCES/webui_code_cache.$CPU.pak"
 done
 for COMPONENT in \
   "$APP/Contents/Helpers/gargantua-core" "$CEF_BINARY" \
   "$APP/Contents/Frameworks/Chromium Embedded Framework.framework"/Libraries/*.dylib \
+  "$APP/Contents/Frameworks/libgargantua_ui.dylib" \
   "$APP/Contents/Frameworks/libGargantuaCEFBridge.dylib" \
   "$APP"/Contents/Frameworks/Gargantua\ Helper*.app/Contents/MacOS/Gargantua\ Helper* \
   "$APP"/Contents/Helpers/gargantua-agent-server "$APP"/Contents/SharedSupport/bin/gargantua*
@@ -164,6 +176,7 @@ else
       "$APP/Contents/Frameworks/Chromium Embedded Framework.framework"
     printf '%s\n' \
       "$APP/Contents/Frameworks/libGargantuaCEFBridge.dylib"
+    printf '%s\n' "$APP/Contents/Frameworks/libgargantua_ui.dylib"
     printf '%s\n' "$APP/Contents/Helpers/gargantua-core" \
       "$APP/Contents/Frameworks/Chromium Embedded Framework.framework"/Libraries/*.dylib
     find "$APP/Contents/Frameworks" \
@@ -174,6 +187,7 @@ else
     for OPTIONAL_COMPONENT in \
       "$APP/Contents/Helpers/gargantua-agent-server" \
       "$APP/Contents/SharedSupport/bin/gargantua" \
+      "$APP/Contents/SharedSupport/bin/gargantua-design" \
       "$APP/Contents/SharedSupport/bin/gargantua-mcp"
     do
       if [ -e "$OPTIONAL_COMPONENT" ]; then

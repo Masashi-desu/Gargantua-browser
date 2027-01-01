@@ -69,7 +69,7 @@ class ProbeSite(lifecycle.Site):
         self.wfile.write(body)
 
 
-def compile_probe(directory, architecture):
+def compile_probe(directory, architecture, desktop=False):
     binary = directory / "BrowserProbe"
     build = ("swift", "build")
     if architecture != platform.machine():
@@ -88,12 +88,20 @@ def compile_probe(directory, architecture):
             fail("missing SwiftPM objects for " + module)
         objects.extend(files)
     includes = products / "Modules"
+    sources = ROOT / "Sources/GargantuaApp"
+    if desktop:
+        files = sorted(p for p in sources.glob("*.swift") if p.name != "GargantuaApp.swift")
+        files.append(ROOT / "Tests/NativeProbe/DesktopProbe.swift")
+    else:
+        files = [sources / "BrowserAppModel.swift", sources / "LocalFileBrowserView.swift",
+                 ROOT / "Tests/NativeProbe/BrowserProbe.swift"]
+    # Compile all app sources in one invocation instead of reparsing the
+    # entire SwiftUI module separately for each primary file.
     run(("xcrun", "swiftc", "-swift-version", "6", "-parse-as-library", "-warnings-as-errors",
+         "-whole-module-optimization",
          "-target", architecture + "-apple-macosx14.0", "-I", products,
          "-I", includes if includes.exists() else products,
-         ROOT / "Sources/GargantuaApp/BrowserAppModel.swift",
-         ROOT / "Sources/GargantuaApp/LocalFileBrowserView.swift",
-         ROOT / "Tests/NativeProbe/BrowserProbe.swift",
+         *files,
          *objects, "-o", binary), cwd=ROOT, text=True, capture_output=True)
     return binary
 
@@ -120,11 +128,13 @@ def packaged_probe(source, root, browser):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=pathlib.Path, help="use runtime files from a trusted local preview")
-    source = parser.parse_args().app
+    parser.add_argument("--desktop", action="store_true", help="exercise the shared desktop UI in a hidden Tauri window")
+    args = parser.parse_args()
+    source = args.app
     architecture = os.environ.get("GARGANTUA_ARCH", platform.machine())
     with tempfile.TemporaryDirectory(prefix="gargantua-native-") as work:
         root = pathlib.Path(work).resolve(strict=True)
-        browser = compile_probe(root, architecture)
+        browser = compile_probe(root, architecture, args.desktop)
         if source:
             app = packaged_probe(source.resolve(strict=True), root, browser)
         else:
@@ -147,6 +157,9 @@ def main():
                              cwd=root, env=env, text=True, capture_output=True, timeout=155)
                 if "PASS:" not in result.stdout:
                     fail("the native application did not reach the last check")
+                if args.desktop:
+                    print(result.stdout.strip())
+                    return
                 if len(site.visits) != 2 or sorted(site.redirects) != sorted(site.visits):
                     fail("expected one cross-engine redirect per candidate")
                 if site.replays or sorted(site.submissions) != sorted(url + "/submitted" for url in site.visits):

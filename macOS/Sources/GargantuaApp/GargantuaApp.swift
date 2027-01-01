@@ -2,6 +2,13 @@ import AppKit
 import SwiftUI
 
 @main
+enum GargantuaMain {
+    @MainActor static func main() {
+        if let status = DesktopUI.runIfAvailable() { exit(status) }
+        GargantuaApplication.main()
+    }
+}
+
 struct GargantuaApplication: App {
     @NSApplicationDelegateAdaptor(GargantuaApplicationDelegate.self) private var appDelegate
     @StateObject private var model = BrowserAppModel()

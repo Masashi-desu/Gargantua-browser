@@ -386,7 +386,8 @@ struct ProfilePermissionSettingsView: View {
         readingPermissions.map(\.scope) + dataPermissions.map(\.scope) + operationPermissions.map(\.scope)
     }
 
-    private var readingPermissions: [DashboardPermissionItem] {
+    private var readingPermissions: [DashboardPermissionItem] { Self.readingPermissions }
+    static var readingPermissions: [DashboardPermissionItem] {
         [
             .init(scope: .bookmarksRead, title: "ブックマークの閲覧", description: "保存されたブックマークを読み取ります"),
             .init(scope: .historyRead, title: "履歴の閲覧", description: "閲覧履歴を読み取ります"),
@@ -394,7 +395,8 @@ struct ProfilePermissionSettingsView: View {
         ]
     }
 
-    private var dataPermissions: [DashboardPermissionItem] {
+    private var dataPermissions: [DashboardPermissionItem] { Self.dataPermissions }
+    static var dataPermissions: [DashboardPermissionItem] {
         [
             .init(scope: .launcherRead, title: "ランチャーの閲覧", description: "ランチャーの表示内容を読み取ります"),
             .init(scope: .launcherWrite, title: "ランチャーの変更", description: "ランチャーの表示内容を更新します"),
@@ -403,7 +405,8 @@ struct ProfilePermissionSettingsView: View {
         ]
     }
 
-    private var operationPermissions: [DashboardPermissionItem] {
+    private var operationPermissions: [DashboardPermissionItem] { Self.operationPermissions }
+    static var operationPermissions: [DashboardPermissionItem] {
         [
             .init(scope: .workspaceRead, title: "ワークスペースの閲覧", description: "許可済みワークスペースを読み取ります"),
             .init(scope: .workspaceWrite, title: "ワークスペースの変更", description: "ワークスペースの内容を更新します"),
@@ -933,7 +936,7 @@ private struct SettingsKeyValue: View {
     }
 }
 
-private struct DashboardPermissionItem: Identifiable {
+struct DashboardPermissionItem: Identifiable {
     let scope: PermissionScope
     let title: String
     let description: String
@@ -948,51 +951,63 @@ private struct DashboardPermissionTableGroup: View {
     let binding: (PermissionScope) -> Binding<Bool>
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.callout.weight(.semibold))
-                    Text(description)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 0) {
+                heading.frame(width: 230, alignment: .topLeading)
+                Divider()
+                rows.frame(minWidth: 440)
             }
-            .padding(14)
-            .frame(width: 230, alignment: .topLeading)
-
-            Divider()
-
-            VStack(spacing: 0) {
-                ForEach(Array(permissions.enumerated()), id: \.element.id) { index, permission in
-                    HStack(alignment: .center, spacing: 14) {
-                        Text(permission.title)
-                            .font(.callout.weight(.medium))
-                            .frame(width: 190, alignment: .leading)
-                        Text(permission.description)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Toggle(permission.title, isOn: binding(permission.scope))
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-
-                    if index < permissions.count - 1 {
-                        Divider()
-                    }
-                }
+            VStack(alignment: .leading, spacing: 0) {
+                heading
+                Divider()
+                rows
             }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var heading: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.callout.weight(.semibold))
+                Text(description)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+    }
+
+    private var rows: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(permissions.enumerated()), id: \.element.id) { index, permission in
+                HStack(alignment: .center, spacing: 14) {
+                    Text(permission.title)
+                        .font(.callout.weight(.medium))
+                        .frame(width: 190, alignment: .leading)
+                    Text(permission.description)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Toggle(permission.title, isOn: binding(permission.scope))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+
+                if index < permissions.count - 1 {
+                    Divider()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
 
@@ -1155,7 +1170,7 @@ extension AutomationClientRow where Accessory == EmptyView {
     }
 }
 
-private struct URLRuleSettingsView: View {
+struct URLRuleSettingsView: View {
     @EnvironmentObject private var model: BrowserAppModel
     @State private var host = ""
     @State private var profileID: ProfileID?
@@ -1225,7 +1240,7 @@ private struct URLRuleSettingsView: View {
                         Image(systemName: "globe")
                             .foregroundStyle(.secondary)
                             .frame(width: 22)
-                        Text(ruleLabel(rule.pattern))
+                        Text(Self.ruleLabel(rule.pattern))
                             .font(.callout.weight(.medium))
                             .lineLimit(1)
                         Spacer()
@@ -1253,7 +1268,7 @@ private struct URLRuleSettingsView: View {
         .onChange(of: model.activeProfileID) { _, newValue in profileID = newValue }
     }
 
-    private func ruleLabel(_ pattern: URLMatchPattern) -> String {
+    static func ruleLabel(_ pattern: URLMatchPattern) -> String {
         switch pattern {
         case let .exact(url): url.absoluteString
         case let .origin(scheme, host, port): "\(scheme)://\(host)\(port.map { ":\($0)" } ?? "")"

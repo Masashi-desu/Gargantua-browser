@@ -1,24 +1,12 @@
 #include "agent_tab.h"
+#include "common_ui.h"
 #include "static_view.h"
 
 #include <algorithm>
 #include <utility>
 
 namespace gargantua {
-std::string AgentTab::Escape(const std::string& text) {
-  std::string out;
-  for (char c : text) {
-    switch (c) {
-      case '<': out += "&lt;"; break;
-      case '>': out += "&gt;"; break;
-      case '&': out += "&amp;"; break;
-      case '"': out += "&quot;"; break;
-      case '\'': out += "&#39;"; break;
-      default: out += c;
-    }
-  }
-  return out;
-}
+std::string AgentTab::Escape(const std::string& text) { return EscapeText(text); }
 namespace {
 constexpr auto kRoot = "https://agents.gargantua.invalid/";
 
@@ -46,11 +34,15 @@ void Each(List values, F f) {
 
 AgentTab::AgentTab(Window* owner, std::string tab, bool settings)
     : id(std::move(tab)), owner_(owner), files_(Object()), settings_(settings) {}
+AgentTab::AgentTab(Window* owner)
+    : id("settings"), owner_(owner), settings_(true), inline_editor_(true),
+      visible_(true) {}
 AgentTab::~AgentTab() = default;
 
 void AgentTab::Start() {
   if (started_) return;
   started_ = true;
+  if (owner_->common_) { Reload(); return; }
   static const unsigned char codex[] = {
 #include "provider_codex.inc"
   }, grok[] = {
@@ -99,6 +91,147 @@ void AgentTab::UpdateControls() {
   owner_->send_->SetTooltipText(action);
   owner_->send_->SetEnabled(!busy_ && !observing_ && (!turn_.empty() || (error_.empty() && !NeedsModel())));
   if (owner_->window_) owner_->window_->Layout();
+  if (owner_->common_ && visible_) owner_->PublishDesktop();
+}
+
+std::string AgentTab::DesktopKey(const std::string& project, const std::string& session) const {
+  return provider_ + (session.empty() ? "/project/" + project : "/session/" + session);
+}
+
+// The UI gets display text and session references. Approvals, login and
+// key entry stay in trusted prompts. Settings are rendered by Tauri.
+Dict AgentTab::Desktop() const {
+  auto state = Object();
+  auto items = CefListValue::Create();
+  auto messages = CefListValue::Create();
+  std::string title = Title();
+  auto add = [&](const std::string& key, const std::string& label, const std::string& kind) {
+    auto item = Object();
+    item->SetString("id", key);
+    item->SetString("title", label);
+    item->SetString("kind", kind);
+    items->SetDictionary(items->GetSize(), item);
+  };
+  for (const auto& project : projects_) {
+    if (hidden_.contains(project.id)) continue;
+    add(DesktopKey(project.id, {}), project.name, "project");
+    if (project.id == project_) title = project.name;
+    for (const auto& chat : project.sessions) {
+      if (hidden_.contains("s-" + chat.id)) continue;
+      add(DesktopKey(project.id, chat.id), chat.title, "conversation");
+      if (chat.id == session_) title = chat.title;
+    }
+  }
+  for (const auto* list : {&history_, &messages_}) {
+    for (const auto& message : *list) {
+      auto item = Object();
+      item->SetString("role", message.role);
+      item->SetString("text", message.text);
+      messages->SetDictionary(messages->GetSize(), item);
+    }
+  }
+  state->SetList("items", items);
+  state->SetList("messages", messages);
+  state->SetString("title", title);
+  state->SetString("session", DesktopKey(project_, session_));
+  state->SetString("draftSession", DesktopKey(project_, {}));
+  auto choices = CefListValue::Create();
+  for (const auto* provider : providers) {
+    auto option = Object();
+    option->SetString("id", provider);
+    option->SetString("title", Name(provider));
+    choices->SetDictionary(choices->GetSize(), option);
+  }
+  state->SetList("providers", choices);
+  state->SetString("provider", provider_);
+  const bool idle = !settings_ && !busy_ && !observing_ && turn_.empty() && approval_.empty();
+  state->SetBool("canChooseProvider", idle);
+  state->SetBool("canLoadMore", idle && !cursor_.empty());
+  state->SetBool("canLoadEarlier", idle && !session_.empty() && !before_.empty() && history_.size() + messages_.size() < 600);
+  state->SetBool("canReviewApproval", !settings_ && !busy_ && !observing_ && !approval_.empty());
+  const bool ready = !settings_ && !busy_ && !observing_ && !project_.empty();
+  auto models = CefListValue::Create();
+  if (!models_.empty()) {
+    const auto& current = session_.empty() ? default_model_ : model_;
+    std::string initial = OpenCode() ? "モデルを選択" : "既定のモデル";
+    if (!current.empty()) initial = "変更しない（" + current + "）";
+    auto option = Object();
+    option->SetString("id", "");
+    option->SetString("title", initial);
+    models->SetDictionary(0, option);
+    for (const auto& model : models_) {
+      auto choice = Object();
+      choice->SetString("id", model.id);
+      choice->SetString("title", model.name);
+      choice->SetString("provider", model.provider_name);
+      models->SetDictionary(models->GetSize(), choice);
+    }
+  }
+  state->SetList("models", models);
+  state->SetString("model", selected_model_);
+  state->SetBool("canChooseModel", idle && !models_.empty());
+  state->SetBool("canSend", ready && turn_.empty() && error_.empty() && !NeedsModel());
+  state->SetBool("canStop", ready && !turn_.empty());
+  state->SetString("status", !approval_.empty() ? "承認待ちの操作があります。" :
+      !error_.empty() ? error_ : settings_ ? "「エージェント設定」でプロバイダーを設定してください。" :
+      busy_ ? "読み込み中…" : !turn_.empty() ? "実行中" : project_.empty() ?
+      "プロジェクトを選択するか、「エージェント設定」から追加してください。" :
+      NeedsModel() ? "送信するモデルを選択してください。" : ProviderName());
+  return state;
+}
+
+void AgentTab::DesktopAction(Dict event) {
+  const auto kind = Text(event, "kind");
+  const auto key = Text(event, "id");
+  if (!visible_) return;
+  if (Text(event, "session") != DesktopKey(project_, session_) || busy_) return;
+  if (kind == "reviewApproval") {
+    if (settings_ || observing_ || approval_.empty()) return;
+    const auto pending = approval_;
+    const bool allowed = CommonUI::Confirm(ProviderName() + " からの確認\n\n" + description_ + "\n\n今回のみ許可しますか？");
+    if (visible_ && owner_->AgentSelected() && approval_ == pending)
+      Follow({allowed ? "accept" : "decline", {}, pending});
+    return;
+  }
+  if (kind == "refreshAgent") { Reload(); return; }
+  if (settings_) { Mode(false); return; }
+  if (kind == "chooseProvider") {
+    if (Desktop()->GetBool("canChooseProvider")) SwitchProvider(key);
+  } else if (kind == "loadMore") {
+    if (Desktop()->GetBool("canLoadMore")) ListProjects(true);
+  } else if (kind == "loadEarlier") {
+    if (Desktop()->GetBool("canLoadEarlier")) Read(true);
+  } else if (kind == "chooseModel") {
+    if (!Desktop()->GetBool("canChooseModel")) return;
+    if (!key.empty() && std::none_of(models_.begin(), models_.end(),
+          [&](const auto& model) { return model.id == key; })) return;
+    selected_model_ = key;
+    Display();
+  } else if (kind == "send" || kind == "stop") {
+    auto state = Desktop();
+    if (kind == "send" && state->GetBool("canSend")) {
+      ReplaceText(owner_->prompt_, Text(event, "value"));
+      Submit(false);
+    } else if (kind == "stop" && state->GetBool("canStop")) Submit(true);
+  } else if (kind == "newConversation") {
+    if (!project_.empty()) { Choose(project_, {}); Display(); }
+    else owner_->SettingsAddress("gargantua://settings/providers");
+  } else if (kind == "conversation") {
+    for (const auto& project : projects_) {
+      if (hidden_.contains(project.id)) continue;
+      if (key == DesktopKey(project.id, {})) {
+        Choose(project.id, {});
+        Display();
+        return;
+      }
+      for (const auto& chat : project.sessions) {
+        if (DesktopKey(project.id, chat.id) == key && !hidden_.contains("s-" + chat.id)) {
+          Choose(project.id, chat.id);
+          return;
+        }
+      }
+    }
+  }
 }
 
 // A delayed reply is scoped to this tab and operation. No request here runs
@@ -438,8 +571,13 @@ std::string AgentTab::LinkTo(const std::string& label, Link link, const std::str
 }
 
 void AgentTab::Follow(const Link& link) {
-  if (!visible_ || !owner_->AgentSelected() || owner_->Exiting()) return;
+  if (!visible_ || owner_->Exiting() ||
+      (inline_editor_ ? !owner_->ManagingProviders() : !owner_->AgentSelected())) return;
   const auto& command = link.command;
+  if (inline_editor_ && command == "chat") {
+    owner_->OpenAgents(false, provider_);
+    return;
+  }
   if (settings_ && command == "cancel" && setup_operation_ == "login") {
     ++generation_;
     busy_ = false;
@@ -506,6 +644,21 @@ void AgentTab::Follow(const Link& link) {
 }
 
 void AgentTab::Display() {
+  if (inline_editor_) {
+    if (!visible_ || owner_->management_.providers.get() != this) return;
+    auto& view = owner_->management_;
+    auto doc = std::make_unique<SettingsDocument>();
+    DescribeProviders(*doc);
+    ++view.revision;
+    view.document = std::move(doc);
+    owner_->PublishDesktop();
+    return;
+  }
+  if (owner_->common_) {
+    if (owner_->ManagingProviders() && owner_->management_.providers) owner_->management_.providers->Display();
+    UpdateControls();
+    return;
+  }
   ++render_;
   links_.clear();
   if (settings_) { ShowProviders(); return; }
@@ -662,17 +815,19 @@ details div:has(.llm){min-width:min(38vw,335px)}
   Publish(html);
 }
 
+void AgentTab::FollowURL(const std::string& url) {
+  auto found = links_.find(url);
+  if (found == links_.end()) return;
+  const auto link = found->second;
+  Follow(link);
+}
+
 void AgentTab::Publish(const std::string& html) {
   files_->SetBinary("index.html", CefBinaryValue::Create(html.data(), html.size()));
   if (!view) {
     view = StaticView(owner_->agent_context_, kRoot, files_, [weak = weak_from_this()](const std::string& url) {
       OnUI([weak, url] {
-        auto tab = weak.lock();
-        if (!tab) return;
-        auto found = tab->links_.find(url);
-        if (found == tab->links_.end()) return;
-        const auto link = found->second;
-        tab->Follow(link);
+        if (auto tab = weak.lock()) tab->FollowURL(url);
       });
     });
     if (!view) { owner_->Status("エージェント画面を開けません。"); return; }

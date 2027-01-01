@@ -46,3 +46,36 @@ if [ -n "$APP" ] && [ "${SKIP_CODESIGN:-0}" != "1" ]; then
         --identifier org.gargantua.browser.core "$TEMP"
 fi
 mv -f "$TEMP" "$DEST/gargantua-core"
+
+# The Tauri runtime is a desktop-only Cargo workspace. Keep its build
+# products out of the mobile/static core build and sign each nested binary.
+export CARGO_TARGET_DIR="$ROOT/../desktop/ui/target"
+set -- cargo build --locked --manifest-path "$ROOT/../desktop/ui/Cargo.toml"
+UI_BIN="$CARGO_TARGET_DIR/$PROFILE"
+if [ "$PROFILE" = release ]; then set -- python3 core/build-release.py "$@" --release; fi
+if [ "$(uname -m)" != "$ARCH" ]; then
+    set -- "$@" --target "$TRIPLE"
+    UI_BIN="$CARGO_TARGET_DIR/$TRIPLE/$PROFILE"
+fi
+"$@"
+if [ -n "$APP" ]; then
+    LIB_DIR="$APP/Contents/Frameworks"
+    CLI_DIR="$APP/Contents/SharedSupport/bin"
+else
+    LIB_DIR="$DEST"
+    CLI_DIR="$DEST"
+fi
+
+install_ui_component() {
+    mkdir -p "$2"
+    TEMP=$(mktemp "$2/.ui.XXXXXX")
+    cp "$UI_BIN/$1" "$TEMP"
+    chmod 755 "$TEMP"
+    if [ -n "$APP" ] && [ "${SKIP_CODESIGN:-0}" != "1" ]; then
+        codesign --force --sign "${CODE_SIGN_IDENTITY:--}" --options runtime \
+            --identifier "org.gargantua.browser.$3" "$TEMP"
+    fi
+    mv -f "$TEMP" "$2/$1"
+}
+install_ui_component libgargantua_ui.dylib "$LIB_DIR" ui
+install_ui_component gargantua-design "$CLI_DIR" design

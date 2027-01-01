@@ -355,6 +355,15 @@ public actor EngineIndependentBrowserState {
         try await perform("tab.select", ["tabId": .init(tabID), "at": .init(date)])
     }
 
+    public func reorderTab(
+        _ tabID: TabID, before destination: TabID?, expectedOrder: [TabID], at date: Date = Date()
+    ) async throws {
+        try await perform("tab.reorder", [
+            "tabId": .init(tabID), "beforeTabId": .init(destination),
+            "expectedOrder": .init(expectedOrder), "at": .init(date)
+        ], operation: UUID())
+    }
+
     public func closeTab(_ tabID: TabID, at date: Date = Date()) async throws {
         try await perform("tab.close", ["tabId": .init(tabID), "at": .init(date)], operation: UUID())
     }

@@ -89,6 +89,7 @@ impl Supervisor {
         let window = method == "window.state";
         let address = method == "address.open";
         let agents = method == "harness.open";
+        let folder = method == "files.openTab";
         let edit = matches!(
             method,
             "profile.create"
@@ -97,7 +98,9 @@ impl Supervisor {
                 | "bookmark.toggle"
                 | "tab.close"
                 | "tab.open"
+                | "files.openTab"
                 | "tab.select"
+                | "tab.reorder"
                 | "history.clear"
                 | "session.event"
                 | "address.open"
@@ -118,7 +121,15 @@ impl Supervisor {
             }
             return Ok(reply);
         }
+        // Prepare the isolated file view before creating the tab so a
+        // failed cache allocation cannot leave a stray empty tab behind.
+        let directory_cache = folder
+            .then(|| host.view_cache(StaticView::Files))
+            .transpose()?;
         let mut reply = self.browser.dispatch(owner, request)?;
+        if let Some(cache) = directory_cache {
+            reply.data["cache"] = cache;
+        }
         if window {
             reply.data["showHiddenFiles"] = json!(self.show_hidden);
         }

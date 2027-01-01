@@ -5,6 +5,7 @@ import Foundation
 public enum GargantuaInternalDestination: Hashable, Sendable {
     case dashboard
     case agents
+    case settingsHome
     case settings(InternalSettingsPage)
 }
 
@@ -31,6 +32,7 @@ public enum GargantuaInternalURL {
 
     public static let agents = URL(string: "gargantua://agents")!
     public static let dashboard = URL(string: "gargantua://dashboard")!
+    public static let settingsHome = URL(string: "gargantua://settings")!
 
     public static func settings(_ page: InternalSettingsPage = .profile) -> URL {
         URL(string: "gargantua://settings/\(page.rawValue)")!
@@ -54,7 +56,7 @@ public enum GargantuaInternalURL {
         case "dashboard" where pathComponents.isEmpty:
             return .dashboard
         case "settings" where pathComponents.isEmpty:
-            return .settings(.profile)
+            return .settingsHome
         case "settings" where pathComponents.count == 1:
             guard let component = pathComponents.first,
                   let page = InternalSettingsPage(rawValue: component.lowercased()) else {
@@ -72,6 +74,8 @@ public enum GargantuaInternalURL {
             dashboard
         case .agents:
             agents
+        case .settingsHome:
+            settingsHome
         case let .settings(page):
             settings(page)
         }

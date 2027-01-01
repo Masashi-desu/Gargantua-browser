@@ -1,4 +1,5 @@
 #include "connection.h"
+#include "common_ui.h"
 #include "window.h"
 
 #include "include/cef_api_hash.h"
@@ -20,6 +21,7 @@ class Application final : public CefApp, public CefBrowserProcessHandler {
   explicit Application(std::shared_ptr<Connection> connection) : connection_(std::move(connection)) {}
   CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
   void OnContextInitialized() override { OpenWindow(connection_); }
+  void OnScheduleMessagePumpWork(int64_t delay_ms) override { CommonUI::Schedule(delay_ms); }
  private:
   std::shared_ptr<Connection> connection_;
   IMPLEMENT_REFCOUNTING(Application);
@@ -56,7 +58,9 @@ int Run(const CefMainArgs& arguments, void* sandbox) {
     std::fputs("Gargantua: host handshake rejected.\n", stderr);
     return 71;
   }
+  const bool common = !connection->home.empty() && CommonUI::Load();
   CefSettings settings;
+  settings.external_message_pump = common;
   settings.no_sandbox = false;
   settings.command_line_args_disabled = true;
   settings.log_severity = LOGSEVERITY_DISABLE;
@@ -72,10 +76,12 @@ int Run(const CefMainArgs& arguments, void* sandbox) {
   }
   CefRefPtr<Application> app = new Application(connection);
   if (!CefInitialize(arguments, settings, app, sandbox)) return CefGetExitCode();
-  CefRunMessageLoop();
+  int status = 0;
+  if (common) status = CommonUI::Run(connection->home);
+  else CefRunMessageLoop();
   connection->Stop();
   CefShutdown();
-  return 0;
+  return status;
 }
 }  // namespace
 }  // namespace gargantua

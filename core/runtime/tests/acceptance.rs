@@ -887,3 +887,43 @@ fn provider_management_requires_local_consent_and_disable_is_global() {
     );
     assert_eq!(reply["result"]["error"], "disabled");
 }
+
+#[test]
+fn reordering_preserves_the_selected_tab_and_rejects_stale_or_foreign_drops() {
+    let (mut rt, profile, first) = setup();
+    let next = call(&mut rt, "tab.open", json!({"profileId":profile["id"]}));
+    let last = call(&mut rt, "tab.open", json!({"profileId":profile["id"]}));
+    let original = json!([first["id"], next["id"], last["id"]]);
+    let moved = json!([next["id"], first["id"], last["id"]]);
+    let drop = json!({"tabId":next["id"],"beforeTabId":first["id"],"expectedOrder":original});
+    let window = call(&mut rt, "tab.reorder", drop.clone());
+    assert_eq!(window["tabIDs"], moved);
+    assert_eq!(window["selectedTabID"], last["id"]);
+    assert!(rt.invoke(request("tab.reorder", drop)).is_err());
+    let other = call(
+        &mut rt,
+        "profile.create",
+        json!({"name":"Other","engineId":WEBKIT}),
+    );
+    let foreign = call(&mut rt, "tab.open", json!({"profileId":other["id"]}));
+    for params in [
+        json!({"tabId":foreign["id"],"expectedOrder":moved}),
+        json!({"tabId":next["id"],"beforeTabId":foreign["id"],"expectedOrder":moved}),
+        json!({"tabId":next["id"]}),
+    ] {
+        assert!(rt.invoke(request("tab.reorder", params)).is_err());
+    }
+    let saved = call(&mut rt, "window.get", json!({"id":window["id"]}));
+    assert_eq!(saved["tabIDs"], moved);
+    let appended = call(
+        &mut rt,
+        "tab.reorder",
+        json!({"tabId":next["id"],"expectedOrder":moved}),
+    );
+    assert_eq!(
+        appended["tabIDs"],
+        json!([first["id"], last["id"], next["id"]])
+    );
+    assert_eq!(appended["selectedTabID"], last["id"]);
+    assert_eq!(call(&mut rt, "tab.get", json!({"id":next["id"]})), next);
+}

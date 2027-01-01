@@ -316,7 +316,7 @@ private struct ExtensionManagementRow: View {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(manifest.name).font(.headline)
-                    Text("\(manifest.id.rawValue) · \(manifest.version) · \(formatLabel(manifest.format))")
+                    Text("\(manifest.id.rawValue) · \(manifest.version) · \(ExtensionLabels.formatLabel(manifest.format))")
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
@@ -333,7 +333,7 @@ private struct ExtensionManagementRow: View {
                 HStack(spacing: 6) {
                     Image(systemName: report.canEnable ? "checkmark.circle.fill" : "xmark.circle")
                         .foregroundStyle(report.canEnable ? .green : .secondary)
-                    Text("\(engineLabel(report.engineID)): \(report.message)")
+                    Text("\(ExtensionLabels.engineLabel(report.engineID)): \(report.message)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -342,7 +342,7 @@ private struct ExtensionManagementRow: View {
             if let binding {
                 Picker("使用するブラウザ", selection: $selectedEngine) {
                     ForEach(item.compatibility.filter(\.canEnable), id: \.engineID) { report in
-                        Text(engineLabel(report.engineID)).tag(report.engineID)
+                        Text(ExtensionLabels.engineLabel(report.engineID)).tag(report.engineID)
                     }
                 }
                 .disabled(item.compatibility.filter(\.canEnable).isEmpty)
@@ -363,7 +363,7 @@ private struct ExtensionManagementRow: View {
                         || item.compatibility.first(where: { $0.engineID == selectedEngine })?.canEnable != true
                 )
                 if !selectedBrowserAllowsExtensions {
-                    Text("このプロフィールの\(engineLabel(selectedEngine))設定で拡張機能が無効です。")
+                    Text("このプロフィールの\(ExtensionLabels.engineLabel(selectedEngine))設定で拡張機能が無効です。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -375,7 +375,7 @@ private struct ExtensionManagementRow: View {
                 } else {
                     Text("プロフィール別の権限").font(.subheadline.bold())
                     ForEach(manifest.requestedPermissions.sorted(by: { $0.rawValue < $1.rawValue }), id: \.rawValue) { permission in
-                        Toggle(permissionLabel(permission), isOn: Binding(
+                        Toggle(ExtensionLabels.permissionLabel(permission), isOn: Binding(
                             get: { binding.grantedPermissions.contains(permission.scope) },
                             set: { granted in
                                 Task {
@@ -420,11 +420,14 @@ private struct ExtensionManagementRow: View {
         }
     }
 
-    private func engineLabel(_ id: RenderingEngineID) -> String {
+}
+
+enum ExtensionLabels {
+    static func engineLabel(_ id: RenderingEngineID) -> String {
         id == .webkit ? "WebKit" : id == .chromium ? "Chromium" : id.rawValue
     }
 
-    private func formatLabel(_ format: ExtensionFormat) -> String {
+    static func formatLabel(_ format: ExtensionFormat) -> String {
         switch format {
         case .chromium: "Chrome"
         case .webKit: "WebKit"
@@ -432,7 +435,7 @@ private struct ExtensionManagementRow: View {
         }
     }
 
-    private func permissionLabel(_ permission: ExtensionPermission) -> String {
+    static func permissionLabel(_ permission: ExtensionPermission) -> String {
         switch permission {
         case .profileRead: "プロフィール情報の読み取り"
         case .dataRead: "拡張機能データの読み取り"

@@ -6,6 +6,9 @@
 *.patch -whitespace
 # The embedded schema and engine manifests must be byte-identical on every host.
 *.sql text eol=lf
+# The editable HTML/CSS design must round-trip unchanged across platforms.
+desktop/ui/**/*.html text eol=lf
+desktop/ui/**/*.css text eol=lf
 *.json text eol=lf
 *.sh text eol=lf
 *.py text eol=lf

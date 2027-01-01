@@ -1,6 +1,6 @@
 <svg id="light" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 480" width="880" height="480" role="img" aria-labelledby="title desc" xml:lang="ja">
   <title id="title">ウィンドウごとの操作と状態</title>
-  <desc id="desc">矢印は利用側から依存先を指します。デスクトップ UI → shell-bridge（ウィンドウとコマンド）。モバイル UI → shell-bridge（画面とコマンド）。shell-bridge → contracts（コマンドの定義）。shell-bridge → IPC（デスクトップの接続）。shell-bridge → FFI（モバイルの接続）。</desc>
+  <desc id="desc">矢印は利用側から依存先を指します。PC UI（Tauri） → shell-bridge（ウィンドウとコマンド）。モバイル UI → shell-bridge（画面とコマンド）。shell-bridge → contracts（コマンドの定義）。shell-bridge → IPC（デスクトップの接続）。shell-bridge → FFI（モバイルの接続）。</desc>
   <defs id="dark">
     <style id="palette">
       @media screen and (prefers-color-scheme: dark) { :root:not(:target) { --paper:#07080b;--side:#101115;--text:#dcdbdd;--heading:#faf9f7;--muted:#b0afb2;--line:#ffffff22;--brand:#efbf94;--selected:#efbf941a;--hover:#ffffff0d;--panel:#18191e;--edge:#44454c;--rail:#76767e } }
@@ -22,8 +22,8 @@
     <rect x="24" y="68" width="407" height="84" rx="14" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>
     <rect x="41" y="90" width="40" height="40" rx="10" fill="var(--hover,#4428140c)" stroke="none"/>
     <path transform="translate(49 98)" d="M2 4h20v16H2zM2 9h20M8 9v11M5 6.5h.2" stroke="var(--muted,#635d59)" stroke-width="1.8" fill="none"/>
-    <text id="t1" x="94" y="104" font-size="20" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">デスクトップ UI</text>
-    <text id="t2" x="94" y="130" font-size="16.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="start">メニュー・キーボード操作</text>
+    <text id="t1" x="94" y="104" font-size="20" font-weight="600" fill="var(--heading,#151416)" text-anchor="start">PC UI（Tauri）</text>
+    <text id="t2" x="94" y="130" font-size="16.5" font-weight="400" fill="var(--muted,#635d59)" text-anchor="start">HTML / CSS・操作・計測</text>
   </g>
   <g id="module-1-2">
     <rect x="449" y="68" width="407" height="84" rx="14" fill="var(--panel,#ffffff)" stroke="var(--edge,#d5d0ca)" stroke-width="1.5"/>

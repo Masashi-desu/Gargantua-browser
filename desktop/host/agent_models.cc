@@ -283,6 +283,111 @@ void AgentTab::PreferenceCommand(const Link& link) {
   Display();
 }
 
+void AgentTab::DescribeModels(SettingsDocument& doc, Dict status) {
+  auto prefs = status->GetDictionary("preferences");
+  if (!prefs) { doc.Row("ハーネスの設定を再確認してください。"); return; }
+  doc.Group("preferences", "モデルの設定", "保存すると新しい会話に反映されます。", "agent");
+  if (auto draft = preference_drafts_.find(provider_); draft != preference_drafts_.end()) {
+    prefs = draft->second;
+    doc.Row("未保存の変更", {}, {
+      SettingLink(doc, "保存", {"pref", "save"}, "primary"),
+      SettingLink(doc, "変更を破棄", {"pref", "discard"})
+    });
+  }
+  const auto entries = Catalog(status, prefs);
+  const auto current = Text(prefs, "model");
+  using Options = SettingsDocument::Options;
+  Options models;
+  Dict selected;
+  for (const auto& entry : entries) {
+    if (entry.id == current) selected = entry.details;
+    if (entry.visible) {
+      const auto label = entry.provider_name.empty() ? entry.name : entry.provider_name + " · " + entry.name;
+      models.emplace_back(entry.id, label);
+    }
+  }
+  auto choose = [&](const std::string& title, const std::string& field, Options options) {
+    const bool model = field == "model";
+    const bool mode = field == "mode";
+    auto value = Text(prefs, field.c_str());
+    if (prefs->GetType(field) == VTYPE_INT) value = std::to_string(prefs->GetInt(field));
+    if (options.empty() && value.empty() && !model) return;
+    if (!mode) options.emplace(options.begin(), "", model && OpenCode() ? "会話ごとに選択" : "CLI の設定を使用");
+    else if (value.empty()) value = "build";
+    if (std::none_of(options.begin(), options.end(), [&](const auto& option) { return option.first == value; }))
+      options.emplace_back(value, "利用できません（" + value + "）");
+    doc.Row(title, {}, {doc.Select(title, value, options, [this, field](const std::string& key) {
+      Follow({"pref", field, key});
+    }, !busy_)});
+  };
+  auto supported = [&](const char* key) {
+    Options options;
+    if (auto values = selected ? selected->GetList(key) : nullptr) {
+      for (size_t i = 0; i < values->GetSize(); ++i) {
+        auto item = values->GetDictionary(i);
+        options.emplace_back(Text(item, "id"), Text(item, "name"));
+      }
+    }
+    return options;
+  };
+  choose("既定のモデル", "model", std::move(models));
+  choose("推論の強度", "effort", supported("efforts"));
+  if (provider_ == "codex") {
+    choose("サービス階層", "serviceTier", supported("tiers"));
+    choose("推論の要約", "summary", {{"auto", "自動"}, {"concise", "簡潔"}, {"detailed", "詳細"}, {"none", "なし"}});
+    choose("ウェブ検索", "webSearch", {{"cached", "キャッシュのみ"}, {"live", "ライブ検索"}, {"disabled", "オフ"}});
+  } else if (OpenCode()) {
+    choose("作業モード", "mode", {{"build", "Build（実装）"}, {"plan", "Plan（計画）"}});
+    doc.Row("選んだ提供元に会話履歴と作業に必要なコードを送信します。料金と利用条件を確認し、秘密情報は含めないでください。");
+  } else {
+    Options windows;
+    if (auto values = selected ? selected->GetList("windows") : nullptr) {
+      for (size_t i = 0; i < values->GetSize(); ++i) {
+        auto size = std::to_string(values->GetInt(i));
+        windows.emplace_back(size, size + " トークン");
+      }
+    }
+    if (windows.size() > 1 || prefs->GetInt("contextWindow")) choose("コンテキスト容量", "contextWindow", windows);
+    else if (selected && selected->GetInt("context") > 0)
+      doc.Row("コンテキスト容量", std::to_string(selected->GetInt("context")) + " トークン");
+    doc.Row("追加指示", "新しい会話で Grok Build に渡します。秘密情報を入力しないでください。", {
+      doc.Input("変更に追加", Text(prefs, "rules"), "8,192バイト以内",
+                [this](const std::string& value) { EditPreference("rules", value); }, true, !busy_)
+    });
+  }
+  doc.Row("管理", {}, {SettingLink(doc, "初期設定に戻す", {"pref", "reset"}),
+                     SettingLink(doc, "モデルの設定方法", {"modelGuide"}, "link")});
+  doc.Group("models", "モデルの表示", "この PC と登録端末のモデル選択メニューに反映します。");
+  if (!OpenCode()) {
+    doc.Row("カスタムモデル", {}, {doc.Input("モデルを追加", {}, "CLI のモデル ID",
+            [this](const std::string& value) { EditPreference("custom", value); }, false, !busy_)});
+  }
+  doc.Row("モデルの検索", {}, {
+    doc.Search(model_filter_, [this](const std::string& text) { EditPreference("filter", text); }, !busy_),
+    doc.Button("クリア", [this] { EditPreference("filter", ""); }, "link", {}, !busy_ && !model_filter_.empty())
+  });
+  size_t count = 0;
+  bool any = false;
+  for (const auto& entry : entries) {
+    if (!entry.Matches(model_filter_)) continue;
+    ++count;
+    any = any || entry.visible;
+  }
+  if (!count) doc.Row("一致するモデルがありません");
+  else doc.Row(std::to_string(count) + " / " + std::to_string(entries.size()) + " 件", {}, {
+    SettingLink(doc, any ? "該当するモデルを非表示" : "該当するモデルを表示", {"pref", "all", any ? "hide" : "show"})
+  });
+  for (const auto& entry : entries) {
+    if (!entry.Matches(model_filter_)) continue;
+    std::vector<Dict> actions;
+    actions.push_back(doc.Toggle("表示", entry.visible, [this, key = entry.id] { Follow({"pref", "toggle", key}); }, {}, !busy_));
+    if (entry.visible) actions.push_back(doc.Button(entry.id == current ? "既定" : "既定にする",
+        [this, key = entry.id] { Follow({"pref", "model", key}); }, "action", {}, !busy_ && entry.id != current));
+    if (entry.custom) actions.push_back(SettingLink(doc, "登録を外す", {"pref", "remove", entry.id}, "danger"));
+    doc.Row(entry.name, entry.provider_name.empty() ? entry.id : entry.provider_name + " · " + entry.id, std::move(actions));
+  }
+}
+
 std::string AgentTab::ShowModels(Dict status) {
   auto prefs = status->GetDictionary("preferences");
   if (!prefs) return "<p>ハーネスの設定を再確認してください。</p>";

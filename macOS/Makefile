@@ -92,6 +92,9 @@ xcode-open: xcode-check
 	open Gargantua.xcodeproj
 
 quality: xcode-check rust
+	PATH="$$HOME/.cargo/bin:$$PATH" cargo fmt --manifest-path ../desktop/ui/Cargo.toml --check
+	PATH="$$HOME/.cargo/bin:$$PATH" cargo test --manifest-path ../desktop/ui/Cargo.toml --locked
+	PATH="$$HOME/.cargo/bin:$$PATH" cargo clippy --manifest-path ../desktop/ui/Cargo.toml --locked --all-targets -- -D warnings
 	PATH="$$HOME/.cargo/bin:$$PATH" cargo test --locked --workspace
 	PATH="$$HOME/.cargo/bin:$$PATH" cargo clippy --locked --workspace --all-targets -- -D warnings
 	./scripts/verify-custom-cef-source.py
@@ -103,6 +106,7 @@ quality: xcode-check rust
 	$(MAKE) native-probe
 	xcodebuild -project Gargantua.xcodeproj -scheme Gargantua -destination 'platform=macOS' -derivedDataPath DerivedData build
 	./scripts/verify-xcode-app.sh DerivedData/Build/Products/Debug/Gargantua.app
+	GARGANTUA_CEF_CONFORMANCE_SIGNING_IDENTITY=- python3 -B scripts/test-apple-engines.py --desktop --app DerivedData/Build/Products/Debug/Gargantua.app
 
 clean:
 	swift package clean

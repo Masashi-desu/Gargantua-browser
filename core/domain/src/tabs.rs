@@ -24,6 +24,39 @@ pub fn check_revision(tab: &Tab, revision: Option<u64>) -> Result<()> {
         Ok(())
     }
 }
+/// Dragging changes only the order. A delayed drop cannot overwrite a newer
+/// order, cross a window boundary, or silently change the current selection.
+pub fn reorder(
+    window: &mut Window,
+    tab: &Tab,
+    before: Option<Uuid>,
+    expected: &[Uuid],
+    at: f64,
+) -> Result<()> {
+    if window.tabs != expected {
+        return Err(Fault::new("Conflict", "The tab order has changed."));
+    }
+    if window.id != tab.window || window.profile != tab.profile || !expected.contains(&tab.id) {
+        return Err(Fault::reference("Window does not own the tab."));
+    }
+    if before == Some(tab.id) {
+        return Ok(());
+    }
+    let mut order = expected.to_vec();
+    order.retain(|id| *id != tab.id);
+    let position = match before {
+        Some(id) => order
+            .iter()
+            .position(|item| *item == id)
+            .ok_or_else(|| Fault::reference("Invalid insertion point."))?,
+        None => order.len(),
+    };
+    order.insert(position, tab.id);
+    window.tabs = order;
+    window.updated_at = at;
+    Ok(())
+}
+
 pub fn close(window: &mut Window, tab: &Tab, at: f64) -> Result<()> {
     if window.id != tab.window || window.profile != tab.profile || !window.tabs.contains(&tab.id) {
         return Err(Fault::reference("Window does not own the tab."));

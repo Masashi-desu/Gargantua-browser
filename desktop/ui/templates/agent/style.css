@@ -1,0 +1,51 @@
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(175px, 22%) minmax(0, 1fr);
+  height: 100%;
+  background: var(--card);
+}
+
+[data-ui="conversations"] {
+  overflow: auto;
+  padding: 22px 14px;
+  background: var(--surface);
+  border-inline-end: 1px solid var(--line);
+}
+
+.conversation {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.session {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+[data-ui="agentTools"] {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+[data-ui="thread"] {
+  overflow: auto;
+  padding: 20px max(24px, calc((100% - 750px) / 2));
+}
+
+.interaction {
+  margin: 0 auto;
+  width: min(100%, 810px);
+  padding: 10px 24px 24px;
+}
+
+@media (max-width: 610px) {
+  .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .session { padding: 8px; gap: 6px; }
+  [data-ui="conversations"] { max-height: 104px; padding: 8px; }
+}

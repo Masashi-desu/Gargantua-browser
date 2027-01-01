@@ -68,6 +68,35 @@ public actor DashboardAssetBroker {
     private var activeTransport: DashboardTransport?
     private var rootDescriptor: Int32?
     private var connections: [UUID: DashboardAssetConnection] = [:]
+    private var starter: StarterStylesheet?
+
+    /// The standard launcher can follow the app palette without replacing
+    /// editable assets or making a new URL available to dashboard scripts.
+    public struct StarterStylesheet: Sendable {
+        fileprivate let html: Data
+        fileprivate let script: Data
+        fileprivate let css: Data
+        fileprivate let addition: Data
+
+        public init(html: Data, script: Data, css: Data, addition: Data) {
+            self.html = html
+            self.script = script
+            self.css = css
+            self.addition = addition
+        }
+    }
+
+    @discardableResult
+    public func setStarterStylesheet(_ stylesheet: StarterStylesheet) -> Bool {
+        guard entryPoint == "index.html", let transport = activeTransport, let rootDescriptor else { return false }
+        starter = stylesheet
+        // Check before notifying an open tab, and check again when serving
+        // CSS. Changes between the two cannot override an edited file.
+        return DashboardAssetRouter(
+            transport: transport, rootDescriptor: rootDescriptor,
+            maximumFileBytes: configuration.maximumFileBytes, starter: stylesheet
+        ).matchesStarter()
+    }
 
     public init(
         profileID: ProfileID,
@@ -206,7 +235,8 @@ public actor DashboardAssetBroker {
         let router = DashboardAssetRouter(
             transport: transport,
             rootDescriptor: connectionRootDescriptor,
-            maximumFileBytes: configuration.maximumFileBytes
+            maximumFileBytes: configuration.maximumFileBytes,
+            starter: starter
         )
         let connection = DashboardAssetConnection(
             id: id,
@@ -332,7 +362,13 @@ private struct DashboardAssetRouter: Sendable {
     private let rootDescriptor: Int32
     private let maximumFileBytes: Int
 
-    init(transport: DashboardTransport, rootDescriptor: Int32, maximumFileBytes: Int) {
+    private let starter: DashboardAssetBroker.StarterStylesheet?
+
+    init(
+        transport: DashboardTransport, rootDescriptor: Int32, maximumFileBytes: Int,
+        starter: DashboardAssetBroker.StarterStylesheet?
+    ) {
+        self.starter = starter
         self.transport = transport
         self.rootDescriptor = rootDescriptor
         self.maximumFileBytes = maximumFileBytes
@@ -389,7 +425,10 @@ private struct DashboardAssetRouter: Sendable {
         }
 
         do {
-            let asset = try load(relativePath)
+            var asset = try load(relativePath)
+            if relativePath == "dashboard.css", let starter, matchesStarter(css: asset.data) {
+                asset.data.append(starter.addition)
+            }
             let response = HTTPResponse(
                 status: 200,
                 reason: "OK",
@@ -408,7 +447,17 @@ private struct DashboardAssetRouter: Sendable {
         }
     }
 
-    private func load(_ relativePath: String) throws -> LoadedAsset {
+    func matchesStarter(css: Data? = nil) -> Bool {
+        guard let starter, starter.css.count <= maximumFileBytes - starter.addition.count else { return false }
+        func matches(_ name: String, _ expected: Data) -> Bool {
+            (try? load(name, limit: expected.count).data) == expected
+        }
+        return (css.map { $0 == starter.css } ?? matches("dashboard.css", starter.css))
+            && matches("index.html", starter.html) && matches("dashboard.js", starter.script)
+    }
+
+    private func load(_ relativePath: String, limit: Int? = nil) throws -> LoadedAsset {
+        let maximumFileBytes = min(limit ?? self.maximumFileBytes, self.maximumFileBytes)
         let pathComponents = relativePath.split(separator: "/", omittingEmptySubsequences: false)
         guard !pathComponents.isEmpty,
               pathComponents.allSatisfy({ component in

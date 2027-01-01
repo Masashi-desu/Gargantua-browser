@@ -1,0 +1,68 @@
+/* Share the first row unless a custom layout covers the window controls.
+   Set unified or separate to choose explicitly. */
+:where(:root) { --window-titlebar: auto; }
+
+.workspace {
+  display: grid;
+  height: 100%;
+  grid-template-areas: "navigation navigation" "tabs content";
+  grid-template-rows: 48px minmax(0, 1fr);
+  grid-template-columns: clamp(176px, 18vw, 248px) minmax(0, 1fr);
+}
+
+.collection {
+  grid-area: tabs;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 9px;
+  border-inline-end: 1px solid var(--line);
+}
+
+[data-ui="tabCollection"] {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: inherit;
+  gap: 4px;
+  overflow: auto;
+  scrollbar-width: none;
+}
+
+.tabActions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1px;
+}
+
+.tabActions > div { flex: none; }
+
+.navigation {
+  grid-area: navigation;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 calc(10px + var(--window-right)) 0 calc(10px + var(--window-left));
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+
+[data-ui="address"] {
+  flex: 1;
+  min-width: 120px;
+  height: 34px;
+  margin: 0 6px;
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+[data-ui="content"] {
+  grid-area: content;
+  background: var(--card);
+}
+
+@media (max-width: 840px) {
+  [data-ui="engine"] select { max-width: 92px; }
+  .navigation { gap: 0; }
+}

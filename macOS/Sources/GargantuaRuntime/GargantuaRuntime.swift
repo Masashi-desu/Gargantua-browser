@@ -281,6 +281,12 @@ public actor GargantuaRuntime {
         await emitState()
     }
 
+    public func reorderTab(_ id: TabID, before destination: TabID?, expectedOrder: [TabID]) async throws {
+        if let tab = await core.tab(id: id) { try ensureProfileIsActive(tab.profileID) }
+        try await core.reorderTab(id, before: destination, expectedOrder: expectedOrder)
+        await emitState()
+    }
+
     public func selectTab(_ id: TabID) async throws {
         if let tab = await core.tab(id: id) { try ensureProfileIsActive(tab.profileID) }
         try await core.selectTab(id)

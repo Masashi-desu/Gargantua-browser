@@ -5,6 +5,9 @@ on:
   push:
     paths:
       - "macOS/**"
+      - "desktop/ui/**"
+      - "desktop/assets/gargantua.png"
+      - "desktop/windows/gargantua.ico"
       - "core/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -13,6 +16,9 @@ on:
   pull_request:
     paths:
       - "macOS/**"
+      - "desktop/ui/**"
+      - "desktop/assets/gargantua.png"
+      - "desktop/windows/gargantua.ico"
       - "core/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -47,6 +53,7 @@ jobs:
             build
           XCODE_APP="$RUNNER_TEMP/Gargantua-Xcode/Build/Products/Debug/Gargantua.app"
           ./scripts/verify-xcode-app.sh "$XCODE_APP"
+          GARGANTUA_CEF_CONFORMANCE_SIGNING_IDENTITY=- python3 -B scripts/test-apple-engines.py --desktop --app "$XCODE_APP"
       - name: Verify Core dependency boundary
         run: |
           if rg -n '^import (AppKit|SwiftUI|WebKit|CSQLite|SQLite3|Network)$' Sources/GargantuaCore; then
@@ -55,6 +62,10 @@ jobs:
           fi
       - name: Build Rust core for SwiftPM tests
         run: make rust
+      - name: Check the common UI and profile-scoped editor on macOS
+        run: |
+          cargo test --manifest-path ../desktop/ui/Cargo.toml --locked
+          cargo clippy --manifest-path ../desktop/ui/Cargo.toml --locked --all-targets -- -D warnings
       - name: Build with warnings as errors
         run: swift build -Xswiftc -warnings-as-errors
       - name: Test with warnings as errors
@@ -78,3 +89,4 @@ jobs:
           make universal-preview
           ditto -x -k .build/universal/Gargantua-macOS-universal-preview.zip "$RUNNER_TEMP/Universal"
           python3 -B scripts/test-apple-engines.py --app "$RUNNER_TEMP/Universal/Gargantua.app"
+          GARGANTUA_CEF_CONFORMANCE_SIGNING_IDENTITY=- python3 -B scripts/test-apple-engines.py --desktop --app "$RUNNER_TEMP/Universal/Gargantua.app"

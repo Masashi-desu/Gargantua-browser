@@ -1,27 +1,39 @@
 # Gargantua for macOS
 
-macOS 版は SwiftUI / AppKit の UI で、WebKit と Chromium をプロフィールやタブごとに選べます。ブラウザの状態と SQLite の更新は [共通 Rust コア](../core/README.md) が所有し、Swift から署名済みの専用子プロセスに要求します。Swift パッケージの `GargantuaCore` と `GargantuaData` は型付きクライアントです。WKWebView は OS、Chromium は同梱 CEF で更新します。
+macOS 版は [Tauri 2 の共通 UI](../docs/02-bridges/03-ui/README.md#pc-版-ui-の共通化規約) を WKWebView で描画します。閲覧には WebKit と Chromium をプロフィールやタブごとに選べます。ブラウザの状態と SQLite の更新は [共通 Rust コア](../core/README.md) が所有し、Swift から署名済みの専用子プロセスに要求します。Swift パッケージの `GargantuaCore` と `GargantuaData` は型付きクライアントです。WKWebView は OS、Chromium は同梱 CEF で更新します。
 
 ## 必要環境
 
 - macOS 14 以降
-- Rust stable（1.90 以上）、Cargo と rustup
+- Rust stable（PC の共通 UI は 1.92 以上、コアは 1.90 以上）、Cargo と rustup
 - Xcode 16 以降（Swift 6 toolchain）
 - WebKit は OS 標準フレームワークを使用
 - Chromium は exact version / SHA-256 を固定した CEF framework と Helper app を使用
 - CEF archive の初回取得にはネットワーク接続が必要。通常の Swift build/test は CEF を取得しない
 
+## 外枠と内部画面
+
+標準では、macOS の閉じる・最小化・拡大の各ボタンとアドレス欄を最上段に置き、左側にタブを縦に並べます。「新しいタブ」の隣からエージェント、フォルダ、設定を開けます。フォルダの選択を確定すると元のタブを残して新しいタブが開きます。上段の余白をドラッグするとウィンドウが移動します。⌘, で「設定」を開き、「デザイン」→「編集用フォルダ」から HTML と CSS で [タブやアドレス欄の配置](../docs/02-bridges/03-ui/README.md#タブとウィンドウの配置) を変更できます。
+
+「設定」→「配色」から「システム」（初期値）、「ナイトモード」、「ライトモード」を選べます。通常プロフィールごとに `appearance` に選択を保存し、ライト・ナイトの各 3 色を `palette.css` で編集・共有できます。未編集の標準ホームにも選択した配色を反映します。ホームの正本や閲覧先のページは変更しません。
+
+外枠、エージェント、フォルダ、設定の 4 画面の HTML と CSS は、通常プロフィールごとに `Profiles/<UUID>/Designs` に保存します。設定から配色、作業フォルダ、プレビュー、ZIP の読み込み・書き出しを利用できます。アプリの `Contents/SharedSupport/bin/gargantua-design` からも [変更を提案](../docs/02-bridges/03-ui/README.md#cli-と-mcp)できます。⌘⌥P で候補を確認し、⌘⌥R で標準に戻せます。
+
+通常プロフィールの「設定」→「管理」と「ブラウザ」→「詳細設定」は[同じ設定タブ内で開きます](../docs/02-bridges/03-ui/README.md#設定タブ内の移動)。「設定に戻る」で一覧へ移動できます。ツールバーの「戻る」「進む」は設定タブ内の移動をたどります。設定タブを閉じると、この履歴を破棄します。
+
+設定一覧と全 15 ページは Tauri の同じ Settings WebView で表示し、[HTML と CSS で編集](../docs/02-bridges/03-ui/README.md#設定ページの配置と装飾)できます。[DesktopSettings](Sources/GargantuaApp/DesktopSettings.swift) が各機能の設定値と操作を画面に渡します。ヘッダーの名前を押すと、同じ設定タブでプロフィールを変更・作成できます。起動時や外部リンクのプロフィール選択、アドレス欄、認証情報の入力、実行承認、ファイル選択は SwiftUI / AppKit が担当します。プライベートではファイル表示の設定だけを開けます。従来の UI で起動するときは `--native-ui` または `GARGANTUA_UI=native` を指定します。
+
 標準エンジンを利用できない構成では、新規タブで今回だけ使うエンジンを選べます。保存していたタブや標準設定を変更しません。切り替えの読み込み中は「切替を中止」で元の画面を維持できます。30 秒以内に候補の読み込みが完了しない場合も元の画面に留まります。
 
 ## ローカルファイル
 
-⌘L でアドレス欄にパスを入力します。ローカルタブでは「戻る」の左の「↑」または ⌘↑ で親フォルダへ移動できます。歯車から「グローバル → ローカルファイル」の表示設定を開きます。プライベートタブではこの項目だけが表示されます。Finder での表示やパスのコピーは一覧とプレビューの右クリックメニューから選べます。
+⌘L でアドレス欄にパスを入力します。フォルダの「親フォルダ」または ⌘↑ で親に移動できます。「設定」の「隠しファイルを表示」で表示を切り替えます。プライベートタブではこの項目だけが表示されます。Finder での表示やパスのコピーは一覧とプレビューの右クリックメニューから選べます。
 
 [iPhone・iPad と共通の処理](Sources/GargantuaFiles/) がパス、メモリ内の移動履歴、一覧、下部のパンくずを扱います。[Mac の表示](Sources/GargantuaApp/LocalFileBrowserView.swift) は AppKit のテキスト表示と Quick Look を使います。
 
 ## クラウド同期
 
-「設定 → グローバル → クラウド同期」で有効にします。[Apple 共通の UI と同期処理](Sources/GargantuaSync/) は、iCloud Drive、OS の同期フォルダ、HTTPS WebDAV を組み合わせて使えます。初期状態では同期はオフです。クラウド同期をオンにして「QRコードを表示」から端末を追加します。キーと WebDAV のパスワードはキーチェーンで管理します。ホームの共有は別にオンにします。[操作手順と対象データ](../docs/04-data/04-handoff/README.md)を確認してください。
+「設定 → 管理 → クラウド同期」で有効にします。[Apple 共通の UI と同期処理](Sources/GargantuaSync/) は、iCloud Drive、OS の同期フォルダ、HTTPS WebDAV を組み合わせて使えます。初期状態では同期はオフです。クラウド同期をオンにして「QRコードを表示」から端末を追加します。キーと WebDAV のパスワードはキーチェーンで管理します。ホームの共有は別にオンにします。[操作手順と対象データ](../docs/04-data/04-handoff/README.md)を確認してください。
 
 [外部操作（ファイル・エージェント）](Sources/GargantuaSync/DeviceSettings.swift) で確認コードを照合します。「自分の端末として登録…」でホーム内の読み書きと有効なエージェントの操作を次回起動後も許可できます。「一時共有…」では終了までの間、フォルダ単位またはホーム全体で読み取りのみ・読み書きを選べます。読み書きには名前変更・移動・Mac のゴミ箱への移動も含まれます。[接続と共有の手順](../docs/04-data/04-handoff/README.md) を参照してください。
 
@@ -34,7 +46,7 @@ macOS 版は SwiftUI / AppKit の UI で、WebKit と Chromium をプロフィ�
 
 ## エージェントタブ
 
-通常プロフィールで ⇧⌘J を押すと [SwiftUI のタブ](Sources/GargantuaSync/AgentTabView.swift) を開きます。「設定 → グローバル → [エージェントハーネス](Sources/GargantuaSync/ProviderSettingsView.swift)」で Codex・Grok Build・OpenCode のうち使いたいものを有効にし、導入、接続設定、更新を行います。初期状態はすべてオフです。実行ファイルを個別に選択できます。[モデルと会話の設定](Sources/GargantuaSync/ProviderModels.swift) は CLI の候補と対応項目から選びます。OpenCode の[モデル選択](Sources/GargantuaSync/OpenCodeModelPicker.swift)は提供元を見出しにし、各モデルを直接選べます。[接続先](Sources/GargantuaSync/OpenCodeConnections.swift)には設定済みの提供元を表示し、「接続先を追加」から名前や ID で検索できます。料金にかかわらず、モデルごとに既定値と表示を設定できます。[Mac の登録画面](Sources/GargantuaSync/ProviderKeyView.swift)で利用条件に同意して本人のキーを OpenCode に渡します。OAuth や追加設定が必要な場合は OpenCode で認証し、「再確認」を押します。表示するモデルと新しい会話の既定値はこの Mac の全プロフィールで共通です。自動検出では `~/.local/bin`、`~/.grok/bin`、`~/.opencode/bin`、Homebrew などを調べます。アプリ起動時に `GARGANTUA_CODEX`、`GARGANTUA_GROK`、`GARGANTUA_OPENCODE` で各実行ファイル、`CODEX_HOME` と `GROK_HOME` で各設定ディレクトリを絶対パスで指定できます。ブラウザのヘルパーはシェル設定ファイルを読み込みません。[利用手順と権限](../docs/05-integrations/04-agents/README.md) を参照してください。
+通常プロフィールで ⇧⌘J を押すとエージェントタブを開きます。「エージェント設定」から [プロジェクトやモデルの管理ページ](Sources/GargantuaSync/DesktopProviderSettings.swift) を開けます。「設定 → 管理 → [エージェントハーネス](Sources/GargantuaSync/DesktopProviderSettings.swift)」で Codex・Grok Build・OpenCode のうち使いたいものを有効にし、導入、接続設定、更新を行います。初期状態はすべてオフです。実行ファイルを個別に選択できます。[モデルと会話の設定](Sources/GargantuaSync/ProviderModels.swift) は CLI の候補と対応項目から選びます。OpenCode の[モデル選択](Sources/GargantuaSync/DesktopProviderSettings.swift)は提供元とモデル名を併記します。[接続先](Sources/GargantuaSync/OpenCodeConnections.swift)には設定済みの提供元を表示し、「接続先を追加」から名前や ID で検索できます。料金にかかわらず、モデルごとに既定値と表示を設定できます。[Mac の登録画面](Sources/GargantuaSync/ProviderKeyView.swift)で利用条件に同意して本人のキーを OpenCode に渡します。OAuth や追加設定が必要な場合は OpenCode で認証し、「再確認」を押します。表示するモデルと新しい会話の既定値はこの Mac の全プロフィールで共通です。自動検出では `~/.local/bin`、`~/.grok/bin`、`~/.opencode/bin`、Homebrew などを調べます。アプリ起動時に `GARGANTUA_CODEX`、`GARGANTUA_GROK`、`GARGANTUA_OPENCODE` で各実行ファイル、`CODEX_HOME` と `GROK_HOME` で各設定ディレクトリを絶対パスで指定できます。ブラウザのヘルパーはシェル設定ファイルを読み込みません。[利用手順と権限](../docs/05-integrations/04-agents/README.md) を参照してください。
 
 ## ビルドとテスト
 

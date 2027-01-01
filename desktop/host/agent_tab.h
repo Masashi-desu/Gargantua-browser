@@ -13,11 +13,12 @@ struct AgentModel {
   bool Matches(const std::string& search) const;
 };
 
-// One native tab per profile window. The static document receives only
-// escaped display strings and single-render links, never an IPC capability.
+// One conversation per profile window. The settings-only instance never
+// allocates a tab, binds a conversation or creates a browser.
 class AgentTab final : public std::enable_shared_from_this<AgentTab> {
  public:
   AgentTab(Window* owner, std::string tab, bool settings);
+  explicit AgentTab(Window* owner);
   ~AgentTab();
   const std::string id;
   Ref<CefBrowserView> view;
@@ -32,8 +33,12 @@ class AgentTab final : public std::enable_shared_from_this<AgentTab> {
   void Add(const std::string& path);
   void Submit(bool allow_stop);
   void DropView();
+  void FollowURL(const std::string& url);
+  Dict Desktop() const;
+  void DesktopAction(Dict event);
 
  private:
+  friend class Window;
   struct Chat {
     std::string id, title;
     bool running;
@@ -74,9 +79,15 @@ class AgentTab final : public std::enable_shared_from_this<AgentTab> {
   std::string Connections(Dict status);
   bool ConnectionCommand(const std::string& action, const std::string& service);
   std::string ProviderName() const;
+  std::string DesktopKey(const std::string& project, const std::string& session) const;
   void ClearWorkspace();
   void SwitchProvider(const std::string& key);
   void ShowProviders();
+  void DescribeProviders(SettingsDocument& doc);
+  void DescribeProjects(SettingsDocument& doc);
+  void DescribeModels(SettingsDocument& doc, Dict status);
+  void DescribeConnections(SettingsDocument& doc, Dict status);
+  Dict SettingLink(SettingsDocument& doc, const std::string& title, Link link, const std::string& kind = "action");
   std::string ShowModels(Dict status);
   void PreferenceCommand(const Link& link);
   void SavePreferences(Dict preferences);
@@ -104,7 +115,9 @@ class AgentTab final : public std::enable_shared_from_this<AgentTab> {
   std::string selected_model_, default_model_, model_filter_, chat_filter_, connection_filter_;
   bool open_models_ = false;
   bool show_models_ = false;
+  bool adding_connection_ = false;
   bool settings_;
+  bool inline_editor_ = false;
   bool observing_ = false;
   bool shared_ = true, managing_ = false, visible_ = false, busy_ = false, started_ = false;
   uint64_t generation_ = 0, render_ = 0;

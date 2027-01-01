@@ -7,6 +7,20 @@
 #include "include/wrapper/cef_stream_resource_handler.h"
 
 namespace gargantua {
+std::string EscapeText(const std::string& text) {
+  std::string out;
+  for (char c : text) {
+    switch (c) {
+      case '<': out += "&lt;"; break;
+      case '>': out += "&gt;"; break;
+      case '&': out += "&amp;"; break;
+      case '"': out += "&quot;"; break;
+      case '\'': out += "&#39;"; break;
+      default: out += c;
+    }
+  }
+  return out;
+}
 namespace {
 class ContextHandler final : public CefRequestContextHandler {
  public:
@@ -24,17 +38,30 @@ class ContextHandler final : public CefRequestContextHandler {
 // link activation and never receives a request from a subresource.
 class StaticPage final : public CefClient, public CefBrowserViewDelegate,
                         public CefRequestHandler, public CefResourceRequestHandler,
-                        public CefLifeSpanHandler, public CefDownloadHandler {
+                        public CefLifeSpanHandler, public CefDownloadHandler, public CefInputHandler {
  public:
-  StaticPage(std::string root, Dict files, LinkHandler open, Ref<CefContextMenuHandler> menu)
-      : root_(std::move(root)), files_(files), open_(std::move(open)), menu_(menu) {}
+  StaticPage(std::string root, Dict files, LinkHandler open, Ref<CefContextMenuHandler> menu, StaticChild events = {})
+      : root_(std::move(root)), files_(files), open_(std::move(open)), menu_(menu), events_(std::move(events)) {}
+  Ref<CefInputHandler> GetInputHandler() override { return events_.shortcut ? this : nullptr; }
+  bool OnPreKeyboardEvent(Ref<CefBrowser>, const CefKeyboardInputEvent& event,
+                          const CefInputEventContext&, bool*) override {
+    return events_.shortcut && events_.shortcut(event);
+  }
+  void OnAfterCreated(Ref<CefBrowser> browser) override {
+    if (events_.created) events_.created(browser);
+  }
   Ref<CefContextMenuHandler> GetContextMenuHandler() override { return menu_; }
   Ref<CefRequestHandler> GetRequestHandler() override { return this; }
   Ref<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
   Ref<CefDownloadHandler> GetDownloadHandler() override { return this; }
   cef_runtime_style_t GetBrowserRuntimeStyle() override { return CEF_RUNTIME_STYLE_ALLOY; }
   bool CanDownload(Ref<CefBrowser>, const CefString&, const CefString&) override { return false; }
-  void OnBeforeClose(Ref<CefBrowser>) override { open_ = {}; menu_ = nullptr; }
+  void OnBeforeClose(Ref<CefBrowser>) override {
+    open_ = {};
+    menu_ = nullptr;
+    if (events_.closed) events_.closed();
+    events_ = {};
+  }
   bool OnBeforeBrowse(Ref<CefBrowser>, Ref<CefFrame> frame, Ref<CefRequest> req,
                       bool gesture, bool redirect) override {
     const auto url = req->GetURL().ToString();
@@ -87,8 +114,17 @@ class StaticPage final : public CefClient, public CefBrowserViewDelegate,
   const Dict files_;
   LinkHandler open_;
   Ref<CefContextMenuHandler> menu_;
+  StaticChild events_;
   IMPLEMENT_REFCOUNTING(StaticPage);
 };
+
+CefBrowserSettings StaticSettings() {
+  CefBrowserSettings settings;
+  settings.javascript = STATE_DISABLED;
+  settings.javascript_access_clipboard = STATE_DISABLED;
+  settings.local_storage = STATE_DISABLED;
+  return settings;
+}
 }  // namespace
 
 Ref<CefRequestContext> StaticContext(const std::string& cache, ContextReady ready) {
@@ -98,13 +134,16 @@ Ref<CefRequestContext> StaticContext(const std::string& cache, ContextReady read
   return CefRequestContext::CreateContext(isolated, new ContextHandler(std::move(ready)));
 }
 
+bool OpenStaticChild(const CefWindowInfo& info, Ref<CefRequestContext> context, const std::string& root,
+                     Dict files, LinkHandler open, StaticChild events) {
+  Ref<StaticPage> client = new StaticPage(root, files, std::move(open), nullptr, std::move(events));
+  return CefBrowserHost::CreateBrowser(info, client, root + "index.html", StaticSettings(), nullptr, context);
+}
+
 Ref<CefBrowserView> StaticView(Ref<CefRequestContext> context, const std::string& root,
                                Dict files, LinkHandler open, Ref<CefContextMenuHandler> menu) {
   Ref<StaticPage> client = new StaticPage(root, files, std::move(open), menu);
-  CefBrowserSettings settings;
-  settings.javascript = STATE_DISABLED;
-  settings.javascript_access_clipboard = STATE_DISABLED;
-  settings.local_storage = STATE_DISABLED;
-  return CefBrowserView::CreateBrowserView(client, root + "index.html", settings, nullptr, context, client);
+  return CefBrowserView::CreateBrowserView(client, root + "index.html", StaticSettings(), nullptr, context, client);
 }
+
 }  // namespace gargantua

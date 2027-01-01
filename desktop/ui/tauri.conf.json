@@ -1,0 +1,22 @@
+{
+  "productName": "Gargantua",
+  "version": "0.1.0",
+  "identifier": "org.gargantua.browser",
+  "build": { "frontendDist": "web" },
+  "app": {
+    "withGlobalTauri": true, "windows": [],
+    "security": {
+      "csp": "default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; frame-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src ipc: http://ipc.localhost; frame-ancestors 'none'",
+      "dangerousDisableAssetCspModification": ["style-src"],
+      "capabilities": [
+        { "identifier":"shell", "webviews":["shell"], "permissions":["allow-present","allow-shell-action","allow-measure","allow-window-action"] },
+        { "identifier":"agent", "webviews":["agent"], "permissions":["allow-present","allow-agent-action"] },
+        { "identifier":"directory", "webviews":["directory"], "permissions":["allow-present","allow-directory-action"] },
+        { "identifier":"settings", "webviews":["settings"], "permissions":["allow-present","allow-settings-action"] },
+        { "identifier":"sample", "webviews":["sample"], "permissions":["allow-present","allow-measure"] },
+        { "identifier":"review", "webviews":["review"], "permissions":["allow-present","allow-review-action","allow-window-action"] }
+      ]
+    }
+  },
+  "bundle": { "active":false, "icon":["../assets/gargantua.png","../windows/gargantua.ico"] }
+}

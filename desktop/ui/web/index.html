@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Gargantua</title>
+  <link rel="stylesheet" href="base.css">
+  <style id="palette"></style>
+  <style id="theme"></style>
+  <script src="ui.js" defer></script>
+</head>
+<body>
+  <div id="app"></div>
+  <!-- Only the bundled controller can mount this outside the editable layout.
+       macOS uses native buttons. The dots appear only in an inert sample. -->
+  <template id="caption">
+    <style>
+      header { height: 100%; display: flex; align-items: center; user-select: none; -webkit-user-select: none; }
+      header.separate { background: var(--surface); box-shadow: inset 0 -1px var(--line); }
+      strong {
+        margin-inline: 14px; font: 600 13px system-ui, sans-serif; color: var(--text);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      nav { display: flex; height: 100%; background: var(--card); box-shadow: inset 0 -1px var(--line); margin-left: auto; pointer-events: auto; }
+      .separate nav { background: transparent; box-shadow: none; }
+      button { display: grid; place-items: center; width: 25%; border: none; padding: 0; color: var(--text); background: none; }
+      button:hover { background: var(--hover); }
+      button:active { background: var(--wash); }
+      button:last-child:hover { background: #c52832; color: white; }
+      button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+      svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+      [hidden] { display: none; }
+      i { display: flex; gap: 9px; margin-left: 14px; }
+      b { width: 14px; height: 14px; background: #ff6058; border-radius: 50%; }
+      b:nth-child(2) { background: #ffbd30; }
+      b:last-child { background: #28c940; }
+    </style>
+    <header>
+      <i hidden aria-hidden="true"><b></b><b></b><b></b></i>
+      <strong hidden></strong>
+      <nav aria-label="ウインドウ操作">
+        <button data-command="menu" aria-label="メニュー" aria-haspopup="menu"><svg viewBox="0 0 20 20"><path d="M2 4h16M2 10h16M2 16h16"/></svg></button>
+        <button data-command="minimize" aria-label="最小化"><svg viewBox="0 0 20 20"><path d="M3 10h14"/></svg></button>
+        <button data-command="zoom" aria-label="最大化または元に戻す"><svg viewBox="0 0 20 20"><path d="M4 4h12v12H4z"/></svg></button>
+        <button data-command="close" aria-label="ウインドウを閉じる"><svg viewBox="0 0 20 20"><path d="M3 3l14 14M3 17L17 3"/></svg></button>
+      </nav>
+    </header>
+  </template>
+</body>
+</html>

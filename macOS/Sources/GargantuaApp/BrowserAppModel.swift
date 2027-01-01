@@ -20,6 +20,28 @@ extension Notification.Name {
     static let focusGargantuaAddress = Notification.Name("org.gargantua.focus-address")
 }
 
+/// The overview is always at position zero. This history belongs to the
+/// settings tab, never to a renderer, a browser tab or the profile database.
+struct SettingsNavigation {
+    private var pages: [InternalSettingsPage] = []
+    private var position = 0
+    var page: InternalSettingsPage? { position == 0 ? nil : pages[position - 1] }
+    var canGoBack: Bool { position > 0 }
+    var canGoForward: Bool { position < pages.count }
+
+    mutating func visit(_ destination: InternalSettingsPage?) {
+        guard let destination else { position = 0; return }
+        guard destination != page else { return }
+        pages.removeSubrange(position...)
+        pages.append(destination)
+        if pages.count > 64 { pages.removeFirst() }
+        position = pages.count
+    }
+
+    mutating func back() { if canGoBack { position -= 1 } }
+    mutating func forward() { if canGoForward { position += 1 } }
+}
+
 enum TabPageTransitionDirection: Equatable {
     case none
     case towardLeading
@@ -141,7 +163,13 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     @Published private(set) var cloud: CloudSyncController?
     @Published private(set) var snapshot = BrowserStateSnapshot()
-    @Published var activeProfileID: ProfileID?
+    @Published var activeProfileID: ProfileID? {
+        didSet {
+            if usesDesktopUI && activeProfileID != oldValue {
+                settingsNavigation = SettingsNavigation()
+            }
+        }
+    }
     @Published var selectedTabID: TabID?
     @Published private(set) var tabPageTransitionDirection: TabPageTransitionDirection = .none
     @Published private(set) var isSettingsTabOpen = false
@@ -152,10 +180,13 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     var showingTool: Bool { toolTab != nil }
     var agentTab: AgentWorkspace? { activeProfileID.flatMap { agentTabs[$0] } }
     @Published var providerSelection = AgentProvider.codex
-    @Published private(set) var settingsPage: InternalSettingsPage = .profile
+    @Published private(set) var settingsNavigation = SettingsNavigation()
+    var settingsPage: InternalSettingsPage { settingsNavigation.page ?? .profile }
     @Published var addressText = ""
     @Published private(set) var localFiles: [TabID: LocalFileBrowser] = [:]
     @Published var showsPrivateFileSettings = false
+    @Published var showsAgentApproval = false
+    private let usesDesktopUI: Bool
     var isEditingAddress = false {
         didSet { if !isEditingAddress { syncAddress() } }
     }
@@ -208,6 +239,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     private var proxyEndpoints: [ProfileID: LoopbackHTTPProxy.Endpoint] = [:]
     private var proxyCreationTasks: [ProfileID: ProxyCreation] = [:]
     private var dashboardBrokers: [ProfileID: DashboardBrokerLease] = [:]
+    private var launcherPalette: (profile: ProfileID, colors: LauncherColors)?
     private var dashboardBrokerCreationTasks: [ProfileID: DashboardBrokerCreation] = [:]
     private var dashboardAssetMonitors: [ProfileID: DashboardAssetChangeMonitor] = [:]
     private var deletingProfileIDs: Set<ProfileID> = []
@@ -229,7 +261,11 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     var profiles: [BrowserProfile] { snapshot.profiles }
     var activeProfile: BrowserProfile? { profiles.first { $0.id == activeProfileID } }
     var activeTabs: [BrowserTab] {
-        snapshot.tabs.filter { $0.profileID == activeProfileID }.sorted { $0.createdAt < $1.createdAt }
+        var tabs = Dictionary(uniqueKeysWithValues: snapshot.tabs
+            .filter { $0.profileID == activeProfileID }.map { ($0.id, $0) })
+        let ordered = snapshot.windows.filter { $0.profileID == activeProfileID }
+            .flatMap(\.tabIDs).compactMap { tabs.removeValue(forKey: $0) }
+        return ordered + tabs.values.sorted { $0.createdAt < $1.createdAt }
     }
     var selectedTab: BrowserTab? { snapshot.tabs.first { $0.id == selectedTabID } }
     var selectedSession: (any RenderingEngineSession)? { selectedTabID.flatMap { session(for: $0) } }
@@ -245,9 +281,14 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         return snapshot.bookmarks.first { $0.profileID == tab.profileID && $0.url == url }
     }
 
-    init() {
+    init(usesDesktopUI: Bool = false) {
+        self.usesDesktopUI = usesDesktopUI
         engineRegistry.register(WebKitEngineAdapter())
-        engineRegistry.register(ChromiumEngineAdapter())
+        engineRegistry.register(ChromiumEngineAdapter(finalizeAfterEventLoop: usesDesktopUI))
+    }
+
+    func finishDesktopShutdown() {
+        (engineRegistry.adapter(for: .chromium) as? ChromiumEngineAdapter)?.finishShutdown()
     }
 
     deinit {
@@ -592,6 +633,16 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         return capabilities.contains(.dashboardRendering) && capabilities.contains(.dashboardAPI)
     }
 
+    func reorderTab(_ id: TabID, before destination: TabID?, expectedOrder: [TabID]) async {
+        guard let runtime,
+              let owner = snapshot.windows.first(where: { $0.profileID == activeProfileID && $0.tabIDs.contains(id) }),
+              owner.tabIDs == expectedOrder else { return }
+        do {
+            try await runtime.reorderTab(id, before: destination, expectedOrder: expectedOrder)
+            snapshot = await runtime.snapshot()
+        } catch { alertMessage = error.localizedDescription }
+    }
+
     func selectTab(_ tabID: TabID) async {
         guard let runtime else { return }
         do {
@@ -656,16 +707,26 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func openSettingsTab(page: InternalSettingsPage? = nil) {
-        guard activeProfile?.isEphemeral != true else {
-            if selectedLocalURL != nil && (page == nil || page == .files) {
-                showsPrivateFileSettings = true
-            } else {
+        if activeProfile?.isEphemeral == true {
+            guard page == nil || page == .files else {
                 showProfileChooser = true
+                return
             }
-            return
+            guard usesDesktopUI else {
+                if selectedLocalURL != nil { showsPrivateFileSettings = true }
+                else { showProfileChooser = true }
+                return
+            }
+            // The private tab has no profile pages or navigation history.
+            settingsNavigation = SettingsNavigation()
+        } else if usesDesktopUI {
+            showsAgentApproval = false
+            settingsNavigation.visit(page)
+        } else if let page {
+            settingsNavigation.visit(page)
+        } else if selectedLocalURL != nil && !showingTool {
+            settingsNavigation.visit(.files)
         }
-        if let page { settingsPage = page }
-        else if selectedLocalURL != nil && !showingTool { settingsPage = .files }
         preparePageTransition(to: .settings)
         isSettingsTabOpen = true
         toolTab = .settings
@@ -680,9 +741,10 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         syncAddress()
     }
 
-    func selectSettingsPage(_ page: InternalSettingsPage) {
-        guard settingsPage != page else { return }
-        settingsPage = page
+    func selectSettingsPage(_ page: InternalSettingsPage?) {
+        guard isSettingsTabSelected, activeProfile?.isEphemeral == false,
+              settingsNavigation.page != page else { return }
+        settingsNavigation.visit(page)
         syncAddress()
     }
 
@@ -691,6 +753,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             preparePageTransition(to: .tab(selectedTabID))
         }
         isSettingsTabOpen = false
+        if usesDesktopUI { settingsNavigation = SettingsNavigation() }
         if isSettingsTabSelected { toolTab = nil }
         syncAddress()
     }
@@ -793,6 +856,32 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         }
     }
 
+    /// Only the native picker starts a new folder tab. The URL stays in
+    /// LocalFileBrowser, outside the core's persisted URLs and history.
+    func openDirectoryTab(_ url: URL) async {
+        guard url.isFileURL, url.host?.isEmpty != false, let runtime,
+              let source = selectedTab, activeProfileID == source.profileID else { return }
+        let sourceTool = (isAgentTabSelected, isSettingsTabSelected)
+        do {
+            let tab = try await runtime.openTab(profileID: source.profileID, url: nil, engineID: source.engineID)
+            do {
+                try await ensureSession(for: tab.id)
+            } catch {
+                try? await closeReplacedTab(tab.id)
+                throw error
+            }
+            let current = await runtime.snapshot()
+            guard activeProfileID == source.profileID, selectedTabID == source.id,
+                  sourceTool == (isAgentTabSelected, isSettingsTabSelected) else {
+                try await closeReplacedTab(tab.id)
+                return
+            }
+            snapshot = current
+            selectBrowserTabInUI(tab.id)
+            await openLocalItem(url, in: tab.id)
+        } catch { alertMessage = error.localizedDescription }
+    }
+
     func openLocalItem(_ url: URL, in tabID: TabID) async {
         guard url.isFileURL, url.host?.isEmpty != false, selectedTab?.id == tabID,
               pendingSwitches[tabID] == nil, !engineSwitchOperationTabIDs.contains(tabID) else { return }
@@ -822,6 +911,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         switch destination {
         case .agents:
             openAgentTab()
+        case .settingsHome:
+            pendingInternalDestination = nil
+            openSettingsTab(page: usesDesktopUI ? nil : .profile)
         case let .settings(page):
             pendingInternalDestination = nil
             openSettingsTab(page: page)
@@ -1002,6 +1094,11 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func goBack() async {
+        if isSettingsTabSelected {
+            settingsNavigation.back()
+            syncAddress()
+            return
+        }
         if let id = selectedTabID, var browser = localFiles[id], browser.url != nil {
             browser.back()
             await showLocalFiles(browser, in: id)
@@ -1013,6 +1110,11 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func goForward() async {
+        if isSettingsTabSelected {
+            settingsNavigation.forward()
+            syncAddress()
+            return
+        }
         if let id = selectedTabID, var browser = localFiles[id], browser.canGoForward {
             browser.forward()
             await showLocalFiles(browser, in: id)
@@ -3444,6 +3546,81 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         } catch { alertMessage = error.localizedDescription }
     }
 
+    /// Only RGB bytes and a resolved mode cross from the shared shell.
+    /// The starter's editable HTML, JS and CSS stay byte-identical on disk.
+    @MainActor struct LauncherColors: Equatable {
+        let dark: Bool
+        let accent: [UInt8]
+        let surface: [UInt8]
+        let text: [UInt8]
+
+        init?(_ values: [String: Any]) {
+            guard let dark = values["dark"] as? Bool,
+                  let accent = values["accent"] as? [UInt8], accent.count == 3,
+                  let surface = values["surface"] as? [UInt8], surface.count == 3,
+                  let text = values["text"] as? [UInt8], text.count == 3 else { return nil }
+            self.dark = dark
+            self.accent = accent
+            self.surface = surface
+            self.text = text
+        }
+
+        private static let assets: [String: Data] = {
+            let bundle = BrowserAppModel.applicationResourceBundle
+            var result = [String: Data]()
+            for name in ["index.html", "dashboard.js", "dashboard.css", "appearance.css"] {
+                if let url = bundle.url(forResource: name, withExtension: nil, subdirectory: "DefaultDashboard")
+                    ?? bundle.url(forResource: name, withExtension: nil) {
+                    result[name] = try? Data(contentsOf: url)
+                }
+            }
+            return result
+        }()
+
+        var stylesheet: DashboardAssetBroker.StarterStylesheet? {
+            guard let html = Self.assets["index.html"], let script = Self.assets["dashboard.js"],
+                  let css = Self.assets["dashboard.css"], let rules = Self.assets["appearance.css"] else { return nil }
+            func rgb(_ channels: [UInt8]) -> String {
+                "rgb(\(channels.map(String.init).joined(separator: ",")))"
+            }
+            var addition = Data("""
+
+            :root {
+              color-scheme: \(dark ? "dark" : "light");
+              --accent: \(rgb(accent));
+              --surface: \(rgb(surface));
+              --text: \(rgb(text));
+            }
+
+            """.utf8)
+            addition.append(rules)
+            return .init(html: html, script: script, css: css, addition: addition)
+        }
+    }
+
+    func updateLauncherColors(_ colors: LauncherColors, profileID: ProfileID) {
+        guard usesDesktopUI, profileID == activeProfileID,
+              launcherPalette?.profile != profileID || launcherPalette?.colors != colors else { return }
+        launcherPalette = (profileID, colors)
+        guard let lease = dashboardBrokers[profileID], lease.assetRevision == Self.bundledDashboardRevision,
+              let stylesheet = colors.stylesheet else { return }
+        Task { [weak self] in
+            guard let self, self.launcherPalette?.profile == profileID, self.launcherPalette?.colors == colors,
+                  await lease.broker.setStarterStylesheet(stylesheet), !self.isShuttingDown,
+                  self.dashboardBrokers[profileID]?.broker === lease.broker else { return }
+            // Refresh only the matching local stylesheet. No CSS or paths
+            // enter this fixed script. A search or open site editor survives.
+            let openLaunchers = self.sessions.values.filter {
+                $0.configuration.profileID == profileID &&
+                    $0.configuration.dashboard?.dashboardID == lease.dashboardID &&
+                    $0.configuration.dashboard?.assetRevision == lease.assetRevision
+            }
+            for session in openLaunchers {
+                await (session as? any DashboardAPIEngineSession)?.refreshLauncherStylesheet()
+            }
+        }
+    }
+
     private func ensureDashboard(for profile: BrowserProfile) async throws {
         guard let runtime, !profile.isEphemeral else { return }
         let requestedPermissions: Set<PermissionScope> = [
@@ -3616,6 +3793,10 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             ),
             forKey: profileID
         )
+        if dashboard.assetRevision == Self.bundledDashboardRevision, launcherPalette?.profile == profileID,
+           let stylesheet = launcherPalette?.colors.stylesheet {
+            await result.0.setStarterStylesheet(stylesheet)
+        }
         if let previous, previous.broker !== result.0 { await previous.broker.stop() }
         startDashboardAssetMonitor(profileID: profileID, root: root)
         return result.1
@@ -3769,7 +3950,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         if isAgentTabSelected {
             address = GargantuaInternalURL.agents.absoluteString
         } else if isSettingsTabSelected {
-            address = GargantuaInternalURL.settings(settingsPage).absoluteString
+            address = usesDesktopUI && settingsNavigation.page == nil
+                ? GargantuaInternalURL.settingsHome.absoluteString
+                : GargantuaInternalURL.settings(settingsPage).absoluteString
         } else if let url = selectedLocalURL {
             address = url.path
         } else if let tab = selectedTab {
@@ -3904,7 +4087,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         return url
     }
 
-    private static func applicationSupportRoot() throws -> URL {
+    static func applicationSupportRoot() throws -> URL {
         if let override = ProcessInfo.processInfo.environment["GARGANTUA_HOME"], !override.isEmpty {
             return URL(fileURLWithPath: override, isDirectory: true).standardizedFileURL
         }

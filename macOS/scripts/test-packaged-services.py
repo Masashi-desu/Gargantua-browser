@@ -91,9 +91,14 @@ def check_provider_package(contents):
     excluded = {".codex", ".grok", ".opencode", "codex", "grok", "opencode", "auth.json", "config.toml",
                 "opencode.json", "opencode.jsonc", "sessions", "history.jsonl", ".env"}
     check(not any(p.name.lower() in excluded for p in contents.rglob("*")), "local harness data in app")
-    core = (contents / "Helpers/gargantua-core").read_bytes()
-    check(b"/.cargo/registry/src/" not in core and os.fsencode(Path.home()) + b"/" not in core,
-          "builder's home in release core")
+    for relative in ("Helpers/gargantua-core", "Frameworks/libgargantua_ui.dylib",
+                     "SharedSupport/bin/gargantua-design"):
+        binary = (contents / relative).read_bytes()
+        check(b"/.cargo/registry/src/" not in binary and os.fsencode(Path.home()) + b"/" not in binary,
+              f"builder's home in release binary {relative}")
+    help_text = subprocess.check_output([contents / "SharedSupport/bin/gargantua-design", "--help"],
+                                        text=True, timeout=15, env=ENV)
+    check("--profile UUID" in help_text and "mcp [--write]" in help_text, "design CLI entry point")
 
 
 def main():

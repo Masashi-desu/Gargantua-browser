@@ -33,7 +33,7 @@ class Connection final : public std::enable_shared_from_this<Connection> {
   void Call(const std::string& method, Dict params, Reply then = {});
   void Stop();
   std::string profile;
-  std::string root;
+  std::string root, home;
   bool ephemeral = false;
 
  private:

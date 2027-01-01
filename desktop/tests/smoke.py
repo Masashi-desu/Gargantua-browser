@@ -149,7 +149,7 @@ def sandboxed_renderer(host: int) -> bool:
     return False
 
 
-def windows_close_own_window(pid: int) -> bool:
+def windows_check_own_window(pid: int, home: Path) -> bool:
     # Only used on a dedicated Windows CI runner. No global keys or mouse events.
     import ctypes
     from ctypes import wintypes
@@ -158,8 +158,59 @@ def windows_close_own_window(pid: int) -> bool:
     callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                            wintypes.LPARAM, wintypes.UINT, wintypes.UINT,
+                                            ctypes.POINTER(ctypes.c_size_t)]
+    user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
     user32.IsWindowVisible.argtypes = [wintypes.HWND]
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetParent.argtypes = [wintypes.HWND]
+    user32.GetParent.restype = wintypes.HWND
+    user32.GetMenu.argtypes = [wintypes.HWND]
+    user32.GetMenu.restype = wintypes.HMENU
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    user32.EnumChildWindows.argtypes = [wintypes.HWND, callback, wintypes.LPARAM]
+    user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+    user32.SetThreadDpiAwarenessContext.argtypes = [wintypes.HANDLE]
+    user32.SetThreadDpiAwarenessContext.restype = wintypes.HANDLE
+
+    def unified(handle):
+        # Query only this test's own window. Collect the direct EDIT and
+        # STATIC children in the same logical coordinates as the Tauri shell.
+        client, origin = wintypes.RECT(), wintypes.POINT()
+        if user32.GetMenu(handle) or not user32.GetClientRect(handle, ctypes.byref(client)):
+            return False
+        if not user32.ClientToScreen(handle, ctypes.byref(origin)):
+            return False
+        scale = user32.GetDpiForWindow(handle) / 96
+        if not scale:
+            return False
+        width, height = client.right / scale, client.bottom / scale
+        seen = {}
+
+        @callback
+        def child(widget, _):
+            if user32.GetParent(widget) != handle or not user32.IsWindowVisible(widget):
+                return True
+            name, rect = ctypes.create_unicode_buffer(64), wintypes.RECT()
+            user32.GetClassNameW(widget, name, len(name))
+            if not user32.GetWindowRect(widget, ctypes.byref(rect)):
+                return True
+            left, top = (rect.left - origin.x) / scale, (rect.top - origin.y) / scale
+            right, bottom = (rect.right - origin.x) / scale, (rect.bottom - origin.y) / scale
+            if name.value.upper() == "EDIT" and abs((top + bottom) / 2 - 24) <= 2 and right < width - 172:
+                seen["address"] = widget
+            if (name.value.upper() == "STATIC" and abs(top - 48) <= 2 and abs(right - width) <= 2
+                    and abs(bottom - height) <= 2 and abs(left - max(176, min(248, width * .18))) <= 2):
+                seen["page"] = widget
+            return True
+
+        user32.EnumChildWindows(handle, child, 0)
+        return seen if seen.keys() == {"address", "page"} else None
+
     children_json = subprocess.check_output(
         ["powershell.exe", "-NoProfile", "-Command",
          f"@(Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid}' | "
@@ -169,21 +220,58 @@ def windows_close_own_window(pid: int) -> bool:
         return False
     own = json.loads(children_json)
     own = own if isinstance(own, list) else [own]
-    closed = []
+    candidates = []
 
     @callback
-    def close(handle, _data):
+    def find_window(handle, _data):
         process_id = wintypes.DWORD()
         user32.GetWindowThreadProcessId(handle, ctypes.byref(process_id))
         label = ctypes.create_unicode_buffer(512)
         if process_id.value in own and user32.IsWindowVisible(handle):
             user32.GetWindowTextW(handle, label, len(label))
             if "test-site" in label.value and "Gargantua" in label.value:
-                closed.append(bool(user32.PostMessageW(handle, 0x0010, 0, 0)))
+                if controls := unified(handle):
+                    candidates.append((handle, controls))
         return True
 
-    user32.EnumWindows(close, 0)
-    return any(closed)
+    previous = user32.SetThreadDpiAwarenessContext(-4)  # Per-monitor v2, as in the host
+    try:
+        user32.EnumWindows(find_window, 0)
+        if not candidates:
+            return False
+        (window, controls), = candidates
+        address = controls["address"]
+        saved_tabs = rows(home, "windows")[0]["tabIDs"]
+        visits = {row["id"] for row in rows(home, "history")}
+
+        def title():
+            label = ctypes.create_unicode_buffer(512)
+            user32.GetWindowTextW(window, label, len(label))
+            return label.value
+
+        def send_to_address(message, wparam, lparam):
+            result = ctypes.c_size_t()
+            if not user32.SendMessageTimeoutW(address, message, wparam, lparam, 2, 5000, ctypes.byref(result)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return result.value
+
+        # Exercise the host's own address control. These messages target
+        # only the EDIT in our test process, even on noninteractive runners.
+        for route, expected in [("", "設定"), ("/bookmarks", "設定 · ブックマーク"),
+                                ("/providers", "設定 · エージェントハーネス"),
+                                ("/profile", "設定 · プロフィール"), ("/browser", "設定 · ブラウザ")]:
+            value = ctypes.create_unicode_buffer("gargantua://settings" + route)
+            assert send_to_address(0x000C, 0, ctypes.addressof(value))  # WM_SETTEXT
+            send_to_address(0x0102, 13, 1)  # WM_CHAR, VK_RETURN
+            wait_for("Windows settings" + route, lambda: title().endswith(" — " + expected)
+                     and not user32.IsWindowVisible(controls["page"]) and user32.IsWindowVisible(address))
+        assert rows(home, "windows")[0]["tabIDs"] == saved_tabs
+        assert {row["id"] for row in rows(home, "history")} == visits
+        assert user32.PostMessageW(window, 0x0010, 0, 0)  # WM_CLOSE
+        return True
+    finally:
+        if previous:
+            user32.SetThreadDpiAwarenessContext(previous)
 
 
 def wait_local_text(expected, *, absent=None):
@@ -282,6 +370,9 @@ def linux_flow(app, root, base):
     assert not any((row.get("url") or "").endswith("/external") for row in rows(root, "tabs"))
     focus("test-site")
     key("ctrl+shift+o")
+    # Opening the chooser fetches the one-use choice ID from the supervisor.
+    # The delay between Down and Return alone does not wait for that reply.
+    time.sleep(0.4)
     xdo("key", "--delay", "120", "Down", "Return")
     focus("cookie-present")
     assert len(children(app.pid)) == 1
@@ -393,7 +484,10 @@ def run(exe: Path):
                     if not start:
                         assert history == {v["id"] for v in rows(home, "history")}
                     if IS_WINDOWS:
-                        wait_for("Windows native browser window", lambda: windows_close_own_window(process.pid))
+                        marker = home / "Designs" / profile["id"] / ".gargantua-profile"
+                        wait_for("Windows common UI", lambda: marker.is_file(), 40)
+                        assert marker.read_text(encoding="utf-8") == profile["id"]
+                        wait_for("Windows unified toolbar and settings routes", lambda: windows_check_own_window(process.pid, home))
                     elif start:
                         linux_flow(process, home, base)
                     else:

@@ -8,7 +8,7 @@ use gargantua_runtime::now_ms;
 use serde_json::{Value, json};
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::mpsc::{SyncSender, sync_channel},
     thread,
@@ -33,6 +33,7 @@ pub struct Host {
     pub restart_allowed: bool,
     expires: Option<Instant>,
     output: SyncSender<Vec<u8>>,
+    home: PathBuf,
     storage: Storage,
 }
 
@@ -88,6 +89,7 @@ impl Host {
             delete: false,
             closing: false,
             restart_allowed,
+            home: home.to_owned(),
             storage,
             output,
             expires: Some(Instant::now() + Duration::from_secs(30)),
@@ -117,7 +119,7 @@ impl Host {
         Ok(
             json!({"nonce":nonce,"connectionId":self.instance,"version":VERSION,
             "engineId":CHROMIUM,"profileId":self.owner,"isEphemeral":self.private,
-            "root":self.storage.path,"maxFrameBytes":MAX_FRAME}),
+            "home":self.home,"root":self.storage.path,"maxFrameBytes":MAX_FRAME}),
         )
     }
     pub fn view_cache(&mut self, view: StaticView) -> Result<Value> {

@@ -279,3 +279,42 @@ private struct AgentMessageView: View {
         }
     }
 }
+
+#if os(macOS)
+/// The command and the decision must remain outside the editable document.
+public struct DesktopAgentApproval: View {
+    @ObservedObject var workspace: AgentWorkspace
+    @Environment(\.dismiss) private var dismiss
+
+    public init(workspace: AgentWorkspace) { self.workspace = workspace }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let approval = workspace.current.approval {
+                Text("\(workspace.provider.title) からの確認").font(.headline)
+                ScrollView {
+                    Text(verbatim: approval.description)
+                        .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let issue = workspace.issue { Text(issue).foregroundStyle(.red) }
+                HStack {
+                    Spacer()
+                    Button("拒否", role: .destructive) { decide(approval.id, false) }.keyboardShortcut(.cancelAction)
+                    Button("今回のみ許可") { decide(approval.id, true) }
+                }.disabled(workspace.busy)
+            } else { Button("閉じる") { dismiss() } }
+        }
+        .padding(24)
+        .frame(width: 540, height: 320)
+        .interactiveDismissDisabled()
+    }
+
+    private func decide(_ id: UUID, _ accept: Bool) {
+        Task {
+            await workspace.decide(id, accept: accept)
+            if workspace.desktopApproval != id { dismiss() }
+        }
+    }
+}
+#endif

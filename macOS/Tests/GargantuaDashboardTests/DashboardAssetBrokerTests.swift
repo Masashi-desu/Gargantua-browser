@@ -93,6 +93,44 @@ struct DashboardAssetBrokerTests {
         }
     }
 
+    @Test("only the unchanged starter receives the profile palette; canonical assets are never rewritten")
+    func starterAppearance() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = ["index.html": "starter", "dashboard.css": "body {}", "dashboard.js": "const init = 1;"]
+        for (name, source) in assets { try Data(source.utf8).write(to: root.appendingPathComponent(name)) }
+        try await withBroker(root: root) { broker, transport in
+            func getCSS(_ method: String = "GET") throws -> ParsedHTTPResponse {
+                try parsedResponse(rawRequest(
+                    port: transport.port,
+                    request: request(method: method, target: transport.physicalPathPrefix + "/dashboard.css",
+                                     port: transport.port)
+                ))
+            }
+            func apply(_ color: String) async -> Bool {
+                await broker.setStarterStylesheet(.init(html: Data("starter".utf8),
+                    script: Data("const init = 1;".utf8), css: Data("body {}".utf8),
+                    addition: Data("body { color: \(color); }".utf8)))
+            }
+            #expect(try getCSS().body == Data("body {}".utf8))
+            #expect(await apply("black"))
+            let combined = try getCSS().body
+            #expect(combined == Data("body {}body { color: black; }".utf8))
+            #expect(try getCSS("HEAD").headers["content-length"] == String(combined.count))
+            #expect(await apply("white"))
+            #expect(try getCSS().body == Data("body {}body { color: white; }".utf8))
+            for (name, source) in assets {
+                let url = root.appendingPathComponent(name)
+                #expect(try Data(contentsOf: url) == Data(source.utf8))
+                try Data("custom".utf8).write(to: url, options: .atomic)
+                let expected = name == "dashboard.css" ? "custom" : "body {}"
+                #expect(try getCSS().body == Data(expected.utf8))
+                #expect(await apply("black") == false)
+                try Data(source.utf8).write(to: url, options: .atomic)
+            }
+        }
+    }
+
     @Test("broker reads the canonical asset again after an in-place edit")
     func canonicalAssetEditsAreServedWithoutRestartingBroker() async throws {
         let root = try temporaryDirectory()

@@ -6,6 +6,28 @@ import GargantuaSync
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension InternalSettingsPage {
+    var title: String {
+        switch self {
+        case .profile: "プロフィール"
+        case .design: "デザイン"
+        case .browser: "ブラウザ"
+        case .permissions: "権限"
+        case .launcher: "ランチャー"
+        case .bookmarks: "ブックマーク"
+        case .activity: "履歴とダウンロード"
+        case .database: "データベース"
+        case .workspace: "ワークスペース"
+        case .extensions: "拡張機能"
+        case .files: "ローカルファイル"
+        case .routing: "URL の振り分け"
+        case .automation: "Automation"
+        case .sync: "クラウド同期"
+        case .providers: "エージェントハーネス"
+        }
+    }
+}
+
 struct GargantuaSettingsView: View {
     private enum Scope: String, CaseIterable {
         case profile = "プロフィール"

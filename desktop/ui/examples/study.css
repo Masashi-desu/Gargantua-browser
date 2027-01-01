@@ -1,0 +1,50 @@
+/* Study — 「設定」からこのファイルを読み込めます。
+   標準の部品をそのまま使い、横幅に合わせてタブの向きを変えます。 */
+:root {
+  --surface: #edf2fa;
+  --accent: #3456a3;
+  --text: #182944;
+}
+
+:root[data-theme="dark"] {
+  --surface: #141e30;
+  --accent: #9ec2ff;
+  --text: #e0ebff;
+}
+
+html[data-role="shell"] [data-selected="true"] [data-part="title"] {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+@media (max-width: 959px) {
+  html[data-role="shell"] .workspace {
+    grid-template-areas: "tabs" "navigation" "content";
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 48px 48px minmax(0, 1fr);
+  }
+  html[data-role="shell"] .collection {
+    flex-direction: row;
+    align-items: center;
+    padding: 0 calc(10px + var(--window-right)) 0 calc(10px + var(--window-left));
+    border-inline-end: none;
+    background: var(--card);
+    border-bottom: 1px solid var(--line);
+  }
+  html[data-role="shell"] .tab[data-selected="true"] { background: var(--surface); }
+  html[data-role="shell"] [data-ui="tabCollection"] { flex-direction: row; }
+  html[data-role="shell"] .navigation { padding: 0 10px; }
+}
+
+@media (min-width: 960px) {
+  html[data-role="shell"] .workspace { grid-template-columns: 212px minmax(0, 1fr); }
+  html[data-role="shell"] .collection { padding: 12px; }
+}
+
+html[data-role="agent"] [data-part="text"] { line-height: 2; }
+html[data-role="agent"] [data-ui="conversations"] { background: var(--wash); }
+html[data-role="directory"] [data-part="entry"] { padding-block: 7px; }
+html[data-role="directory"] [data-ui="location"] h1 { color: var(--accent); }
+html[data-role="settings"] [data-ui="palette"] { border-color: var(--ring); }
+html[data-role="settings"] [data-ui="recovery"] { order: 1; }
+html[data-role="settings"] [data-ui="about"] { order: 2; }

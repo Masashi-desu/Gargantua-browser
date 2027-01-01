@@ -75,11 +75,19 @@ impl Context<'_> {
                     .list::<Tab>(Tabs, Filter::Window(decode(&p["windowId"])?))?,
             ),
             "tab.open" => self.open_tab(p),
-            "tab.select" | "tab.close" => {
+            "tab.select" | "tab.close" | "tab.reorder" => {
                 let tab = self.tab(decode(&p["tabId"])?)?;
                 domain::check_revision(&tab, decode(&p["expectedRevision"])?)?;
                 let mut w = self.window(tab.window)?;
-                if method == "tab.close" {
+                if method == "tab.reorder" {
+                    domain::reorder(
+                        &mut w,
+                        &tab,
+                        decode(&p["beforeTabId"])?,
+                        &decode::<Vec<Uuid>>(&p["expectedOrder"])?,
+                        time(p),
+                    )?;
+                } else if method == "tab.close" {
                     domain::close(&mut w, &tab, time(p))?;
                     self.invalidate(tab.id);
                     self.db.delete(Tabs, tab.id)?;

@@ -631,6 +631,8 @@ public protocol DashboardAPIHandling: AnyObject {
 public protocol DashboardAPIEngineSession: AnyObject {
     var dashboardAPIHandler: (any DashboardAPIHandling)? { get set }
     var isDashboardAPIEnabled: Bool { get set }
+    /// Refresh only the live, unmodified launcher stylesheet. No script, path or theme input.
+    func refreshLauncherStylesheet() async
 }
 
 /// Optional capability exposed only by Gargantua's custom CEF distribution. Package validation,

@@ -192,21 +192,26 @@ private struct FileList: View {
     }
 }
 
-private enum FileAction: String, CaseIterable {
+enum FileAction: String, CaseIterable {
     case launch = "既定のアプリで開く"
     case reveal = "Finder で表示"
     case copyPath = "パスをコピー"
 
     @MainActor func perform(_ url: URL, openFailed: Binding<Bool>) {
+        if !perform(url) { openFailed.wrappedValue = true }
+    }
+
+    @MainActor func perform(_ url: URL) -> Bool {
         switch self {
         case .launch:
-            if !NSWorkspace.shared.open(url) { openFailed.wrappedValue = true }
+            return NSWorkspace.shared.open(url)
         case .reveal:
             NSWorkspace.shared.activateFileViewerSelecting([url])
         case .copyPath:
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(url.path, forType: .string)
+            return NSPasteboard.general.setString(url.path, forType: .string)
         }
+        return true
     }
 }
 
@@ -307,5 +312,26 @@ private struct FilePreview: NSViewRepresentable {
 
     static func dismantleNSView(_ view: QLPreviewView, coordinator: PreviewMenu) {
         view.close()
+    }
+}
+
+struct DesktopQuickLook: View {
+    let target: URL
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+    @State private var openFailed = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            FilePreview(target: target, url: url, openFailed: $openFailed)
+            HStack {
+                Text(verbatim: url.lastPathComponent).lineLimit(1)
+                Spacer()
+                Button("閉じる") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .frame(minWidth: 480, idealWidth: 750, minHeight: 320, idealHeight: 510)
+        .padding()
+        .alert("このファイルを開けませんでした。", isPresented: $openFailed) {}
     }
 }

@@ -1,0 +1,12 @@
+/* 4画面の共通色です。各画面の style.css でも上書きできます。 */
+:root {
+  --accent: #17665e;
+  --surface: #f2f4f4;
+  --text: #1c2a31;
+}
+
+:root[data-theme="dark"] {
+  --accent: #77d4c1;
+  --surface: #171b20;
+  --text: #e9eef1;
+}

@@ -38,6 +38,8 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 日付は Unix ミリ秒、コマンド引数は `profileId`、エンティティのフィールドは `profileID` です。`meta.requestId` は `id` と一致させ、`meta.traceId` もゼロ以外の UUID にします。最大フレームは 32 MiB、受付後の実行予算は要求期限までの残り時間と 30 秒の短い方です。[ブリッジの詳細](../docs/02-bridges/README.md) も参照してください。
 
+`state.window` はウィンドウに保存した順でタブを返します。PC での [並び替え](../docs/01-core/02-tabs/README.md#ウィンドウ内の並び替え)には `tab.reorder` を使い、移動前の全 ID と挿入先を照合します。端末上の HTML と CSS は [共通 UI](../desktop/ui/) が管理します。
+
 ## データ境界
 
 - ネイティブのアドレス欄は `address.resolve` で入力を `url` または `localPath` に分類します。Windows・Linux のホストでは `address.open` から同じ判定を呼びます。ファイルの読み取りと表示は端末側だけで行います。Web 専用の入力に使う `address.parse` はローカルパスを検索に変換せず拒否します。

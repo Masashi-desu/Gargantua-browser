@@ -1,0 +1,32 @@
+/* App-owned addendum for the unmodified starter only. The broker supplies
+   three opaque colors. These rules are never saved to the profile. */
+:root {
+  --card: color-mix(in srgb, var(--surface) 94%, var(--text));
+  --line: color-mix(in srgb, var(--text) 14%, var(--surface));
+  --muted: color-mix(in srgb, var(--text) 70%, var(--surface));
+}
+:root, body { background: var(--surface); color: var(--text); }
+.site-title, .search input, dialog, dialog label, .control-button,
+dialog input:not([type="hidden"]) { color: var(--text); }
+.search, dialog, .control-button, dialog input:not([type="hidden"]) {
+  border-color: var(--line);
+  background: var(--card);
+  box-shadow: 0 8px 26px #0000000d;
+}
+.search:focus-within, dialog input:not([type="hidden"]):focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.search-mark, .secondary-button { color: var(--accent); }
+.secondary-button { border-color: var(--accent); }
+.search input::placeholder, .status, .close-button { color: var(--muted); }
+.site-icon, .add-icon, .primary-button {
+  border-color: transparent;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.site-button:hover .site-icon, .add-button:hover .add-icon, .control-button:hover {
+  background: color-mix(in srgb, var(--accent) 20%, var(--surface));
+}
+.delete-button:hover { color: white; background: #972733; }
+.form-error { color: light-dark(#ad1f2d, #ffacb1); }

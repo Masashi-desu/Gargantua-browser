@@ -55,9 +55,11 @@ ADD_LOGICAL_TARGET(libcef_lib "${CEF_LIB_RELEASE}" "${CEF_LIB_RELEASE}")
 set(HOST_SOURCES
   host/entry.cc
   host/connection.cc
+  host/common_ui.cc
   host/browser.cc
   host/cloud_home.cc
   host/static_view.cc
+  host/management.cc
   host/agent_tab.cc
   host/agent_providers.cc
   host/agent_connections.cc
@@ -75,7 +77,7 @@ if(WIN32)
   elseif(MINGW)
     target_link_options(gargantua-host PRIVATE -static -Wl,--dynamicbase,--nxcompat,--high-entropy-va)
   endif()
-  target_link_libraries(gargantua-host PRIVATE bcrypt shell32)
+  target_link_libraries(gargantua-host PRIVATE bcrypt shell32 comctl32 gdi32 user32)
   install(PROGRAMS "${CEF_BINARY_DIR_RELEASE}/bootstrap.exe" DESTINATION . RENAME gargantua-host.exe)
 else()
   add_executable(gargantua-host ${HOST_SOURCES})
@@ -111,6 +113,23 @@ if(GARGANTUA_RUST_TARGET)
 else()
   set(CARGO_PRODUCT_ROOT "${GARGANTUA_TARGET_DIR}")
 endif()
+set(UI_FLAGS --locked --release --manifest-path ui/Cargo.toml --target-dir "${GARGANTUA_TARGET_DIR}/ui")
+set(UI_OUTPUT "${GARGANTUA_TARGET_DIR}/ui")
+if(GARGANTUA_RUST_TARGET)
+  list(APPEND UI_FLAGS --target "${GARGANTUA_RUST_TARGET}")
+  string(APPEND UI_OUTPUT "/${GARGANTUA_RUST_TARGET}")
+endif()
+add_custom_target(desktop-ui ALL
+  COMMAND "${Python3_EXECUTABLE}" ../core/build-release.py "${CARGO_EXECUTABLE}" build ${UI_FLAGS}
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  VERBATIM)
+install(PROGRAMS "${UI_OUTPUT}/release/gargantua-design${CMAKE_EXECUTABLE_SUFFIX}" DESTINATION .)
+if(WIN32)
+  install(FILES "${UI_OUTPUT}/release/gargantua_ui.dll" DESTINATION .)
+else()
+  install(PROGRAMS "${UI_OUTPUT}/release/libgargantua_ui.so" DESTINATION .)
+endif()
+
 set(CARGO_ACTION build)
 if(WIN32)
   enable_language(RC)
@@ -133,8 +152,9 @@ if(WIN32)
   endif()
 else()
   find_package(PkgConfig REQUIRED)
-  pkg_check_modules(FILE_UI REQUIRED IMPORTED_TARGET gio-2.0)
-  target_link_libraries(gargantua-host PRIVATE PkgConfig::FILE_UI)
+  pkg_check_modules(FILE_UI REQUIRED IMPORTED_TARGET gio-2.0 gtk+-3.0 x11)
+  pkg_check_modules(TAURI_WEBVIEW REQUIRED webkit2gtk-4.1)
+  target_link_libraries(gargantua-host PRIVATE PkgConfig::FILE_UI ${CMAKE_DL_LIBS})
   pkg_check_modules(SYNC_UI REQUIRED IMPORTED_TARGET gtk+-3.0 libsecret-1)
   target_link_libraries(gargantua-sync PRIVATE PkgConfig::SYNC_UI)
 endif()

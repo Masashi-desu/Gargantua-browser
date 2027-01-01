@@ -1,0 +1,38 @@
+.workspace {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--card);
+}
+
+.navigation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--line);
+  gap: 12px;
+}
+
+[data-ui="breadcrumbs"] {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  flex: 1;
+  gap: 4px;
+}
+
+[data-ui="location"] { padding: 24px 30px 12px; }
+
+[data-ui="entries"], [data-ui="filePreview"] {
+  flex: 1;
+  padding: 2px 24px;
+  overflow: auto;
+}
+
+[data-ui="summary"] {
+  padding: 9px 26px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}

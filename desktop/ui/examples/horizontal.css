@@ -1,0 +1,17 @@
+html[data-role="shell"] { --window-titlebar: unified; }
+html[data-role="shell"] .workspace {
+  grid-template-areas: "tabs" "navigation" "content";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 48px 48px minmax(0, 1fr);
+}
+html[data-role="shell"] .collection {
+  flex-direction: row;
+  align-items: center;
+  padding: 0 calc(10px + var(--window-right)) 0 calc(10px + var(--window-left));
+  border-inline-end: none;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+html[data-role="shell"] .tab[data-selected="true"] { background: var(--surface); }
+html[data-role="shell"] [data-ui="tabCollection"] { flex-direction: row; }
+html[data-role="shell"] .navigation { padding: 0 10px; }

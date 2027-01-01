@@ -95,14 +95,12 @@ CefMessageRouterConfig RouterConfiguration() {
   return configuration;
 }
 
-// CefInitialize must run on the macOS main thread, but it synchronously waits
-// for CEF worker threads whose native QoS is Default. Temporarily classifying
-// only that blocking initialization interval as Default prevents a
-// user-interactive main thread from waiting on lower-priority work. Restore the
-// exact caller QoS before returning to Gargantua's UI event handling.
-class ScopedCEFInitializationQoS final {
+// CefInitialize and CefShutdown run on the macOS main thread and wait
+// synchronously for worker threads at Default QoS. Match those workers
+// during each blocking call, then restore the caller's exact QoS.
+class ScopedCEFLifecycleQoS final {
  public:
-  ScopedCEFInitializationQoS() {
+  ScopedCEFLifecycleQoS() {
     if (pthread_get_qos_class_np(
             pthread_self(), &original_class_, &original_relative_priority_) != 0) {
       return;
@@ -115,15 +113,15 @@ class ScopedCEFInitializationQoS final {
         pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0) == 0;
   }
 
-  ~ScopedCEFInitializationQoS() {
+  ~ScopedCEFLifecycleQoS() {
     if (changed_) {
       pthread_set_qos_class_self_np(
           original_class_, original_relative_priority_);
     }
   }
 
-  ScopedCEFInitializationQoS(const ScopedCEFInitializationQoS&) = delete;
-  ScopedCEFInitializationQoS& operator=(const ScopedCEFInitializationQoS&) = delete;
+  ScopedCEFLifecycleQoS(const ScopedCEFLifecycleQoS&) = delete;
+  ScopedCEFLifecycleQoS& operator=(const ScopedCEFLifecycleQoS&) = delete;
 
  private:
   qos_class_t original_class_ = QOS_CLASS_UNSPECIFIED;
@@ -938,6 +936,18 @@ struct GargantuaCEFSession final
       if (browser->CanGoBack()) browser->GoBack();
     } else if ([name isEqualToString:@"forward"]) {
       if (browser->CanGoForward()) browser->GoForward();
+    } else if ([name isEqualToString:@"refreshLauncherStylesheet"]) {
+      // The launcher's CSP excludes eval. The native host accepts no
+      // source or URL for this operation, just as with dashboard bootstrap.
+      auto frame = browser->GetMainFrame();
+      if (dashboard_transport_prefix.empty() || !frame || !frame->IsValid() ||
+          !frame->GetURL().ToString().starts_with(dashboard_transport_prefix)) return;
+      frame->ExecuteJavaScript(R"JS(
+        (() => {
+          const sheet = document.querySelector('link[rel="stylesheet"][href^="dashboard.css"]');
+          if (sheet) sheet.href = 'dashboard.css?appearance=' + performance.now();
+        })()
+      )JS", frame->GetURL(), 0);
     } else if ([name isEqualToString:@"evaluate"]) {
       NSString* source = command[@"source"];
       NSString* request_id = command[@"requestId"];
@@ -1063,6 +1073,7 @@ struct GargantuaCEFSession final
       container.session = nullptr;
       auto& sessions = host->sessions;
       sessions.erase(std::remove(sessions.begin(), sessions.end(), this), sessions.end());
+      host->Emit(session_id, @{ @"type" : @"closed" });
     }
   }
 
@@ -1161,7 +1172,7 @@ int32_t gargantua_cef_create_host(
   if (configuration->abi_version != GARGANTUA_CEF_ABI_VERSION) {
     return kABIMismatch;
   }
-  ScopedCEFInitializationQoS initialization_qos;
+  ScopedCEFLifecycleQoS initialization_qos;
   auto host = std::make_unique<GargantuaCEFHost>();
   host->callback = callback;
   host->callback_context = context;
@@ -1292,6 +1303,7 @@ void gargantua_cef_shutdown_host(GargantuaCEFHost* host) {
   host->app = nullptr;
   host->persistent_contexts.clear();
   if (host->initialized) {
+    ScopedCEFLifecycleQoS shutdown_qos;
     CefShutdown();
   }
   host->set_unpacked_extension_enabled = nullptr;

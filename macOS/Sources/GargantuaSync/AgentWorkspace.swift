@@ -53,10 +53,13 @@ public final class AgentWorkspace: ObservableObject {
         return models.first { $0.id == id }?.name ?? (provider.usesOpenCode ? AgentModelChoice.hiddenRoute(id).name : id)
     }
 
-    var canSend: Bool {
+    private var readyToSend: Bool {
         (!provider.usesOpenCode || activeModel != nil)
             && connected && !busy && issue == nil && project != nil && current.session == sessionID && current.turn == nil
-            && draft.utf8.count <= 65_536 && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var canSend: Bool {
+        readyToSend && draft.utf8.count <= 65_536 && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     // Keep the picker on a writable key path. Older Swift compilers crash
@@ -353,3 +356,118 @@ struct AgentProblem: LocalizedError {
         }
     }
 }
+
+#if os(macOS)
+/// The customizable transcript never receives a provider credential, project
+/// path, permission request, or an operation to answer a permission request.
+extension AgentWorkspace {
+    private var visibleProjects: [AgentProject] {
+        visibility.projects(projects, managing: false, filter: "")
+    }
+
+    private func conversationKey(_ id: String) -> String {
+        "\(provider.rawValue).\(peer ?? "local").\(id)"
+    }
+
+    public var desktopTurn: String? { issue == nil ? current.turn : nil }
+    public var desktopApproval: UUID? { current.approval?.id }
+
+    public var desktopSession: String {
+        conversationKey(sessionID ?? "new.\(projectID ?? "")")
+    }
+
+    public var desktopDisplay: [String: Any] {
+        let entries = visibleProjects.flatMap { project in
+            [["id": conversationKey("new.\(project.id)"), "title": project.name, "kind": "project"]] +
+                project.sessions.map { ["id": conversationKey($0.id), "title": $0.title, "kind": "conversation"] }
+        }
+        let currentName = currentModel.map { id in
+            models.first { $0.id == id }?.name ?? AgentModelChoice.hiddenRoute(id).name
+        }
+        let initial = currentName.map { "変更しない（\($0)）" } ?? (provider.usesOpenCode ? "モデルを選択" : "既定のモデル")
+        let choices: [[String: String]] = models.isEmpty ? [] : [["id": "", "title": initial]] + models.map {
+            ["id": $0.id, "title": $0.name, "provider": $0.llmProvider?.name ?? ""]
+        }
+        let messages = (previous + current.messages).suffix(600).map {
+            ["role": $0.role.rawValue, "text": $0.text]
+        }
+        let status = issue ?? (busy ? "更新中…" : current.turn == nil ? modelName : "実行中…")
+        return [
+            "title": session?.title ?? project?.name ?? provider.title, "session": desktopSession,
+            "provider": provider.rawValue, "providers": AgentProvider.allCases.map { ["id": $0.rawValue, "title": $0.title] },
+            "canChooseProvider": desktopIdle, "canLoadMore": canLoadMore, "canLoadEarlier": canLoadEarlier,
+            "draftSession": conversationKey("new.\(projectID ?? "")"),
+            "items": entries, "messages": messages, "status": status, "canSend": readyToSend,
+            "models": choices, "model": selectedModel ?? "", "canChooseModel": canChooseDesktopModel,
+            "canStop": !busy && current.turn != nil && current.observing != true
+        ]
+    }
+
+    public func loadDesktop() async { await load() }
+    public func followDesktop() async { await follow() }
+
+    private var desktopIdle: Bool {
+        !busy && current.turn == nil && current.approval == nil && current.observing != true
+    }
+
+    private var canChooseDesktopModel: Bool { !models.isEmpty && desktopIdle }
+    private var canLoadMore: Bool { desktopIdle && cursor != nil }
+    private var canLoadEarlier: Bool {
+        desktopIdle && sessionID != nil && current.before != nil && previous.count + current.messages.count < 600
+    }
+
+    public func chooseDesktopProvider(_ id: String, session: String) async {
+        guard session == desktopSession, desktopIdle,
+              let choice = AgentProvider(rawValue: id), provider != choice else { return }
+        selectProvider(choice)
+        await load()
+    }
+
+    public func loadMoreDesktop(session: String) async {
+        guard session == desktopSession, canLoadMore else { return }
+        await load(more: true)
+    }
+
+    public func loadEarlierDesktop(session: String) async {
+        guard session == desktopSession, canLoadEarlier else { return }
+        await older()
+    }
+
+    public func chooseDesktopModel(_ id: String, session: String) {
+        guard session == desktopSession, canChooseDesktopModel,
+              id.isEmpty || models.contains(where: { $0.id == id }) else { return }
+        selectedModel = id.isEmpty ? nil : id
+    }
+
+    public func chooseDesktopConversation(_ key: String) async {
+        for project in visibleProjects {
+            if key == conversationKey("new.\(project.id)") {
+                newSession(project.id)
+                return
+            }
+            if let chat = project.sessions.first(where: { conversationKey($0.id) == key }) {
+                await open(project.id, session: chat.id)
+                return
+            }
+        }
+    }
+
+    public func beginDesktopConversation() -> Bool {
+        guard let id = projectID ?? visibleProjects.first?.id else { return false }
+        newSession(id)
+        return true
+    }
+
+    public func submitDesktop(_ text: String, session: String) async {
+        guard session == desktopSession, readyToSend, text.utf8.count <= 65_536,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        draft = text
+        await send()
+    }
+
+    public func stopDesktop(session: String) async {
+        guard session == desktopSession else { return }
+        await stop()
+    }
+}
+#endif
