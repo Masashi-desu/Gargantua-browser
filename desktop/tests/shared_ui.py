@@ -159,6 +159,21 @@ def exercise(executable: Path, home: Path, url: str):
         mode = home / "Designs" / profile / "appearance"
         assert not mode.exists()
         time.sleep(0.6)
+        # Reading the native editor on the isolated X server verifies both
+        # the unsubmitted draft and the trusted location when editing ends.
+        clipboard = ["xclip", "-selection", "clipboard"]
+
+        def check_address(expected):
+            key("ctrl+l")
+            key("ctrl+c")
+            wait_for("native address", lambda: subprocess.run(
+                [*clipboard, "-out"], capture_output=True, text=True, timeout=2).stdout == expected)
+
+        key("ctrl+l")
+        xdo("type", "--delay", "5", "gargantua://settings/profile")
+        check_address("gargantua://settings/profile")
+        click_control(sidebar + 12, 90)
+        check_address("gargantua://settings")
         for x, name in [(690, "dark"), (946, "light"), (441, "system"), (690, "dark")]:
             click_control(x, 265)
             wait_for("save " + name, lambda: mode.exists() and mode.read_text().strip() == name)
@@ -326,7 +341,6 @@ def exercise(executable: Path, home: Path, url: str):
         wait_for("directory tab", lambda: folder.name in windows().get(window, ""))
         # The application owns the context menu. Its Copy action resolves
         # a host-provided ID and writes only to this isolated Xvfb clipboard.
-        clipboard = ["xclip", "-selection", "clipboard"]
         subprocess.run([*clipboard, "-in"], input=b"", check=True)
         time.sleep(0.7)
         xdo("mousemove", "--window", window, "320", str(48 + 163), "click", "3")

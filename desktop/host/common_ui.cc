@@ -52,15 +52,23 @@ CefRect Bounds(Dict data, double scale) {
 
 #ifdef _WIN32
 std::wstring Wide(const std::string& value) { return CefString(value).ToWString(); }
-LRESULT CALLBACK Input(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+std::wstring InputText(HWND hwnd) {
+  std::wstring value(GetWindowTextLengthW(hwnd) + 1, L'\0');
+  value.resize(GetWindowTextW(hwnd, value.data(), static_cast<int>(value.size())));
+  return value;
+}
+LRESULT CALLBACK Input(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
+  if (msg == WM_KILLFOCUS && instance) {
+    const auto url = Wide(*reinterpret_cast<const std::string*>(data));
+    if (InputText(hwnd) != url) SetWindowTextW(hwnd, url.c_str());
+  }
   if (msg == WM_KEYDOWN && w == 'A' && GetKeyState(VK_CONTROL) < 0) {
     SendMessageW(hwnd, EM_SETSEL, 0, -1);
     return 0;
   }
   if (msg == WM_CHAR && w == VK_RETURN) {
     if (instance) {
-      std::wstring text(GetWindowTextLengthW(hwnd) + 1, L'\0');
-      text.resize(GetWindowTextW(hwnd, text.data(), static_cast<int>(text.size())));
+      const auto text = InputText(hwnd);
       auto event = Object();
       event->SetString("kind", "nativeAddress");
       event->SetString("value", text);
@@ -107,7 +115,8 @@ void Destroy(Widget widget) { gtk_widget_destroy(widget); }
 
 struct CommonUI::Native {
   Widget parent = nullptr, address = nullptr, address_box = nullptr;
-  std::string written;
+  // Latest location from the host, separate from the user's in-progress edit.
+  std::string location;
   std::map<std::string, Widget> containers;
   CefRect content;
   std::string mode, selected;
@@ -172,7 +181,7 @@ struct CommonUI::Native {
     SendMessageW(address, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
     SendMessageW(address, EM_SETLIMITTEXT, 8192, 0);
     SendMessageW(address, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"検索語、URL、ローカルパスを入力"));
-    SetWindowSubclass(address, Input, 1, 0);
+    SetWindowSubclass(address, Input, 1, reinterpret_cast<DWORD_PTR>(&location));
     SetWindowSubclass(parent, PaintAddress, 1, reinterpret_cast<DWORD_PTR>(this));
     address_box = address;
 #else
@@ -198,6 +207,11 @@ struct CommonUI::Native {
     address_box = Slot(parent);
     gtk_container_add(GTK_CONTAINER(address_box), address);
     gtk_widget_show(address);
+    g_signal_connect(address, "focus-out-event", G_CALLBACK(+[](GtkEntry* entry, GdkEvent*, gpointer) -> gboolean {
+      if (instance && instance->native_->location != gtk_entry_get_text(entry))
+        gtk_entry_set_text(entry, instance->native_->location.c_str());
+      return FALSE;
+    }), nullptr);
     g_signal_connect(address, "activate", G_CALLBACK(+[](GtkEntry* entry, gpointer) {
       if (!instance) return;
       auto event = Object();
@@ -355,21 +369,21 @@ void CommonUI::FocusAddress() {
 }
 void CommonUI::Address(const std::string& text, bool force) {
   if (!native_->address) return;
+  // An asynchronous settings or tab refresh can arrive between input and
+  // Return, including when an accessibility client edits without focus.
+  if (!force && text == native_->location) return;
+  const auto previous = std::exchange(native_->location, text);
 #ifdef _WIN32
-  if (!force && GetFocus() == native_->address) {
-    std::wstring value(GetWindowTextLengthW(native_->address) + 1, L'\0');
-    value.resize(GetWindowTextW(native_->address, value.data(), static_cast<int>(value.size())));
-    if (value != Wide(native_->written)) return;
-  }
-  if (force || native_->written != text || GetFocus() != native_->address)
-    SetWindowTextW(native_->address, Wide(text).c_str());
+  const auto value = InputText(native_->address);
+  if (!force && GetFocus() == native_->address && value != Wide(previous)) return;
+  const auto url = Wide(text);
+  if (value != url) SetWindowTextW(native_->address, url.c_str());
 #else
   auto entry = GTK_ENTRY(native_->address);
   auto value = gtk_entry_get_text(entry);
-  if (!force && gtk_widget_has_focus(native_->address) && native_->written != value) return;
+  if (!force && gtk_widget_has_focus(native_->address) && previous != value) return;
   if (text != value) gtk_entry_set_text(entry, text.c_str());
 #endif
-  native_->written = text;
 }
 
 void CommonUI::Bind(const std::string& tab, CefWindowInfo& info) {

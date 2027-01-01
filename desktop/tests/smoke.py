@@ -181,8 +181,8 @@ def windows_check_own_window(pid: int, home: Path, observed: dict) -> bool:
     observed.clear()
 
     def unified(handle, info):
-        # Query only this test's own window. Collect the direct EDIT and
-        # STATIC children in the same logical coordinates as the Tauri shell.
+        # Only direct children of the test window. Browser and settings
+        # must occupy the same slot, in the shell's logical coordinates.
         client, origin = wintypes.RECT(), wintypes.POINT()
         info["menu"] = bool(user32.GetMenu(handle))
         if not user32.GetClientRect(handle, ctypes.byref(client)):
@@ -212,13 +212,14 @@ def windows_check_own_window(pid: int, home: Path, observed: dict) -> bool:
                 return True
             if name.value.upper() == "EDIT" and abs((top + bottom) / 2 - 24) <= 2 and right < width - 172:
                 seen["address"] = widget
-            if (name.value.upper() == "STATIC" and abs(top - 48) <= 2 and abs(right - width) <= 2
-                    and abs(bottom - height) <= 2 and abs(left - max(176, min(248, width * .18))) <= 2):
-                seen["page"] = widget
+            role = {"STATIC": "page", "WRY_WEBVIEW": "settings"}.get(name.value.upper())
+            if (role and abs(top - 48) <= 2 and abs(right - width) <= 2 and abs(bottom - height) <= 2
+                    and abs(left - max(176, min(248, width * .18))) <= 2):
+                seen[role] = widget
             return True
 
         user32.EnumChildWindows(handle, child, 0)
-        return seen if not info["menu"] and seen.keys() == {"address", "page"} else None
+        return seen if not info["menu"] else {}
 
     children_json = subprocess.check_output(
         ["powershell.exe", "-NoProfile", "-Command",
@@ -243,7 +244,7 @@ def windows_check_own_window(pid: int, home: Path, observed: dict) -> bool:
             info = {"app": "Gargantua" in label.value, "site": "test-site" in label.value}
             observed["windows"].append(info)
             controls = unified(handle, info)
-            if controls and info["site"] and info["app"]:
+            if controls and controls.keys() == {"address", "page"} and info["site"] and info["app"]:
                 candidates.append((handle, controls))
         return True
 
@@ -268,16 +269,39 @@ def windows_check_own_window(pid: int, home: Path, observed: dict) -> bool:
                 raise ctypes.WinError(ctypes.get_last_error())
             return result.value
 
-        # Exercise the host's own address control. These messages target
-        # only the EDIT in our test process, even on noninteractive runners.
-        for route, expected in [("", "設定"), ("/bookmarks", "設定 · ブックマーク"),
-                                ("/providers", "設定 · エージェントハーネス"),
-                                ("/profile", "設定 · プロフィール"), ("/browser", "設定 · ブラウザ")]:
+        def address_matches(value):
+            # WM_GETTEXT is marshalled by Windows. Never log the editor's contents.
+            buf = ctypes.create_unicode_buffer(512)
+            send_to_address(0x000D, len(buf), ctypes.addressof(buf))
+            return buf.value == value
+
+        # These messages target only our test's EDIT, even on noninteractive
+        # runners. A background refresh must not replace the next input.
+        routes = [("", "設定"), ("/bookmarks", "設定 · ブックマーク"),
+                  ("/providers", "設定 · エージェントハーネス"),
+                  ("/profile", "設定 · プロフィール"), ("/browser", "設定 · ブラウザ")]
+        settings = None
+
+        def settings_ready():
+            info = observed["current"] = {}
+            current = unified(window, info)
+            label = title()
+            info["title_matches"] = label.endswith(" — " + expected)
+            info["address_matches"] = address_matches(value.value)
+            return (info["title_matches"] and info["address_matches"] and current
+                    and current.keys() == {"address", "settings"} and current["address"] == address
+                    and not user32.IsWindowVisible(controls["page"]) and current["settings"])
+
+        for route, expected in routes:
+            observed["route"] = route
             value = ctypes.create_unicode_buffer("gargantua://settings" + route)
             assert send_to_address(0x000C, 0, ctypes.addressof(value))  # WM_SETTEXT
+            assert address_matches(value.value), "settings input replaced before submit"
             send_to_address(0x0102, 13, 1)  # WM_CHAR, VK_RETURN
-            wait_for("Windows settings" + route, lambda: title().endswith(" — " + expected)
-                     and not user32.IsWindowVisible(controls["page"]) and user32.IsWindowVisible(address))
+            view = wait_for("Windows settings" + route, settings_ready)
+            if settings is None:
+                settings = view
+            assert view == settings, "settings WebView was replaced"
         assert rows(home, "windows")[0]["tabIDs"] == saved_tabs
         assert {row["id"] for row in rows(home, "history")} == visits
         assert user32.PostMessageW(window, 0x0010, 0, 0)  # WM_CLOSE
@@ -508,7 +532,7 @@ def run(exe: Path):
                             wait_for("Windows unified toolbar and settings routes",
                                      lambda: windows_check_own_window(process.pid, home, observed))
                         except AssertionError:
-                            print("Test window geometry:", json.dumps(observed), file=sys.stderr)
+                            print(f"Test window on launch {launch + 1}:", json.dumps(observed), file=sys.stderr)
                             raise
                     elif start:
                         linux_flow(process, home, base)
