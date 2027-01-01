@@ -204,7 +204,21 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
         Task { await model.toggleBookmark() }
     }
 
+    private static let captionHeight: CGFloat = 48
+
+    // Tauri reserves title-bar space. The button centers inside that space
+    // vary with AppKit's metrics and can reset during a resize.
+    private func alignWindowButtons() {
+        guard let window, window.titleVisibility == .hidden, !window.styleMask.contains(.fullScreen),
+              let parent = window.contentView else { return }
+        let inset = Self.captionHeight / 2
+        let y = parent.isFlipped ? parent.bounds.minY + inset : parent.bounds.maxY - inset
+        let center = parent.convert(NSPoint(x: parent.bounds.midX, y: y), to: nil)
+        WindowButtonLayout.center(in: window, at: center)
+    }
+
     @objc private func windowChanged() {
+        alignWindowButtons()
         // Ordinary resizing is local to Tauri. Avoid rebuilding a large
         // conversation or directory snapshot on every frame of a drag.
         if publishedControls != windowControls { scheduleUpdate() }
@@ -216,13 +230,12 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
         guard let window, let parent = window.contentView, !window.styleMask.contains(.fullScreen) else {
             return ["left": 0, "right": 0, "height": 0]
         }
-        let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-        let bounds = buttons.compactMap { window.standardWindowButton($0) }.reduce(CGRect.null) {
+        let bounds = WindowButtonLayout.types.compactMap { window.standardWindowButton($0) }.reduce(CGRect.null) {
             $0.union($1.convert($1.bounds, to: parent))
         }
-        guard !bounds.isNull else { return ["left": 84, "right": 0, "height": 48] }
+        guard !bounds.isNull else { return ["left": 84, "right": 0, "height": Self.captionHeight] }
         let bottom = parent.isFlipped ? bounds.maxY : parent.bounds.height - bounds.minY
-        return ["left": ceil(bounds.maxX + 4), "right": 0, "height": max(48, ceil(bottom + 4))]
+        return ["left": ceil(bounds.maxX + 4), "right": 0, "height": max(Self.captionHeight, ceil(bottom + 4))]
     }
 
     // The theme supplies only an opaque background. AppKit still owns the
@@ -255,6 +268,7 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
         let native = mode == "native"
         let separate = native || event["separate"] as? Bool == true
         window?.titleVisibility = separate ? .visible : .hidden
+        alignWindowButtons()
         content.autoresizingMask = native ? [.width, .height] : []
         if native {
             var frame = parent.bounds

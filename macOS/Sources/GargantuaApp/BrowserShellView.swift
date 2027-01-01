@@ -762,9 +762,17 @@ private final class WindowButtonCenteringNSView: NSView {
             NSPoint(x: bounds.midX, y: bounds.midY),
             to: nil
         )
-        let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        WindowButtonLayout.center(in: window, at: titleBarCenterInWindow)
+    }
+}
 
-        for buttonType in buttonTypes {
+// Both hosts keep AppKit's standard buttons and their native hit targets.
+@MainActor
+enum WindowButtonLayout {
+    static let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+
+    static func center(in window: NSWindow, at titleBarCenterInWindow: NSPoint) {
+        for buttonType in types {
             guard let button = window.standardWindowButton(buttonType),
                   let buttonSuperview = button.superview else { continue }
             let centerInSuperview = buttonSuperview.convert(titleBarCenterInWindow, from: nil)

@@ -79,7 +79,7 @@ struct Listing {
   List items = CefListValue::Create(), crumbs = CefListValue::Create();
   std::map<std::string, std::string> targets;
 
-  void Entry(List list, const fs::path& path, const std::string& name, bool folder, const std::string& detail = {}, bool file = false) {
+  void Entry(List list, const fs::path& path, const std::string& name, bool folder, const std::string& detail = {}, bool is_file = false) {
     auto id = std::to_string(targets.size());
     targets[id] = Utf8(path);
     auto item = Object();
@@ -87,7 +87,7 @@ struct Listing {
     item->SetString("name", name);
     item->SetString("detail", detail);
     item->SetBool("folder", folder);
-    item->SetBool("file", file);
+    item->SetBool("file", is_file);
     list->SetDictionary(list->GetSize(), item);
   }
   bool file = false;

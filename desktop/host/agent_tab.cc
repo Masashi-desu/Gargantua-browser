@@ -646,11 +646,11 @@ void AgentTab::Follow(const Link& link) {
 void AgentTab::Display() {
   if (inline_editor_) {
     if (!visible_ || owner_->management_.providers.get() != this) return;
-    auto& view = owner_->management_;
+    auto& management = owner_->management_;
     auto doc = std::make_unique<SettingsDocument>();
     DescribeProviders(*doc);
-    ++view.revision;
-    view.document = std::move(doc);
+    ++management.revision;
+    management.document = std::move(doc);
     owner_->PublishDesktop();
     return;
   }

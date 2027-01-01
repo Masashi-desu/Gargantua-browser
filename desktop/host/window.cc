@@ -784,12 +784,12 @@ void Window::PublishDesktop(bool sync_address) {
   if (connection->ephemeral) preferences->SetBool("localOnly", true);
   auto sections = CefListValue::Create();
   auto more = CefListValue::Create();
-  for (const auto& section : kSettingsSections) {
+  for (const auto& destination : kSettingsSections) {
     if (connection->ephemeral) break;
-    if (!section.listed && section.command != kSettings && section.command != kProfile) continue;
-    auto item = Param("id", section.id);
-    item->SetString("title", section.title);
-    auto list = section.listed ? sections : more;
+    if (!destination.listed && destination.command != kSettings && destination.command != kProfile) continue;
+    auto item = Param("id", destination.id);
+    item->SetString("title", destination.title);
+    auto list = destination.listed ? sections : more;
     list->SetDictionary(list->GetSize(), item);
   }
   preferences->SetList("sections", sections);

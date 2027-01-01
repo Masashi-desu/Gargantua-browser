@@ -551,8 +551,16 @@ struct DesktopProbe {
                 }
                 try await pressOverview()
                 try await atHome()
+                // Model a different AppKit title-bar inset before the next layout.
+                // The shared toolbar must still center and expose all three buttons.
+                for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                    if let button = window.standardWindowButton(kind) {
+                        button.setFrameOrigin(NSPoint(x: button.frame.minX, y: button.frame.minY - 4))
+                    }
+                }
                 window.setContentSize(size)
                 try await wait("restore settings size") { settings.frame.width > 900 }
+                try await verifyFrame(shell, page: settings, window: window)
             } else {
                 _ = try await invoke(shell, "shell_action", ["kind": "back"])
                 try await atHome()
