@@ -159,7 +159,58 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     @Published private(set) var cloud: CloudSyncController?
     @Published private(set) var snapshot = BrowserStateSnapshot()
-    @Published var activeProfileID: ProfileID?
+    @Published var activeProfileID: ProfileID? {
+        didSet { if oldValue != activeProfileID { avatarSource = nil } }
+    }
+    // Cache just the editor thumbnail. A new entry also invalidates any in-flight
+    // load, even when two profiles happen to use the same square PNG.
+    struct AvatarEditorImage: Sendable {
+        let id = UUID()
+        let preview: Data
+        let size: CGSize
+        var crop: AvatarCrop
+
+        nonisolated init?(_ image: CGImage, crop: AvatarCrop = .init()) {
+            guard let png = BrowserAppModel.scaledAvatarPNG(from: image, maximumSide: 384) else { return nil }
+            preview = png
+            size = CGSize(width: image.width, height: image.height)
+            self.crop = crop.clamped(to: size)
+        }
+    }
+
+    private final class AvatarSourcePreview {
+        let square: Data
+        var image: AvatarEditorImage?
+
+        init(square: Data, image: AvatarEditorImage? = nil) {
+            self.square = square
+            self.image = image
+        }
+    }
+    private var avatarSource: AvatarSourcePreview?
+
+    func avatarSourcePreview(for profile: BrowserProfile) -> AvatarEditorImage? {
+        guard let runtime, profile.id == activeProfileID, !profile.isEphemeral,
+              profile.appearance.avatar.kind == .image, let square = profile.appearance.avatar.imageData else { return nil }
+        if let avatarSource, avatarSource.square == square { return avatarSource.image }
+        let entry = AvatarSourcePreview(square: square)
+        avatarSource = entry
+        Task { [weak self, id = profile.id] in
+            guard let source = await runtime.avatarSource(for: id, matching: square),
+                  self?.avatarSource === entry else { return }
+            let preview = await Task.detached(priority: .userInitiated) { () -> AvatarEditorImage? in
+                guard let image = NSImage(data: source.bytes)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                    return nil
+                }
+                return AvatarEditorImage(image, crop: source.crop)
+            }.value
+            guard let self, let preview, self.avatarSource === entry,
+                  self.activeProfile?.appearance.avatar.imageData == square else { return }
+            self.objectWillChange.send()
+            entry.image = preview
+        }
+        return nil
+    }
     @Published var selectedTabID: TabID?
     @Published private(set) var tabPageTransitionDirection: TabPageTransitionDirection = .none
     // The core owns tab identity and order. Internal content lives only for this tab's lifetime.
@@ -1658,37 +1709,81 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     func setActiveProfileAvatarColor(_ colorHex: String) async {
         guard let normalizedColor = Self.normalizedHexColor(colorHex),
-              let original = activeProfile else { return }
-        var profile = original
-        profile.appearance.avatar.kind = .color
-        profile.appearance.avatar.imageData = nil
-        profile.appearance.avatar.colorHex = normalizedColor
-        profile.updatedAt = Date()
-        await saveAppearance(profile, original: original)
+              let profile = activeProfile, !profile.isEphemeral, let runtime else { return }
+        do {
+            try await runtime.updateAvatar(.init(colorHex: normalizedColor), source: nil, for: profile.id)
+            if activeProfileID == profile.id { avatarSource = nil }
+            snapshot = await runtime.snapshot()
+        } catch {
+            alertMessage = "外観設定を保存できませんでした: \(error.localizedDescription)"
+        }
     }
 
-    func setActiveProfileAvatarImage(from url: URL) async {
-        guard let original = activeProfile else { return }
-        var profile = original
+    /// The settings view owns the selection until the user confirms the crop.
+    struct AvatarSelection {
+        let image: AvatarEditorImage
+        fileprivate let bytes: Data
+        fileprivate let owner: ProfileID
+        fileprivate let previous: ProfileAvatarAppearance
+    }
+
+    func prepareAvatarImage(from url: URL) -> AvatarSelection? {
+        guard let profile = activeProfile, !profile.isEphemeral else { return nil }
         do {
             let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
             guard values.isRegularFile == true else {
                 throw AppearanceError.invalidAvatarImage
             }
-            guard (values.fileSize ?? 0) <= 20 * 1_024 * 1_024 else {
+            let limit = GargantuaRuntime.avatarSourceLimit
+            guard (values.fileSize ?? 0) <= limit else {
                 throw AppearanceError.avatarImageTooLarge
             }
-            guard let source = NSImage(contentsOf: url),
-                  let data = Self.squareAvatarPNG(from: source),
-                  data.count <= 4 * 1_024 * 1_024 else {
-                throw AppearanceError.invalidAvatarImage
-            }
-            profile.appearance.avatar.kind = .image
-            profile.appearance.avatar.imageData = data
-            profile.updatedAt = Date()
-            await saveAppearance(profile, original: original)
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            guard let bytes = try file.read(upToCount: limit + 1), bytes.count <= limit,
+                  let source = NSImage(data: bytes)?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                  let image = AvatarEditorImage(source) else { throw AppearanceError.invalidAvatarImage }
+            return AvatarSelection(image: image, bytes: bytes, owner: profile.id, previous: profile.appearance.avatar)
         } catch {
-            alertMessage = "アバター画像を設定できませんでした: \(error.localizedDescription)"
+            alertMessage = "アバター画像を読み込めませんでした: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    func setActiveProfileAvatarCrop(_ requested: AvatarCrop, sourceID: UUID, selection: AvatarSelection? = nil) async {
+        guard requested.isValid, let profile = activeProfile, !profile.isEphemeral, let runtime,
+              var image = selection?.image ?? avatarSource?.image, image.id == sourceID else { return }
+        let crop = requested.clamped(to: image.size)
+        let previous = profile.appearance.avatar
+        let bytes: Data
+        let priorSquare: Data?
+        if let selection {
+            guard selection.owner == profile.id, selection.previous == previous else { return }
+            bytes = selection.bytes
+            priorSquare = nil
+        } else {
+            guard crop != image.crop, let prior = previous.imageData, avatarSource?.square == prior,
+                  let source = await runtime.avatarSource(for: profile.id, matching: prior) else { return }
+            bytes = source.bytes
+            priorSquare = prior
+        }
+        do {
+            guard let square = await Task.detached(priority: .userInitiated, operation: { () -> Data? in
+                guard let original = NSImage(data: bytes)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                else { return nil }
+                return Self.squareAvatarPNG(from: original, crop: crop)
+            }).value, square.count <= 4 * 1_024 * 1_024 else { throw AppearanceError.invalidAvatarImage }
+            guard activeProfileID == profile.id, activeProfile?.appearance.avatar == previous,
+                  selection != nil || avatarSource?.image?.id == sourceID else { return }
+            let avatar = ProfileAvatarAppearance(kind: .image, colorHex: previous.colorHex, imageData: square)
+            try await runtime.updateAvatar(avatar, source: selection?.bytes, for: profile.id, crop: crop, recropping: priorSquare)
+            if activeProfileID == profile.id {
+                image.crop = crop
+                avatarSource = AvatarSourcePreview(square: square, image: image)
+            }
+            snapshot = await runtime.snapshot()
+        } catch {
+            alertMessage = "切り抜き範囲を保存できませんでした: \(error.localizedDescription)"
         }
     }
 
@@ -1702,10 +1797,6 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             colors: normalizedColors
         )
         profile.updatedAt = Date()
-        await saveAppearance(profile, original: original)
-    }
-
-    private func saveAppearance(_ profile: BrowserProfile, original: BrowserProfile) async {
         guard let runtime else { return }
         do {
             try await runtime.updateProfile(profile, original: original)
@@ -1722,33 +1813,28 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         return "#" + digits.uppercased()
     }
 
-    static func squareAvatarPNG(from image: NSImage, maximumSide: Int = 512) -> Data? {
-        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            return nil
-        }
-        let sourceSide = min(source.width, source.height)
-        let cropRect = CGRect(
-            x: CGFloat((source.width - sourceSide) / 2),
-            y: CGFloat((source.height - sourceSide) / 2),
-            width: CGFloat(sourceSide),
-            height: CGFloat(sourceSide)
-        )
+    nonisolated static func squareAvatarPNG(from source: CGImage, maximumSide: Int = 512,
+                                           crop: AvatarCrop = .init()) -> Data? {
+        let cropRect = crop.pixelRect(in: CGSize(width: source.width, height: source.height))
         guard let cropped = source.cropping(to: cropRect) else { return nil }
-        let targetSide = min(sourceSide, maximumSide)
+        return scaledAvatarPNG(from: cropped, maximumSide: maximumSide)
+    }
+
+    nonisolated private static func scaledAvatarPNG(from source: CGImage, maximumSide: Int) -> Data? {
+        let scale = min(1, Double(maximumSide) / Double(max(source.width, source.height)))
+        let width = max(1, Int((Double(source.width) * scale).rounded()))
+        let height = max(1, Int((Double(source.height) * scale).rounded()))
         guard let context = CGContext(
             data: nil,
-            width: targetSide,
-            height: targetSide,
+            width: width,
+            height: height,
             bitsPerComponent: 8,
-            bytesPerRow: targetSide * 4,
+            bytesPerRow: width * 4,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
         context.interpolationQuality = .high
-        context.draw(
-            cropped,
-            in: CGRect(x: 0, y: 0, width: CGFloat(targetSide), height: CGFloat(targetSide))
-        )
+        context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
         guard let output = context.makeImage() else { return nil }
         return NSBitmapImageRep(cgImage: output).representation(using: .png, properties: [:])
     }
@@ -3550,6 +3636,10 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         sync.didReceive = { [weak self] in
             guard let self else { return }
             let incoming = try await runtime.refreshSynchronizedProfiles()
+            if let cached = self.avatarSource,
+               incoming.profiles.first(where: { $0.id == self.activeProfileID })?.appearance.avatar.imageData != cached.square {
+                self.avatarSource = nil
+            }
             for profile in incoming.profiles where !profile.isEphemeral {
                 if !incoming.dashboards.contains(where: { $0.profileID == profile.id }) {
                     try await self.ensureDashboard(for: profile)

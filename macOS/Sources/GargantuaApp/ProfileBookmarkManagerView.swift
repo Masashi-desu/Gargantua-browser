@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ProfileBookmarkManagerView: View {
     @EnvironmentObject private var model: BrowserAppModel
+    @State private var showSettings = false
     @State private var selectedRoot: BookmarkRoot = .bar
     @State private var selectedBookmarkID: BookmarkID?
     @State private var editor: BookmarkEditorPresentation?
@@ -20,7 +21,26 @@ struct ProfileBookmarkManagerView: View {
             }
 
             if model.activeProfile != nil {
-                manager
+                Picker("表示形式", selection: $showSettings) {
+                    Text("一覧").tag(false)
+                    Text("設定").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 220)
+
+                if showSettings {
+                    HStack {
+                        Label("保存先", systemImage: "folder")
+                        Spacer()
+                        rootPicker
+                    }
+                    .padding(14)
+                    .background(.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12))
+                    .frame(maxWidth: 900)
+                } else {
+                    manager
+                }
             } else {
                 ContentUnavailableView(
                     "プロフィールが選択されていません",
@@ -34,6 +54,7 @@ struct ProfileBookmarkManagerView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .onChange(of: selectedRoot) { _, _ in selectedBookmarkID = nil }
         .onChange(of: model.activeProfileID) { _, _ in
+            showSettings = false
             selectedRoot = .bar
             selectedBookmarkID = nil
         }
@@ -41,7 +62,10 @@ struct ProfileBookmarkManagerView: View {
             BookmarkEditorView(
                 presentation: presentation,
                 bookmarks: profileBookmarks
-            )
+            ) { root in
+                selectedRoot = root
+                showSettings = false
+            }
             .environmentObject(model)
         }
         .alert(
@@ -76,21 +100,23 @@ struct ProfileBookmarkManagerView: View {
         .frame(maxWidth: 430)
     }
 
+    private var addMenu: some View {
+        Menu {
+            Button("新しいブックマーク", systemImage: "bookmark") {
+                presentNewEditor(isFolder: false)
+            }
+            Button("新しいフォルダ", systemImage: "folder.badge.plus") {
+                presentNewEditor(isFolder: true)
+            }
+        } label: {
+            Label("追加", systemImage: "plus")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
     private var bookmarkActions: some View {
         HStack(spacing: 10) {
-            Menu {
-                Button("新しいブックマーク", systemImage: "bookmark") {
-                    presentNewEditor(isFolder: false)
-                }
-                Button("新しいフォルダ", systemImage: "folder.badge.plus") {
-                    presentNewEditor(isFolder: true)
-                }
-            } label: {
-                Label("追加", systemImage: "plus")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-
             Button {
                 guard let selectedBookmark else { return }
                 editor = .edit(selectedBookmark)
@@ -136,16 +162,11 @@ struct ProfileBookmarkManagerView: View {
 
     private var manager: some View {
         VStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    rootPicker
-                    Spacer()
-                    bookmarkActions
-                }
-                VStack(spacing: 10) {
-                    rootPicker
-                    bookmarkActions
-                }
+            HStack {
+                Text(selectedRoot.localizedTitle).font(.headline)
+                Spacer()
+                addMenu
+                bookmarkActions
             }
             .padding(14)
 
@@ -334,13 +355,15 @@ private struct BookmarkEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var model: BrowserAppModel
     let presentation: BookmarkEditorPresentation
+    let onSave: (BookmarkRoot) -> Void
     let bookmarks: [Bookmark]
     @State private var title: String
     @State private var urlText: String
     @State private var root: BookmarkRoot
     @State private var parentID: BookmarkID?
 
-    init(presentation: BookmarkEditorPresentation, bookmarks: [Bookmark]) {
+    init(presentation: BookmarkEditorPresentation, bookmarks: [Bookmark], onSave: @escaping (BookmarkRoot) -> Void) {
+        self.onSave = onSave
         self.presentation = presentation
         self.bookmarks = bookmarks
         switch presentation.mode {
@@ -388,7 +411,10 @@ private struct BookmarkEditorView: View {
                     .keyboardShortcut(.cancelAction)
                 Button("保存") {
                     Task {
-                        if await save() { dismiss() }
+                        if await save() {
+                            onSave(root)
+                            dismiss()
+                        }
                     }
                 }
                 .buttonStyle(.borderedProminent)

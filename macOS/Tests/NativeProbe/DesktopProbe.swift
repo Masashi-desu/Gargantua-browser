@@ -235,7 +235,11 @@ struct DesktopProbe {
                 try layout.replacingOccurrences(of: "<div data-ui=\"pageContent\"></div>",
                     with: "<article class=\"customized\" data-ui=\"pageContent\"></article>")
                     .write(to: settingsLayout, atomically: true, encoding: .utf8)
-                try (style + "\n[data-page=\"bookmarks\"] .customized [data-group=\"bookmarks\"] { border-radius: 29px; }")
+                try (style + """
+
+                    [data-page="bookmarks"] .customized [data-group="bookmarks"] { border-radius: 29px; }
+                    [data-ui="pageSummary"] .profileName { display: flex; }
+                    """)
                     .write(to: settingsStyle, atomically: true, encoding: .utf8)
             } else if name == "horizontal" {
                 // Exercise the previous agent HTML without the two optional pickers.
@@ -369,7 +373,8 @@ struct DesktopProbe {
                         const content = document.querySelector('[data-ui=pageContent]');
                         const group = content?.querySelector('[data-group=bookmarks]');
                         return group?.clientWidth > 0 && document.querySelector('[data-ui=pageNavigation] button').clientWidth > 0
-                            && (!custom || (content.matches('article.customized') && getComputedStyle(group).borderRadius === '29px'));
+                            && (!custom || (content.matches('article.customized') && getComputedStyle(group).borderRadius === '29px'
+                                && document.querySelector('[data-ui=pageSummary] [data-part=avatar]')?.clientWidth > 0));
                         """, arguments: ["custom": name == "custom"], in: nil, contentWorld: .page) as? Bool == true
                 }
             }
@@ -384,12 +389,13 @@ struct DesktopProbe {
 
     static let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
-    static func verifyAvatars(_ model: BrowserAppModel, shell: WKWebView, settings: WKWebView, root: String) async throws {
+    static func verifyAvatars(_ model: BrowserAppModel, shell: WKWebView, window: NSWindow, root: String) async throws {
+        let initialSettings = try await view("settings", window)
         let file = URL(fileURLWithPath: root).appendingPathComponent("avatar.png")
         try Data(base64Encoded: png)?.write(to: file)
-        await model.setActiveProfileAvatarImage(from: file)
+        try await importAvatar(model, settings: initialSettings, file: file, width: 1)
         try await wait("profile photo in header and settings") {
-            for screen in [shell, settings] {
+            for screen in [shell, initialSettings] {
                 guard try await screen.evaluateJavaScript("""
                     document.querySelector('[data-ui=profile] [data-part=avatar] canvas')?.width === 1 &&
                     document.querySelector('[data-ui=profile] [data-part=avatar]')?.clientWidth > 0
@@ -397,7 +403,10 @@ struct DesktopProbe {
             }
             return true
         }
-        await model.setActiveProfileAvatarColor("#195384")
+        try await switchWithAvatar(model, settings: initialSettings, file: file)
+        // Changing profiles destroys the old settings WebView.
+        let settings = try await view("settings", window)
+        try await verifyAvatarEditor(model, settings: settings)
         try await wait("photo replaced by the selected color and initial") {
             for screen in [shell, settings] {
                 guard try await screen.evaluateJavaScript("""
@@ -410,6 +419,218 @@ struct DesktopProbe {
                     """) as? Bool == true else { return false }
             }
             return true
+        }
+    }
+
+    // Enter at the file picker's success callback. Never automate the system file dialog.
+    static func importAvatar(_ model: BrowserAppModel, settings: WKWebView, file: URL, width: Int) async throws {
+        guard let previous = model.activeProfile?.appearance.avatar,
+              try await invoke(settings, "settings_action", ["kind": "section", "id": "profile"]) == "ok" else {
+            throw Failure("Cannot open the avatar picker")
+        }
+        try await wait("avatar settings before file selection") {
+            try await settings.evaluateJavaScript("!!document.querySelector('[data-profile-row=avatar]')") as? Bool == true
+        }
+        guard let host = DesktopUI.instance?.settings else { throw Failure("Missing profile settings") }
+        for cancel in [true, false] {
+            host.selectAvatarImage(from: file)
+            try await wait("picked image automatically opens in the editor") {
+                try await settings.evaluateJavaScript("""
+                    document.querySelector('dialog[open] [data-part=avatarSource] canvas')?.width === \(width) &&
+                    document.querySelector('dialog[open] [data-part=avatarCrop] input')?.value === '100'
+                    """) as? Bool == true
+            }
+            guard model.activeProfile?.appearance.avatar == previous else { throw Failure("File selection applied early") }
+            if cancel {
+                guard try await settings.callAsyncJavaScript("""
+                    const {data:{preferences:p}} = await window.__TAURI__.core.invoke('present');
+                    const row = p.groups.flatMap(g => g.items).find(item => item.role === 'avatarEditor');
+                    return row.controls.some(c => c.role === 'avatarCancel' && c.kind === 'link' && !c.confirm);
+                    """, arguments: [:], in: nil, contentWorld: .page) as? Bool == true else {
+                    throw Failure("Discarding a pending avatar must not request confirmation")
+                }
+                _ = try await settings.evaluateJavaScript("document.querySelector('dialog[open]').close()")
+                try await wait("cancel discards the selected source") {
+                    try await settings.callAsyncJavaScript("""
+                        const {data:{preferences:p}} = await window.__TAURI__.core.invoke('present');
+                        const row = p.groups.flatMap(g => g.items).find(item => item.role === 'avatarEditor');
+                        return !row.controls.some(c => c.selection) && !document.querySelector('dialog[open]');
+                        """, arguments: [:], in: nil, contentWorld: .page) as? Bool == true
+                }
+                guard model.activeProfile?.appearance.avatar == previous else { throw Failure("Cancel changed avatar") }
+            }
+        }
+        // Untrusted synthetic clicks cannot save. Submit the unchanged crop via the validated host action.
+        _ = try await settings.callAsyncJavaScript("""
+            const invoke = window.__TAURI__.core.invoke;
+            const {epoch, data:{preferences:p}} = await invoke('present');
+            const row = p.groups.flatMap(g => g.items).find(item => item.role === 'avatarEditor');
+            const crop = row.controls.find(c => c.role === 'avatarCrop' && c.selection);
+            await invoke('settings_action',{action:{kind:'setting',epoch,id:crop.id,revision:p.revision,
+              fields:crop.inputs.map(input => input.value)}});
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await wait("done saves an unchanged initial crop") {
+            guard model.activeProfile?.appearance.avatar != previous else { return false }
+            return try await settings.evaluateJavaScript("""
+                !document.querySelector('dialog[open]') &&
+                document.querySelector('button[data-part=avatarSource] canvas')?.width === \(width)
+                """) as? Bool == true
+        }
+        guard try await invoke(settings, "settings_action", ["kind": "overview"]) == "ok" else {
+            throw Failure("Cannot leave profile settings")
+        }
+        try await wait("avatar settings closed") {
+            try await settings.evaluateJavaScript("document.documentElement.dataset.page === 'overview'") as? Bool == true
+        }
+    }
+
+    static func switchWithAvatar(_ model: BrowserAppModel, settings: WKWebView, file: URL) async throws {
+        guard let context = CGContext(data: nil, width: 120, height: 60, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw Failure("Avatar fixture") }
+        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 120, height: 60))
+        context.setFillColor(red: 1, green: 0.5, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 30, y: 0, width: 60, height: 60))
+        guard let image = context.makeImage(),
+              let bytes = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+              let profileID = model.activeProfileID, let tab = model.selectedTabID else {
+            throw Failure("Missing avatar test state")
+        }
+        try bytes.write(to: file, options: .atomic)
+        try await importAvatar(model, settings: settings, file: file, width: 120)
+        try FileManager.default.removeItem(at: file)
+        let other = try await model.addProfile(name: "Avatar probe", engineID: .webkit)
+        try await model.activateProfile(other.id)
+        try await wait("second profile dashboard") { model.selectedTab?.loadingState == .complete }
+        guard let original = model.profiles.first(where: { $0.id == profileID }),
+              model.avatarSourcePreview(for: original) == nil else { throw Failure("Avatar leaked across profiles") }
+        try await model.activateProfile(profileID)
+        await model.selectTab(tab)
+        await model.deleteProfile(other.id)
+    }
+
+    static func checkAdjustedAvatar(_ model: BrowserAppModel, settings: WKWebView) async throws {
+        try await wait("saved crop, zoom and original image in the editor") {
+            guard let profile = model.activeProfile, let source = model.avatarSourcePreview(for: profile),
+                  source.crop == .init(x: 0.125, y: 0.25, zoom: 2) else { return false }
+            return try await settings.callAsyncJavaScript("""
+                const row = document.querySelector('[data-profile-row=avatar]');
+                const photo = row?.querySelector('[data-part=avatarSource] canvas');
+                const badge = row?.querySelector('[data-part=avatarPreview] canvas');
+                return photo?.width === 120 && photo.height === 60 && photo.style.transform.includes('scale(2)') &&
+                  badge?.width === 30 && badge.height === 30 && badge.getContext('2d').getImageData(10,10,1,1).data[2] > 200;
+                """, arguments: [:], in: nil, contentWorld: .page) as? Bool == true
+        }
+        guard try await settings.callAsyncJavaScript("""
+            const row = document.querySelector('[data-profile-row=avatar]');
+            row.querySelector('[data-part=avatarPreview] button').click();
+            const editor = row.querySelector('dialog[open]');
+            const preview = editor?.querySelector('[data-part=avatarPreview] canvas');
+            const restored = editor?.querySelector('[data-part=avatarCrop] input')?.value === '200' &&
+              preview.getContext('2d').getImageData(80,80,1,1).data[2] > 200;
+            editor?.close();
+            return restored;
+            """, arguments: [:], in: nil, contentWorld: .page) as? Bool == true else {
+            throw Failure("Avatar editor did not reopen with saved crop")
+        }
+        try await wait("closed avatar editor") {
+            try await settings.evaluateJavaScript("!document.querySelector('[data-part=avatarEditor]')") as? Bool == true
+        }
+    }
+
+    static func verifyAvatarEditor(_ model: BrowserAppModel, settings: WKWebView) async throws {
+        try await wait("restore settings after switching profiles") {
+            try await settings.evaluateJavaScript("""
+                document.documentElement.dataset.page === 'overview' && document.querySelector('[data-ui=profile] canvas')?.width === 60
+                """) as? Bool == true
+        }
+        guard try await invoke(settings, "settings_action", ["kind": "section", "id": "profile"]) == "ok" else {
+            throw Failure("Cannot open profile settings")
+        }
+        try await wait("restored uncropped image and centered mask without the selected file") {
+            try await settings.callAsyncJavaScript("""
+                const row = document.querySelector('[data-profile-row=avatar]');
+                const source = row?.querySelector('[data-part=avatarSource]');
+                const photo = source?.querySelector('canvas');
+                const preview = row?.querySelector('[data-part=avatarPreview] canvas');
+                const title = row?.querySelector('h3');
+                const picker = row?.querySelector('[role=radiogroup]');
+                const choose = row?.querySelector('[data-control=secure]');
+                const pixel = (canvas,x) => canvas.getContext('2d').getImageData(x,30,1,1).data;
+                return photo?.width === 120 && photo.height === 60 && preview?.width === 60 && preview.height === 60 &&
+                  pixel(photo,5)[2] > 200 && pixel(photo,60)[0] > 200 && pixel(preview,5)[0] > 200 &&
+                  source.clientWidth > 0 && source.clientWidth === source.clientHeight &&
+                  Math.abs(parseFloat(getComputedStyle(source,'::after').width) - source.clientWidth / 2) < 1 &&
+                  title.getBoundingClientRect().bottom < preview.getBoundingClientRect().top &&
+                  preview.getBoundingClientRect().right < picker.getBoundingClientRect().left &&
+                  picker.getBoundingClientRect().bottom <= source.getBoundingClientRect().top &&
+                  source.getBoundingClientRect().bottom <= choose.getBoundingClientRect().top &&
+                  picker.querySelector('input:checked')?.value === 'image' && !row.querySelector('input[type=color]');
+                """, arguments: [:], in: nil, contentWorld: .page) as? Bool == true
+        }
+        guard try await settings.callAsyncJavaScript("""
+            const row = document.querySelector('[data-profile-row=avatar]');
+            if (row.querySelector('[data-part=avatarCrop]')) return false;
+            row.querySelector('button[data-part=avatarSource]').click();
+            const editor = row.querySelector('dialog[open]');
+            const zoom = editor?.querySelector('[data-part=avatarCrop] input');
+            if (zoom?.value !== '100') return false;
+            zoom.value = '200';
+            zoom.dispatchEvent(new Event('input'));
+            const changed = row.querySelector('[data-part=avatarPreview] canvas')?.width === 160 &&
+              editor.querySelector('[data-part=avatarSource] canvas').style.transform.includes('scale(2)');
+            editor.close();
+            return changed;
+            """, arguments: [:], in: nil, contentWorld: .page) as? Bool == true else {
+            throw Failure("Avatar zoom did not update both previews")
+        }
+        try await wait("cancelled avatar edit restores previous preview") {
+            try await settings.evaluateJavaScript("""
+                !document.querySelector('[data-part=avatarEditor]') &&
+                document.querySelector('[data-part=avatarPreview] canvas')?.width === 60
+                """) as? Bool == true
+        }
+        // Save the top-left blue square through the same action as a completed drag.
+        _ = try await settings.callAsyncJavaScript("""
+            const invoke = window.__TAURI__.core.invoke;
+            const {epoch, data:{preferences:p}} = await invoke('present');
+            const row = p.groups.flatMap(g => g.items).find(item => item.role === 'avatarEditor');
+            const id = row.controls.find(c => c.role === 'avatarCrop').id;
+            await invoke('settings_action',{action:{kind:'setting',epoch,id,revision:p.revision,fields:['0.125','0.25','2']}});
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await checkAdjustedAvatar(model, settings: settings)
+        guard try await settings.callAsyncJavaScript("""
+            const row = document.querySelector('[data-profile-row=avatar]');
+            row.querySelector('input[value=color]').click();
+            const color = row.querySelector('input[type=color]');
+            if (!color || row.querySelector('button,[data-part=avatarSource]')) return false;
+            color.value = '#195384';
+            color.dispatchEvent(new Event('input'));
+            const badge = row.querySelector('[data-part=avatarPreview] [data-part=avatar]');
+            return badge.textContent === 'D' && getComputedStyle(badge).backgroundColor === 'rgb(25, 83, 132)';
+            """, arguments: [:], in: nil, contentWorld: .page) as? Bool == true,
+              model.activeProfile?.appearance.avatar.kind == .image else { throw Failure("Avatar color preview") }
+        // Synthetic change events are untrusted. Exercise the same validated host action directly.
+        _ = try await settings.callAsyncJavaScript("""
+            const invoke = window.__TAURI__.core.invoke;
+            const {epoch, data:{preferences:p}} = await invoke('present');
+            const row = p.groups.flatMap(g => g.items).find(item => item.role === 'avatarEditor');
+            const id = row.controls.find(c => c.kind === 'form' && !c.role).id;
+            const color = document.querySelector('[data-profile-row=avatar] input[type=color]');
+            await invoke('settings_action',{action:{kind:'setting',epoch,id,revision:p.revision,fields:[color.value]}});
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await wait("avatar color saved without an apply button") {
+            guard let profile = model.activeProfile, profile.appearance.avatar.kind == .color,
+                  profile.appearance.avatar.colorHex == "#195384", profile.appearance.avatar.imageData == nil,
+                  model.avatarSourcePreview(for: profile) == nil else { return false }
+            return try await settings.evaluateJavaScript("""
+                document.querySelector('[data-profile-row=avatar] input[type=color]')?.value === '#195384' &&
+                !document.querySelector('[data-profile-row=avatar] button')
+                """) as? Bool == true
+        }
+        guard try await invoke(settings, "settings_action", ["kind": "overview"]) == "ok" else {
+            throw Failure("Cannot leave profile settings")
         }
     }
 
@@ -438,6 +659,9 @@ struct DesktopProbe {
         let presets = BrowserThemePalette.presets.map { [$0.id, $0.name, $0.colors[0], $0.colors[1]] }
         let initial = try await settings.callAsyncJavaScript("""
             const panel = document.querySelector('[data-ui=palette]');
+            const title = document.querySelector('[data-ui=pageTitle]');
+            const gap = parseFloat(getComputedStyle(title.parentElement).rowGap);
+            if (panel.getBoundingClientRect().top - title.getBoundingClientRect().bottom !== gap) return false;
             const picker = panel.querySelector('[data-part=themePicker]');
             const modes = panel.querySelector('[role=group]');
             const inputs = Array.from(panel.querySelectorAll('input[type=color]'));
@@ -563,6 +787,8 @@ struct DesktopProbe {
         try await wait("settings detail preview") {
             try await dark.evaluateJavaScript("""
                 document.querySelector('#app').inert && document.documentElement.dataset.page === 'bookmarks' &&
+                document.querySelector('[data-part=viewControls] input:checked')?.value === 'list' &&
+                document.querySelectorAll('[data-part=viewControls] button').length === 2 &&
                 document.querySelector('[data-group=bookmarks] [data-part=title]')?.textContent === 'Gargantua' &&
                 document.querySelector('[data-group=bookmarks]').clientWidth > 0
                 """) as? Bool == true
@@ -575,6 +801,87 @@ struct DesktopProbe {
                 getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() ===
                   (matchMedia('(prefers-color-scheme: dark)').matches ? '#efbf94' : '#8b441b')
                 """) as? Bool == true
+        }
+    }
+
+    static func verifyDatabaseViews(_ settings: WKWebView) async throws {
+        func perform(_ title: String, value: String = "") async throws {
+            guard try await settings.callAsyncJavaScript("""
+                const invoke = window.__TAURI__.core.invoke;
+                const {epoch, data:{preferences:p}} = await invoke('present');
+                const control = p.groups.flatMap(g => g.items || []).flatMap(i => i.controls).find(c => c.title === title);
+                if (!control) return false;
+                await invoke('settings_action',{action:{kind:'setting',epoch,id:control.id,value,revision:p.revision}});
+                return true;
+                """, arguments: ["title": title, "value": value], in: nil, contentWorld: .page) as? Bool == true else {
+                throw Failure("Missing database control: \(title)")
+            }
+        }
+        let table = try await settings.callAsyncJavaScript("""
+            const {data:{preferences:p}} = await window.__TAURI__.core.invoke('present');
+            const picker = document.querySelector('[data-group=database] [role=radiogroup]');
+            const cards = document.querySelectorAll('[data-ui=pageContent] [data-part=group]');
+            const diagram = cards[0];
+            const entities = document.querySelectorAll('[data-part=entity]');
+            const links = document.querySelectorAll('[data-part=relation]');
+            const model = p.groups.flatMap(g => g.items || []).find(row => row.diagram);
+            if (picker?.getAttribute('aria-label') !== '表示形式' ||
+                picker.closest('section') || !picker.closest('[data-part=viewControls]')?.querySelector('button[aria-label="再読み込み"]') ||
+                cards.length !== 1 || diagram.dataset.group !== 'diagram' || diagram.querySelector('h2')?.textContent !== 'ER図' ||
+                picker.getBoundingClientRect().bottom >= diagram.getBoundingClientRect().top ||
+                !diagram.querySelector('[data-part=diagram]') || !diagram.querySelector('select[aria-label="拡大率"]') ||
+                Array.from(picker.querySelectorAll('input[type=radio]'), input => input.value).join() !== 'diagram,text' ||
+                picker.querySelector('input:checked')?.value !== 'diagram' ||
+                !model || !entities[1]?.clientHeight || model.controls.length !== entities.length ||
+                !links.length || model.diagram.edges.length !== links.length) return null;
+            return entities[1].title;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        guard let table = table as? String else { throw Failure("Expected only the database diagram") }
+        func checkTextView(selected: String = "") async throws {
+            try await wait("table definitions and relations only") {
+                try await settings.callAsyncJavaScript("""
+                    const picker = document.querySelector('[data-group=database] [role=radiogroup]');
+                    const cards = Array.from(document.querySelectorAll('[data-ui=pageContent] [data-part=group]'));
+                    const tables = document.querySelector('[data-group=tables]');
+                    const table = tables?.querySelector('select');
+                    const relations = document.querySelector('[data-group=relations]');
+                    return picker?.querySelector('input:checked')?.value === 'text' &&
+                        cards.map(card => card.dataset.group).join() === 'tables,relations' &&
+                        !picker.closest('section') && picker.getBoundingClientRect().bottom < tables.getBoundingClientRect().top &&
+                        !document.querySelector('[data-part=diagram],select[aria-label="拡大率"]') &&
+                        table?.clientWidth > 0 && table.value === (selected || table.options[0].value) &&
+                        !table.closest('[data-part=row]').querySelector('[data-part=detail]') &&
+                        tables.innerText.includes('CREATE TABLE') &&
+                        relations?.clientHeight > 0 && relations.innerText.includes('→');
+                    """, arguments: ["selected": selected], in: nil, contentWorld: .page) as? Bool == true
+            }
+        }
+        // Enter text mode directly before selecting any entity in the diagram.
+        _ = try await settings.evaluateJavaScript("""
+            document.querySelector('[data-group=database] input[value=text]').click()
+            """)
+        try await checkTextView()
+        try await perform("表示形式", value: "diagram")
+        try await wait("diagram before table selection") {
+            try await settings.evaluateJavaScript("""
+                document.querySelector('[data-part=diagram]')?.clientHeight > 0
+                """) as? Bool == true
+        }
+        try await perform(table)
+        try await wait("selected database table") {
+            try await settings.evaluateJavaScript("""
+                document.querySelectorAll('[data-part=entity]')[1]?.getAttribute('aria-pressed') === 'true'
+                """) as? Bool == true
+        }
+        try await perform("定義を表示")
+        try await checkTextView(selected: table)
+        try await perform("表示形式", value: "diagram")
+        try await wait("diagram restored without text groups") {
+            try await settings.callAsyncJavaScript("""
+                return document.querySelector('[data-group=database] input:checked')?.value === 'diagram' &&
+                    document.querySelector('[data-part=entity][aria-pressed=true]')?.title === table &&
+                    !document.querySelector('[data-group=schemas],[data-group=tables],[data-group=relations]');
+                """, arguments: ["table": table], in: nil, contentWorld: .page) as? Bool == true
         }
     }
 
@@ -619,6 +926,13 @@ struct DesktopProbe {
                     const {data} = await window.__TAURI__.core.invoke('present');
                     const prefs = data.preferences;
                     const back = document.querySelector('[data-ui=pageNavigation] button');
+                    const summary = document.querySelector('[data-ui=pageSummary]');
+                    if (summary.querySelector('.profileName')?.getClientRects().length) return false;
+                    if (page === 'profile') {
+                        const id = summary.querySelector('.copyable');
+                        if (!id?.getClientRects().length || id.textContent !== data.profile) return false;
+                    }
+                    if (scope === 'global' && !summary.querySelector('p')?.clientHeight) return false;
                     const groups = prefs.groups.map(g => g.id).filter(id => id !== 'status');
                     const controls = prefs.groups.flatMap(g => g.items || []).flatMap(i => i.controls || []);
                     if (page === 'profile' && (groups.join() !== 'identity' ||
@@ -650,7 +964,6 @@ struct DesktopProbe {
                       document.querySelector('[data-ui=sections]').hidden && back?.clientWidth > 0 &&
                       document.querySelector('[data-ui=preferences]').hidden &&
                       document.documentElement.dataset.scope === scope &&
-                      (!!document.querySelector('[data-ui=pageSummary] [data-part=avatar]') === (scope === 'profile' && !!prefs.profileLabel)) &&
                       document.querySelector('[data-ui=palette]').hidden === (page !== 'design') &&
                       Array.from(document.querySelectorAll('[data-part=pagePicker] optgroup option'), o => o.value).join() === options.join() &&
                       !!prefs.revision && (page === 'design'
@@ -668,46 +981,116 @@ struct DesktopProbe {
             }
             try await verifyFrame(shell, page: settings, window: window)
         }
+        func checkLibraryView(_ value: String, card: String, select: Bool = false) async throws {
+            if select {
+                _ = try await settings.callAsyncJavaScript("""
+                    const inputs = document.querySelectorAll('[data-part=viewControls] input[type=radio]');
+                    Array.from(inputs).find(input => input.value === value).click();
+                    """, arguments: ["value": value], in: nil, contentWorld: .page)
+            }
+            try await wait("only the \(card) card below the library picker") {
+                try await settings.callAsyncJavaScript("""
+                    const picker = document.querySelector('[data-part=viewControls] [role=radiogroup]');
+                    const cards = document.querySelectorAll('[data-ui=pageContent] [data-part=group]');
+                    const labels = ['history','downloads'].includes(value) ? '履歴,ダウンロード' : '一覧,設定';
+                    return picker?.querySelector('input:checked')?.value === value && !picker.closest('section') &&
+                        Array.from(picker.querySelectorAll('label'), label => label.title).join() === labels &&
+                        cards.length === 1 && cards[0].dataset.group === card && cards[0].clientHeight > 0 &&
+                        picker.getBoundingClientRect().bottom < cards[0].getBoundingClientRect().top &&
+                        !!document.querySelector('button[title="履歴を消去"]') === (value === 'history') &&
+                        ['ブックマークを追加','フォルダを作成'].every(title =>
+                            !!document.querySelector('button[title="' + title + '"]') === (value === 'list'));
+                    """, arguments: ["value": value, "card": card], in: nil, contentWorld: .page) as? Bool == true
+            }
+        }
         func editBookmark() async throws {
-            let name = "管理 <b> & テスト"
-            let result = try await settings.callAsyncJavaScript("""
-                const invoke = window.__TAURI__.core.invoke;
-                const action = async (name,fields) => {
+            func press(_ title: String) async throws -> String {
+                let result = try await settings.callAsyncJavaScript("""
+                    const invoke = window.__TAURI__.core.invoke;
                     const {epoch,data:{preferences:p}} = await invoke('present');
                     const control = p.groups.flatMap(g => g.items || []).flatMap(x => x.controls || [])
-                      .find(c => c.title === name);
+                        .find(c => c.title === title);
                     if (!control) return null;
-                    const action = {epoch,kind:'setting',id:control.id,revision:p.revision};
-                    if (fields) action.fields = fields;
-                    await invoke('settings_action',{action});
-                    return action.revision;
-                };
-                return await action('ブックマークを追加');
-                """, arguments: [:], in: nil, contentWorld: .page)
-            guard let old = result as? String else { throw Failure("Missing bookmark editor") }
-            try await wait("bookmark form") {
-                try await settings.evaluateJavaScript("""
-                    document.querySelectorAll('[data-group=editor] form input').length === 2
-                    """) as? Bool == true
+                    await invoke('settings_action',{action:{epoch,kind:'setting',id:control.id,revision:p.revision}});
+                    return p.revision;
+                    """, arguments: ["title": title], in: nil, contentWorld: .page)
+                guard let revision = result as? String else { throw Failure("Missing bookmark action: \(title)") }
+                return revision
             }
-            guard try await invoke(settings, "settings_action", ["kind": "setting", "id": "0", "revision": old]) != "ok",
-                  try await settings.callAsyncJavaScript("""
+            func save(_ values: [String]) async throws {
+                _ = try await settings.callAsyncJavaScript("""
                     const invoke = window.__TAURI__.core.invoke;
                     const {epoch,data:{preferences:p}} = await invoke('present');
                     const save = p.groups.find(g => g.id === 'editor').items[0].controls.find(c => c.kind === 'form');
-                    const fields = [name,'https://example.org/safe',save.inputs[2].value];
-                    const action = {epoch,kind:'setting',id:save.id,revision:p.revision,fields};
-                    await invoke('settings_action',{action});
-                    return true;
+                    const fields = [...values,save.inputs.at(-1).value];
+                    await invoke('settings_action',{action:{epoch,kind:'setting',id:save.id,revision:p.revision,fields}});
+                    """, arguments: ["values": values], in: nil, contentWorld: .page)
+            }
+            try await checkLibraryView("list", card: "bookmarks")
+            let name = "管理 <b> & テスト"
+            let old = try await press("ブックマークを追加")
+            try await wait("bookmark form") {
+                try await settings.evaluateJavaScript("""
+                    document.querySelector('[data-part=viewControls] input:checked')?.value === 'list' &&
+                    document.querySelectorAll('[data-group=editor] form input').length === 2 &&
+                    !!document.querySelector('[data-group=bookmarks]') && !document.querySelector('[data-group=folders]')
+                    """) as? Bool == true
+            }
+            _ = try await settings.callAsyncJavaScript("""
+                const field = document.querySelector('[data-group=editor] input');
+                field.value = name;
+                field.dispatchEvent(new Event('input'));
+                """, arguments: ["name": name], in: nil, contentWorld: .page)
+            try await checkLibraryView("settings", card: "folders", select: true)
+            _ = try await settings.evaluateJavaScript("document.querySelector('[data-part=viewControls] input[value=list]').click()")
+            try await wait("bookmark draft restored after switching") {
+                try await settings.callAsyncJavaScript("""
+                    return document.querySelector('[data-group=editor] input')?.value === name &&
+                        !!document.querySelector('[data-group=bookmarks]') && !document.querySelector('[data-group=folders]');
                     """, arguments: ["name": name], in: nil, contentWorld: .page) as? Bool == true
-            else { throw Failure("Stale settings control or invalid bookmark form") }
+            }
+            guard try await invoke(settings, "settings_action", ["kind": "setting", "id": "0", "revision": old]) != "ok"
+            else { throw Failure("Stale settings control") }
+            try await save([name, "https://example.org/safe"])
             try await wait("saved bookmark as plain text") {
                 guard model.snapshot.bookmarks.contains(where: { $0.title == name }) else { return false }
                 return try await settings.callAsyncJavaScript("""
                     const list = document.querySelector('[data-group=bookmarks]');
-                    return list.textContent.includes(name) && !list.querySelector('b') && !document.querySelector('[data-group=editor]');
+                    return list?.textContent.includes(name) && !list.querySelector('b') && !document.querySelector('[data-group=editor]');
                     """, arguments: ["name": name], in: nil, contentWorld: .page) as? Bool == true
             }
+            try await checkLibraryView("list", card: "bookmarks")
+            _ = try await press("ブックマークを追加")
+            try await wait("fresh bookmark draft") {
+                try await settings.evaluateJavaScript("document.querySelector('[data-group=editor] input')?.value === ''") as? Bool == true
+            }
+            _ = try await press("キャンセル")
+            try await checkLibraryView("list", card: "bookmarks")
+            _ = try await press("フォルダを作成")
+            try await wait("create a folder above the bookmark list") {
+                try await settings.evaluateJavaScript("""
+                    document.querySelector('[data-part=viewControls] input:checked')?.value === 'list' &&
+                    document.querySelectorAll('[data-group=editor] form input').length === 1 &&
+                    !!document.querySelector('[data-group=bookmarks]') && !document.querySelector('[data-group=folders]')
+                    """) as? Bool == true
+            }
+            try await save(["整理用フォルダ"])
+            try await wait("saved folder in the list") {
+                try await settings.evaluateJavaScript("""
+                    document.querySelector('[data-group=bookmarks]')?.innerText.includes('整理用フォルダ') &&
+                    !document.querySelector('[data-group=editor]')
+                    """) as? Bool == true
+            }
+            try await checkLibraryView("list", card: "bookmarks")
+            _ = try await press("編集")
+            try await wait("edit bookmark in settings") {
+                try await settings.evaluateJavaScript("""
+                    document.querySelector('[data-part=viewControls] input:checked')?.value === 'settings' &&
+                    !!document.querySelector('[data-group=editor] form') && !document.querySelector('[data-group=bookmarks]')
+                    """) as? Bool == true
+            }
+            _ = try await press("キャンセル")
+            try await checkLibraryView("list", card: "bookmarks")
         }
         func atHome(after page: InternalSettingsPage = .profile) async throws {
             let shared = isGlobal(page)
@@ -760,28 +1143,24 @@ struct DesktopProbe {
             }
             try await atPage(page)
             guard !model.settingsNavigation.canGoForward else { throw Failure("Stale settings forward history") }
-            if page == .database {
-                guard try await settings.callAsyncJavaScript("""
-                    const invoke = window.__TAURI__.core.invoke;
-                    const {epoch, data:{preferences:p}} = await invoke('present');
-                    const entities = document.querySelectorAll('[data-part=entity]');
-                    const links = document.querySelectorAll('[data-part=relation]');
-                    const model = p.groups.flatMap(g => g.items || []).find(row => row.diagram);
-                    if (!model || !entities[0]?.clientHeight || model.controls.length !== entities.length ||
-                        !links.length || model.diagram.edges.length !== links.length) return false;
-                    await invoke('settings_action',{action:{kind:'setting',epoch,id:model.controls[0].id,revision:p.revision}});
-                    return true;
-                    """, arguments: [:], in: nil, contentWorld: .page) as? Bool == true else {
-                    throw Failure("Missing schema diagram or table references")
+            if page == .database { try await verifyDatabaseViews(settings) }
+            if page == .bookmarks { try await editBookmark() }
+            if page == .activity {
+                try await checkLibraryView("history", card: "history")
+                try await checkLibraryView("downloads", card: "downloads", select: true)
+                try await checkLibraryView("history", card: "history", select: true)
+                guard let menu = NSApp.mainMenu?.item(withTitle: "ブラウザ")?.submenu else {
+                    throw Failure("Missing browser menu")
                 }
-                try await wait("selected database table") {
-                    try await settings.evaluateJavaScript("""
-                        document.querySelector('[data-part=entity]').getAttribute('aria-pressed') === 'true'
-                        """) as? Bool == true
+                for (key, title, card) in [("j", "ダウンロード", "downloads"), ("y", "履歴", "history")] {
+                    let index = menu.indexOfItem(withTitle: title)
+                    guard index >= 0, let item = menu.item(at: index), item.keyEquivalent.lowercased() == key,
+                          item.keyEquivalentModifierMask == .command else { throw Failure("Missing shortcut for \(title)") }
+                    menu.performActionForItem(at: index)
+                    try await checkLibraryView(card, card: card)
                 }
             }
-            if page == .bookmarks { try await editBookmark() }
-            if [.bookmarks, .permissions, .database, .design, .profiles, .packages].contains(page) {
+            if [.bookmarks, .activity, .permissions, .database, .design, .profiles, .packages].contains(page) {
                 let size = parent.bounds.size
                 window.setContentSize(NSSize(width: 722, height: 490))
                 try await wait("narrow management view") {
@@ -863,8 +1242,8 @@ struct DesktopProbe {
             throw Failure("Missing launcher")
         }
         await model.openSettingsTab()
+        try await verifyAvatars(model, shell: shell, window: window, root: root)
         let initialSettings = try await view("settings", window)
-        try await verifyAvatars(model, shell: shell, settings: initialSettings, root: root)
         try await verifyAppearance(initialSettings, shell: shell, in: window, launcher: launcher)
         if let current = model.selectedTabID { await model.closeTab(current) }
         try await wait("return to launcher") { !model.showingTool && model.selectedTabID == initialID }

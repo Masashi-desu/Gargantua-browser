@@ -43,7 +43,9 @@
 | dashboard customization | `index.html`を含むHTML/CSS/JS directoryを検証し、profile専用revisionへ取り込み、profile別loopback originから選択engineへ配信 | WebKit/Chromium双方で動作。WebKit固有内部ページではなく指定engineの通常HTML/JSとして描画する。logical/physical URL mapping、private renderer storage、Host/token/openat/size/deadline/CSP/navigation gateを持つ。asset digestとowner書換不能なimmutable manifestは未実装 |
 | dashboard API | bookmark、history、profile内tab、structured data、workspace tree/read/search/write、agent statusを個別grantでbroker | WebKit reply bridge／Chromium Runtime bindingで動作。live tab/session、profile、dashboard ID、asset revisionを検証し、asset revision更新時はgrantを継承しない。agent invoke、data quotaは未実装 |
 | SQLite | Rust のスキーマ v4 とチェックサム、foreign key、profile query boundary、owner/namespace/schema version/permission metadata付き任意JSON | owner/profile/namespaceとoperation scopeは強制。recordごとに任意ACLを設定するAPI、quota/CASは未実装。`data.list/query`はnamespace必須 |
-| 設定のデータベース | プロフィール内のテーブルとカスタムデータのスキーマを読み取り専用で表示 | SwiftUIのER図はSQLiteで宣言された外部キーを列ごとに結ぶ。テーブルを選んでテキスト表示に切り替えると、その列定義とCREATE文が開く |
+| 履歴とダウンロード | 履歴と取得状況を同じ設定ページで切り替える | 初期表示は履歴。履歴の消去操作は履歴の表示中に限る |
+| ブックマーク | 一覧と設定を切り替える | 一覧からブックマークやフォルダを追加し、設定で保存先の選択と既存項目の編集を行う。保存後は一覧に戻る |
+| 設定のデータベース | テーブルの定義とリレーションを読み取り専用で表示 | カードの上の「表示形式」で、ER図の 1 枚（初期表示）とテキストの 2 枚を切り替える。図で選んだテーブルの列定義と CREATE 文をテキストで確認できる |
 | browser library | history transition、bookmark、download metadata、権限のprofile永続化と設定UI | 動作 |
 
 ## Workspace、外部操作、拡張機能

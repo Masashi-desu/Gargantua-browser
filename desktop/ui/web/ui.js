@@ -13,6 +13,7 @@
   let composing = false;
   const icons = {
     newTab: 'M5 12h14M12 5v14',
+    edit: 'M4 16L17 3l4 4L8 20l-5 1zM14 6l4 4',
     toggleTabs: 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16',
     close: 'M6 6l12 12M18 6L6 18',
     back: 'M20 12H4m7-7-7 7 7 7',
@@ -83,7 +84,7 @@
     return svg;
   }
 
-  function avatar(name, appearance) {
+  function avatar(name, appearance, kind = 'avatar') {
     const initial = Array.from(name?.trim() || '?')[0].toUpperCase();
     const badge = part('avatar',element('span','',initial));
     badge.setAttribute('aria-hidden','true');
@@ -93,7 +94,7 @@
       const [r,g,b] = [1,3,5].map(i => parseInt(color.slice(i,i+2),16));
       if (r*299 + g*587 + b*114 > 150000) badge.style.color = '#151416';
     }
-    if (appearance?.imageData) drawRaster(badge,appearance.imageData,'avatar');
+    if (appearance?.imageData) drawRaster(badge,appearance.imageData,kind);
     return badge;
   }
 
@@ -742,7 +743,13 @@
       const image = await createImageBitmap(new Blob([bytes]));
       try {
         if (!node.isConnected || !image.width || !image.height) return;
-        const scale = Math.min(1, (kind === 'preview' ? 4096 : 64) / Math.max(image.width,image.height));
+        const limit = kind === 'preview' ? 4096 : kind === 'avatarSource' || kind === 'avatarPreview' ? 384 : 64;
+        const scale = Math.min(1, limit / Math.max(image.width,image.height));
+        if (kind === 'avatarSource') {
+          // The mask stays fixed while the source moves beneath it.
+          const ratio = Math.min(image.width,image.height) / Math.max(image.width,image.height);
+          node.style.setProperty('--avatar-diameter', (ratio * 100) + '%');
+        }
         const canvas = part(kind === 'favicon' ? 'favicon' : 'image',element('canvas'));
         if (kind === 'favicon') canvas.setAttribute('aria-hidden','true');
         if (kind === 'preview') {
@@ -1028,31 +1035,41 @@
     }));
   }
 
-  function settingsOverview(data, prefs) {
-    const picker = part('scopePicker',element('div'));
+  function segmentedPicker(name, title, value, options, choose, disabled = false) {
+    const picker = element('div');
     picker.setAttribute('role','radiogroup');
-    picker.setAttribute('aria-label','設定の対象');
-    for (const [scope,title] of [['profile',data.profileName || 'プロフィール'],['global','グローバル']]) {
+    picker.setAttribute('aria-label',title);
+    for (const option of options) {
       const label = element('label');
-      label.title = title;
+      label.title = option.title;
       const input = element('input');
       input.type = 'radio';
-      input.name = 'settingsScope';
-      input.value = scope;
-      input.checked = scope === view.settingsScope;
+      input.name = name;
+      input.value = option.id;
+      input.checked = option.id === value;
+      input.disabled = disabled || !!option.disabled;
       input.addEventListener('change', event => {
-        if (!event.isTrusted || !input.checked) return;
-        selectScope(scope);
-        settingsDestinations(data,prefs);
-        root.scrollTop = 0;
+        if (event.isTrusted && input.checked) choose(option.id);
       });
       const segment = element('span');
-      segment.append(scope === 'profile' ? avatar(data.profileName,data.profileAvatar) : icon('browser'),
-        part('label',element('span','truncate',title)));
+      if (option.badge) segment.append(option.badge);
+      segment.append(part('label',element('span','truncate',option.title)));
       label.append(input,segment);
       picker.append(label);
     }
-    fill('profile',element('h1','','設定'),picker);
+    return picker;
+  }
+
+  function settingsOverview(data, prefs) {
+    const picker = segmentedPicker('settingsScope','設定の対象',view.settingsScope,[
+      {id:'profile',title:data.profileName || 'プロフィール',badge:avatar(data.profileName,data.profileAvatar)},
+      {id:'global',title:'グローバル',badge:icon('browser')},
+    ],scope => {
+      selectScope(scope);
+      settingsDestinations(data,prefs);
+      root.scrollTop = 0;
+    });
+    fill('profile',element('h1','','設定'),part('scopePicker',picker));
     settingsDestinations(data,prefs);
     fill('about','Gargantua');
   }
@@ -1106,19 +1123,25 @@
   }
 
   // Restore unsaved edits only while the host still offers the same field.
-  function rememberField(field, key) {
+  function rememberField(field, key, draftID) {
     const fields = view.fields;
     const initial = field.value;
     const saved = fields.get(key);
-    if (saved?.initial === initial) field.value = saved.value;
+    if (saved?.initial === initial && saved.draftID === draftID) field.value = saved.value;
     else fields.delete(key);
-    field.addEventListener('input', () => fields.set(key, {initial, value:field.value}));
+    field.addEventListener('input', () => fields.set(key, {initial, draftID, value:field.value}));
   }
 
   function settingControl(c, revision) {
     const commit = (value = '') => send('setting', {id:c.id, revision, value});
     let control;
-    if (c.kind === 'select') {
+    if (c.kind === 'select' && c.role === 'displayMode') {
+      control = segmentedPicker('setting-' + c.id,c.title,c.value,c.options,selected => {
+        // Keep the current panel selected until the host accepts the change.
+        for (const input of control.querySelectorAll('input')) input.checked = input.value === c.value;
+        commit(selected);
+      },c.disabled);
+    } else if (c.kind === 'select') {
       control = element('select');
       control.setAttribute('aria-label',c.title);
       control.title = c.title;
@@ -1146,7 +1169,7 @@
           input.maxLength = 4096;
         }
         input.value = item.value || '';
-        rememberField(input,JSON.stringify([c.id,index,item.title]));
+        rememberField(input,JSON.stringify([c.id,index,item.title]), c.draftID);
         input.required = !!item.required;
         input.disabled = !!c.disabled;
         label.append(input);
@@ -1191,6 +1214,273 @@
     if (c.disabled) control.disabled = true;
     control.dataset.control = c.kind;
     return part('control', control);
+  }
+
+  function positionAvatar(source, {width,height}, [x,y,zoom]) {
+    const photo = source.querySelector('canvas');
+    if (!photo) return;
+    const long = Math.max(width,height);
+    source.style.setProperty('--avatar-diameter',100 * Math.min(width,height) / long + '%');
+    photo.style.width = 100 * width / long + '%';
+    photo.style.height = 100 * height / long + '%';
+    photo.style.transform = 'translate(' + (0.5-x)*zoom*100 + '%, ' + (0.5-y)*zoom*100 + '%) scale(' + zoom + ')';
+  }
+
+  async function editAvatar(row, inlineSource, inlinePreview, saved, action, revision, name, discard) {
+    if (!row.isConnected || row.querySelector('dialog')) return;
+    const {width,height} = action;
+    const long = Math.max(width,height), short = Math.min(width,height);
+    const initial = action.inputs.map(field => Number(field.value));
+    let [x,y,zoom] = initial;
+    let drag, pinch;
+    const dialog = part('avatarEditor',element('dialog'));
+    const heading = element('h2','','アバターを編集');
+    dialog.setAttribute('aria-label',heading.textContent);
+    const layout = element('div','cropLayout');
+    const result = element('div','cropResult');
+    const preview = part('avatarPreview',element('div'));
+    const editor = element('div','cropEditor');
+    const source = part('avatarSource',element('div'));
+    // File selections exist only inside this dialog until the user presses Done.
+    if (action.selection) {
+      dialog.append(source);
+      row.append(dialog);
+      await drawRaster(source,action.selection,'avatarSource');
+      if (!row.isConnected) return;
+      if (!source.firstElementChild) {
+        dialog.remove();
+        discard();
+        return;
+      }
+    } else {
+      const original = inlineSource.querySelector('canvas');
+      if (!original) return;
+      const copy = original.cloneNode();
+      copy.getContext('2d').drawImage(original,0,0);
+      source.append(copy);
+    }
+    const photo = source.firstElementChild;
+    const live = (action.selection ? [preview] : [preview,inlinePreview]).map(container => {
+      const badge = avatar('',{colorHex:saved.colorHex});
+      const canvas = part('image',element('canvas'));
+      canvas.width = canvas.height = 160;
+      badge.replaceChildren(canvas);
+      container.replaceChildren(badge);
+      return canvas;
+    });
+    const toolbar = part('avatarCrop',element('div'));
+    const slider = element('input');
+    slider.type = 'range';
+    slider.min = '100';
+    slider.max = '400';
+    slider.setAttribute('aria-label','アバターの拡大率');
+    const percent = element('span');
+    const reset = button('位置と倍率をリセット','recovery',() => {
+      adjust(0.5,0.5,1);
+    });
+    toolbar.append(slider,percent,reset);
+    source.tabIndex = 0;
+    source.title = 'ドラッグで移動、スクロールで拡大・縮小';
+    source.setAttribute('role','group');
+    source.setAttribute('aria-label','アバターの切り抜き範囲。ドラッグまたは矢印キーで移動、プラスとマイナスで拡大縮小');
+
+    function paint() {
+      slider.value = Math.round(zoom * 100);
+      percent.textContent = slider.value + '%';
+      slider.setAttribute('aria-valuetext',percent.textContent);
+      reset.disabled = x === 0.5 && y === 0.5 && zoom === 1;
+      positionAvatar(source,action,[x,y,zoom]);
+      // Use the same integral source rectangle as the full-resolution PNG encoder.
+      const side = Math.max(1,Math.round(short / zoom));
+      const origin = (center,length) => Math.max(0,Math.min(length - side,Math.floor(center*length - side/2)));
+      const sx = photo.width / width, sy = photo.height / height;
+      for (const canvas of live) {
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0,0,160,160);
+        ctx.drawImage(photo,origin(x,width)*sx,origin(y,height)*sy,side*sx,side*sy,0,0,160,160);
+      }
+    }
+    function adjust(cx,cy,scale) {
+      zoom = Math.max(1,Math.min(4,Math.round(scale * 100) / 100));
+      const radius = short / (2*zoom);
+      x = Math.max(radius/width,Math.min(1-radius/width,cx));
+      y = Math.max(radius/height,Math.min(1-radius/height,cy));
+      paint();
+    }
+    function move(dx,dy) {
+      const scale = source.getBoundingClientRect().width * zoom / long;
+      if (scale > 0) adjust(x - dx/(width*scale),y - dy/(height*scale),zoom);
+    }
+    source.addEventListener('pointerdown', e => {
+      if (!e.isTrusted || !e.isPrimary || e.button !== 0 || !source.querySelector('canvas')) return;
+      source.focus({preventScroll:true});
+      source.setPointerCapture(e.pointerId);
+      drag = {id:e.pointerId,x:e.clientX,y:e.clientY};
+    });
+    source.addEventListener('pointermove', e => {
+      if (!e.isTrusted || drag?.id !== e.pointerId) return;
+      move(e.clientX - drag.x,e.clientY - drag.y);
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+    });
+    function endDrag(e) {
+      if (!e.isTrusted || drag?.id !== e.pointerId) return;
+      drag = null;
+    }
+    source.addEventListener('pointerup',endDrag);
+    source.addEventListener('lostpointercapture',endDrag);
+    source.addEventListener('wheel', e => {
+      if (!e.isTrusted || !e.deltaY || pinch) return;
+      e.preventDefault();
+      const delta = e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+      adjust(x,y,zoom * Math.exp(-delta * (e.ctrlKey ? 0.01 : 0.002)));
+    },{passive:false});
+    source.addEventListener('gesturestart', e => {
+      if (!e.isTrusted) return;
+      e.preventDefault();
+      pinch = zoom;
+    });
+    source.addEventListener('gesturechange', e => {
+      if (!e.isTrusted || !pinch) return;
+      e.preventDefault();
+      adjust(x,y,pinch * e.scale);
+    });
+    source.addEventListener('gestureend', e => {
+      if (!e.isTrusted || !pinch) return;
+      e.preventDefault();
+      pinch = null;
+    });
+    source.addEventListener('keydown', e => {
+      if (!e.isTrusted || e.metaKey || e.ctrlKey || e.altKey) return;
+      const step = e.shiftKey ? 10 : 2;
+      const delta = {ArrowLeft:[-step,0],ArrowRight:[step,0],ArrowUp:[0,-step],ArrowDown:[0,step]}[e.key];
+      if (delta) move(...delta);
+      else if (['+','=','-'].includes(e.key)) adjust(x,y,zoom + (e.key === '-' ? -0.1 : 0.1));
+      else return;
+      e.preventDefault();
+    });
+    slider.addEventListener('input',() => adjust(x,y,Number(slider.value)/100));
+    const cancel = button('キャンセル',null,() => dialog.close(),'secondary');
+    const done = button('完了',null,() => {
+      // A custom design may require OS confirmation. Keep the draft open
+      // until the host actually accepts the import and replaces the row.
+      if (!action.selection) dialog.close();
+      const fields = [x,y,zoom];
+      if (action.selection || fields.some((value,i) => value !== initial[i])) {
+        send('setting',{id:action.id,revision,fields:fields.map(String)});
+      }
+    },'primary');
+    const actions = group([cancel,done]);
+    result.append(element('h3','','プレビュー'),preview);
+    editor.append(source,toolbar);
+    layout.append(result,editor);
+    dialog.append(heading,element('p','','画像をドラッグして位置を調整し、スクロールまたはスライダーで拡大・縮小できます。'),layout,actions);
+    dialog.addEventListener('close',() => {
+      dialog.remove();
+      if (!row.isConnected) return;
+      if (action.selection) {
+        discard();
+      } else if (inlinePreview.isConnected) {
+        inlinePreview.replaceChildren(avatar(name,saved,'avatarPreview'));
+      }
+    },{once:true});
+    row.append(dialog);
+    paint();
+    dialog.showModal();
+    source.focus({preventScroll:true});
+  }
+
+  function avatarEditor(item, revision, name) {
+    const saved = item.avatar;
+    const kind = saved.imageData ? 'image' : 'color';
+    if (view.savedAvatarKind !== kind) {
+      view.savedAvatarKind = kind;
+      view.avatarMode = kind;
+    }
+    const row = part('row',element('div'));
+    row.dataset.profileRow = 'avatar';
+    const info = part('info',element('div'));
+    const preview = part('avatarPreview',element('div'));
+    preview.setAttribute('role','img');
+    preview.setAttribute('aria-label','アバターのプレビュー');
+    info.append(part('title',element('h3','',item.title)),preview);
+
+    const controls = part('controls',element('div'));
+    const action = item.controls.find(c => c.kind === 'form' && !c.role);
+    const color = part('control',element('input'));
+    color.type = 'color';
+    color.dataset.control = 'color';
+    color.setAttribute('aria-label',action.title);
+    color.value = action.inputs[0].value;
+    color.disabled = !!action.disabled;
+    const choose = settingControl(item.controls.find(c => c.kind === 'secure'),revision);
+    const actionCrop = item.controls.find(c => c.role === 'avatarCrop');
+    const crop = actionCrop?.selection ? null : actionCrop;
+    const discard = item.controls.find(c => c.role === 'avatarCancel');
+    const source = part('avatarSource',element(crop ? 'button' : 'div','',saved.imageData ? '' : '画像未選択'));
+    if (crop) {
+      source.type = 'button';
+      source.title = 'アバターを編集';
+      source.setAttribute('aria-label',source.title);
+      source.setAttribute('aria-haspopup','dialog');
+      source.addEventListener('click',openEditor);
+    } else {
+      source.setAttribute('role','img');
+      source.setAttribute('aria-label',saved.imageData ? '元画像とアバターの表示範囲' : '画像未選択');
+    }
+    const picker = segmentedPicker('avatarMode','アバターの種類',view.avatarMode,[
+      {id:'color',title:'色'}, {id:'image',title:'画像'}
+    ],show);
+    const options = element('div','avatarOptions');
+    controls.append(picker,options);
+    function openEditor() {
+      editAvatar(row,source,preview.firstElementChild,saved,crop,revision,name);
+    }
+    function updatePreview() {
+      const appearance = view.avatarMode === 'color' ? {colorHex:color.value} : saved;
+      const badge = avatar(name,appearance,'avatarPreview');
+      const editable = crop && view.avatarMode === 'image';
+      preview.setAttribute('role',editable ? 'group' : 'img');
+      if (!editable) return preview.replaceChildren(badge);
+      const edit = element('button');
+      edit.type = 'button';
+      edit.setAttribute('aria-label','プレビューからアバターを編集');
+      edit.setAttribute('aria-haspopup','dialog');
+      edit.addEventListener('click',openEditor);
+      edit.append(badge);
+      preview.replaceChildren(edit);
+    }
+    function show(mode) {
+      view.avatarMode = mode;
+      if (mode === 'image') {
+        options.replaceChildren(source,choose);
+        if (saved.imageData && !source.querySelector('canvas')) {
+          drawRaster(source,saved.sourceImage || saved.imageData,'avatarSource').then(() => {
+            if (!source.childElementCount) source.textContent = '画像を読み込めません';
+            else if (crop) {
+              positionAvatar(source,crop,crop.inputs.map(field => Number(field.value)));
+              source.append(icon('edit'));
+            }
+          });
+        }
+      } else {
+        options.replaceChildren(color);
+      }
+      updatePreview();
+    }
+    // Keep the picker mounted during live adjustments. Commit the selection once.
+    color.addEventListener('input',updatePreview);
+    color.addEventListener('change', event => {
+      if (event.isTrusted) send('setting',{id:action.id,revision,fields:[color.value]});
+    });
+    row.append(info,controls);
+    if (actionCrop?.selection && discard) {
+      view.avatarMode = 'image';
+      queueMicrotask(() => editAvatar(row,source,preview,saved,actionCrop,revision,name,
+        () => send('setting',{id:discard.id,revision})));
+    }
+    show(view.avatarMode);
+    return row;
   }
 
   function profileNameInput(control, value) {
@@ -1391,12 +1681,19 @@
       parts.get('pageFilter').hidden = true;
       return;
     }
-    const panels = groups.map(g => {
+    // Page-wide controls stay available even when the filter hides every card.
+    const display = groups.find(g => g.role === 'viewControls');
+    const cards = groups.filter(g => g !== display);
+    const panels = cards.map(g => {
       const panel = part('group',element('section'));
       panel.dataset.group = g.id;
       if (g.title) panel.append(heading(g.icon || 'settings',g.title));
       if (g.detail) panel.append(part('description',element('p','',g.detail)));
       for (const item of g.items || []) {
+        if (item.role === 'avatarEditor') {
+          panel.append(avatarEditor(item,prefs.revision,data.profileName));
+          continue;
+        }
         const profileFooter = g.id === 'profiles' && item.controls.some(c => c.kind === 'link');
         if (profileFooter && item.controls.length > 1) {
           panel.append(profileEditor(item,prefs.revision));
@@ -1439,14 +1736,41 @@
     const content = parts.get('pageContent');
     const previous = content.querySelector('[data-part=diagram]');
     const pan = previous && [previous.scrollLeft,previous.scrollTop];
-    fill('pageContent',...panels,missing);
+    const modeSelector = '[data-control=select][role=radiogroup]';
+    const previousMode = content.querySelector(modeSelector);
+    const modeFocused = previousMode?.contains(document.activeElement);
+    const children = [...panels,missing];
+    if (display) {
+      const bar = part('viewControls',element('div'));
+      bar.dataset.group = display.id;
+      for (const item of display.items) {
+        for (const c of item.controls) bar.append(settingControl(c,prefs.revision));
+      }
+      if (display.detail) bar.append(part('description',element('p','',display.detail)));
+      children.unshift(bar);
+    }
+    const editFocus = ['button[data-part=avatarSource]','[data-part=avatarPreview] button']
+      .find(selector => content.querySelector(selector) === document.activeElement);
+    fill('pageContent',...children);
+    if (editFocus) content.querySelector(editFocus)?.focus({preventScroll:true});
     if (pan) content.querySelector('[data-part=diagram]')?.scrollTo(...pan);
+    const mode = content.querySelector(modeSelector);
+    const selected = mode?.querySelector('input:checked');
+    if (selected && previousMode && selected.value !== previousMode.querySelector('input:checked')?.value) {
+      view.fields.delete('filter');
+      view.pageScroll.delete(currentPage);
+    }
+    if (modeFocused) selected?.focus({preventScroll:true});
     const filter = element('input');
     filter.type = 'search';
     filter.setAttribute('aria-label','設定項目を絞り込む');
     filter.placeholder = '項目を絞り込む';
     const filterSlot = parts.get('pageFilter');
-    filterSlot.hidden = !!content.querySelector('[data-control=search]') || groups.reduce((sum,g) => sum + (g.items || []).length,0) < 8;
+    // Keep the form and the newly created item visible even after a filtered search.
+    const editingBookmark = prefs.page === 'bookmarks' && cards.some(g => g.id === 'editor');
+    if (editingBookmark) view.fields.delete('filter');
+    filterSlot.hidden = editingBookmark || !!content.querySelector('[data-control=search]') ||
+      cards.reduce((sum,g) => sum + (g.items || []).length,0) < 8;
     function apply() {
       const term = filter.value.trim().toLocaleLowerCase();
       for (const panel of panels) {
@@ -1488,6 +1812,7 @@
     if (view.page !== currentPage) {
       view.page = currentPage;
       view.fields.clear();
+      view.savedAvatarKind = null;
       view.profileDraft = null;
       view.paletteDraft = null;
       parts.get('palette').replaceChildren();
@@ -1612,6 +1937,10 @@
         for (const item of parts.values()) observer.observe(item);
       }
     }
+    // An unrelated tab update must not reset a drag or reopen a pending crop.
+    if (mounted && next.role === 'settings' && next.data.preferences?.page === 'profile' &&
+        previous.data.preferences?.revision === next.data.preferences.revision &&
+        root.querySelector('dialog[data-part=avatarEditor][open]')) return;
     if (mounted && previous.epoch === next.epoch && JSON.stringify(previous.data) === JSON.stringify(next.data)) {
       queueMeasurement();
       return;

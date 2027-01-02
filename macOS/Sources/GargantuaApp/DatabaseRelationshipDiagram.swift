@@ -227,7 +227,7 @@ struct DatabaseRelationshipDiagram: View {
         let references = overview.foreignKeys.filter { $0.sourceTableID == node.id }.flatMap { key in
             key.columns.map { "\($0.source) → \(key.targetTableID).\($0.target)" }
         }
-        return (["\(node.id) ・ \(node.table.columns.count)列 ・ プロフィール内 \(node.table.profileRowCount)行"] + references)
+        return (["\(node.id) ・ \(node.table.columns.count)列"] + references)
             .joined(separator: "\n")
     }
 
@@ -337,7 +337,7 @@ private struct DiagramTableCard: View {
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
                     .minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
-                Text("\(node.table.profileRowCount)行")
+                Text("\(node.table.columns.count)列")
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .fixedSize()

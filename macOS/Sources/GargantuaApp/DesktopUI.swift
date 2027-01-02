@@ -32,7 +32,7 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
     private lazy var avatars = DesktopSettings(model: model, prompts: prompts) {}
     private var settingsViews: [TabID: DesktopSettings] = [:]
     private var settingsID: TabID?
-    private var settings: DesktopSettings? { settingsID.flatMap { settingsViews[$0] } }
+    var settings: DesktopSettings? { settingsID.flatMap { settingsViews[$0] } }
     private var activeDocument: DesktopSettingsDocument?
     private var rasterTask: Task<Void, Never>?
     private var rasterRevision: String?
@@ -309,6 +309,15 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
         }
     }
 
+    private func settingsView(for id: TabID) -> DesktopSettings {
+        if let existing = settingsViews[id] { return existing }
+        let view = DesktopSettings(model: model, prompts: prompts) { [weak self] in
+            self?.scheduleUpdate()
+        }
+        settingsViews[id] = view
+        return view
+    }
+
     private func update() {
         guard !shuttingDown else { return }
         let current = model.isAgentTabSelected && !model.showsAgentApproval ? model.agentTab : nil
@@ -365,18 +374,14 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
         let id = model.isSettingsTabSelected ? model.selectedTabID : nil
         if settingsID != id {
             prompts.close()
+            settings?.discardAvatarSelection()
             activeDocument = nil
             settingsID = id
         }
         for key in settingsViews.keys where model.settingsTabs[key] == nil {
             settingsViews.removeValue(forKey: key)?.stop()
         }
-        if let id, settingsViews[id] == nil {
-            settingsViews[id] = DesktopSettings(model: model, prompts: prompts) { [weak self] in
-                self?.scheduleUpdate()
-            }
-        }
-        settings?.activate(page)
+        if let id { settingsView(for: id).activate(page) }
         if let profile = model.activeProfile, !profile.isEphemeral {
             snapshot["profileAvatar"] = avatars.avatar(for: profile)
         }
@@ -424,6 +429,10 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
         case "activity", "downloads":
             if model.activeProfile?.isEphemeral == false {
                 await model.openSettingsTab(page: .activity)
+                guard let id = model.selectedTabID, model.settingsNavigation.page == .activity else { return }
+                let view = settingsView(for: id)
+                view.activate(.activity)
+                view.showDownloads = kind == "downloads"
             }
         case "developerTools":
             guard !model.showingTool, model.selectedLocalURL == nil, let tab = model.selectedTabID else { return }

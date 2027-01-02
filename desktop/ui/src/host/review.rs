@@ -51,13 +51,24 @@ fn settings_sample(screen: Option<&str>) -> Value {
         Some("settingsDesign") => {
             json!({"page":"design","title":"デザイン","profileLabel":"サンプル"})
         }
-        Some("settingsPage") => json!({
-        "page":"bookmarks","title":"ブックマーク","profileLabel":"サンプル",
-        "groups":[{"id":"bookmarks","title":"ブックマークバー","items":[
-            {"title":"Gargantua","detail":"https://example.org/","controls":[{"title":"開く","kind":"link"}]},
-            {"title":"旅行のしおり","detail":"https://example.com/","controls":[{"title":"編集","kind":"action"}]}]},
-            {"id":"folders","title":"フォルダ","items":[{"title":"資料","detail":"3 項目"}]}]
-        }),
+        Some("settingsPage") => {
+            let list = json!({"id":"bookmarks","title":"ブックマークバー","icon":"bookmarks","items":[
+                {"title":"Gargantua","detail":"https://example.org/","controls":[{"title":"開く","kind":"link"}]},
+                {"title":"旅行のしおり","detail":"https://example.com/","controls":[{"title":"編集","kind":"action"}]}]});
+            #[cfg(target_os = "macos")]
+            let groups = json!([
+                {"id":"bookmarkView","role":"viewControls","items":[{"controls":[
+                    {"id":"0","kind":"select","role":"displayMode","title":"表示形式","value":"list",
+                     "options":[{"id":"list","title":"一覧"},{"id":"settings","title":"設定"}]},
+                    {"id":"1","kind":"link","title":"ブックマークを追加"},
+                    {"id":"2","kind":"link","title":"フォルダを作成"}
+                ]}]},
+                list
+            ]);
+            #[cfg(not(target_os = "macos"))]
+            let groups = json!([list,{"id":"folders","title":"フォルダ","items":[{"title":"資料","detail":"3 項目"}]}]);
+            json!({"page":"bookmarks","title":"ブックマーク","profileLabel":"サンプル","groups":groups})
+        }
         _ => json!({}),
     };
     prefs["sections"] = json!([

@@ -17,7 +17,8 @@ final class DesktopSettings {
     private var profileID: ProfileID?
     private enum ProfileEditor { case closed, editing, saving }
     private var profileEditor = ProfileEditor.closed
-    private var avatarImages: [ProfileID: (source: Data, thumbnail: String)] = [:]
+    private var avatarSelection: BrowserAppModel.AvatarSelection?
+    private var avatarImages: [ProfileID: (source: Data, side: Int, thumbnail: String)] = [:]
     private var task: Task<Void, Never>?
     private var services: DesktopServiceSettings?
     private(set) var database: ProfileDatabaseOverview?
@@ -25,9 +26,16 @@ final class DesktopSettings {
     private(set) var dashboards: URL?
     private(set) var assets: URL?
     private(set) var status = ""
+    var showBookmarkSettings = false
     var bookmarkRoot = BookmarkRoot.bar
     var bookmarkFolder: BookmarkID?
-    var bookmarkEditor: (item: BookmarkID?, folder: Bool)?
+    struct BookmarkEditor {
+        let item: BookmarkID?
+        let folder: Bool
+        let draftID = UUID().uuidString
+    }
+    var bookmarkEditor: BookmarkEditor?
+    var showDownloads = false
     var historyLimit = 100
     var downloadLimit = 100
     var selectedTable: String?
@@ -43,6 +51,7 @@ final class DesktopSettings {
     }
 
     func stop() {
+        avatarSelection = nil
         task?.cancel()
         services?.stop()
     }
@@ -54,9 +63,12 @@ final class DesktopSettings {
         profileID = model.activeProfileID
         page = next
         profileEditor = .closed
+        avatarSelection = nil
+        showBookmarkSettings = false
         bookmarkRoot = .bar
         bookmarkFolder = nil
         bookmarkEditor = nil
+        showDownloads = false
         historyLimit = 100
         downloadLimit = 100
         extensionEngines.removeAll()
@@ -116,18 +128,18 @@ final class DesktopSettings {
     }
 
     // Snapshots are republished as tabs load. Resize a photo only when it changes.
-    func avatar(for profile: BrowserProfile) -> [String: String] {
+    func avatar(for profile: BrowserProfile, maximumSide: Int = 64) -> [String: String] {
         let appearance = profile.appearance.avatar
         var badge = ["colorHex": appearance.colorHex]
         guard !profile.isEphemeral, appearance.kind == .image, let data = appearance.imageData else {
             avatarImages[profile.id] = nil
             return badge
         }
-        if avatarImages[profile.id]?.source != data {
+        if avatarImages[profile.id]?.source != data || avatarImages[profile.id]?.side != maximumSide {
             avatarImages[profile.id] = nil
-            if let image = NSImage(data: data),
-               let png = BrowserAppModel.squareAvatarPNG(from: image, maximumSide: 64) {
-                avatarImages[profile.id] = (data, png.base64EncodedString())
+            if let image = NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+               let png = BrowserAppModel.squareAvatarPNG(from: image, maximumSide: maximumSide) {
+                avatarImages[profile.id] = (data, maximumSide, png.base64EncodedString())
             }
         }
         badge["imageData"] = avatarImages[profile.id]?.thumbnail
@@ -180,24 +192,68 @@ final class DesktopSettings {
         return doc
     }
 
+    func selectAvatarImage(from url: URL) {
+        guard page == .profile, profileID == model.activeProfileID,
+              let selection = model.prepareAvatarImage(from: url) else { return }
+        avatarSelection = selection
+        changed()
+    }
+
+    func discardAvatarSelection() {
+        avatarSelection = nil
+    }
+
     private func identity(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
         doc.group("identity", "プロフィール", icon: "profile")
         doc.row("名前", controls: [doc.text("名前を保存", profile.name) { [model] value in
             await model.renameProfile(profile.id, to: value)
         }])
-        let avatar = profile.appearance.avatar
-        doc.row("アバター", controls: [
-            doc.form("色を使う", [doc.input("色", avatar.colorHex, kind: "color")]) { [model] in
-                await model.setActiveProfileAvatarColor($0[0])
+        var preview = avatar(for: profile, maximumSide: 384)
+        var controls = [
+            doc.form("アバターの色", [doc.input("色", profile.appearance.avatar.colorHex, kind: "color")]) { [model] fields in
+                guard model.activeProfileID == profile.id else { return }
+                await model.setActiveProfileAvatarColor(fields[0])
             },
-            doc.button(avatar.kind == .image ? "画像を変更…" : "画像を選択…", kind: "secure") { [model] in
+            doc.button("画像を選択…", kind: "secure") { [weak self, model] in
                 let panel = NSOpenPanel()
+                panel.title = "アバター画像を選択"
+                panel.prompt = "選択"
                 panel.allowedContentTypes = [.image]
                 guard panel.runModal() == .OK, let url = panel.url,
                       model.activeProfileID == profile.id else { return }
-                await model.setActiveProfileAvatarImage(from: url)
+                self?.selectAvatarImage(from: url)
             }
-        ])
+        ]
+        if let image = avatarSelection?.image ?? model.avatarSourcePreview(for: profile) {
+            var crop = doc.form("アバターの切り抜き", [
+                doc.input("中心 X", String(image.crop.x)),
+                doc.input("中心 Y", String(image.crop.y)),
+                doc.input("倍率", String(image.crop.zoom))
+            ], draftID: image.id.uuidString) { [weak self, model, sourceID = image.id] values in
+                guard let self, model.activeProfileID == profile.id, let x = Double(values[0]),
+                      let y = Double(values[1]), let zoom = Double(values[2]) else { return }
+                let selection = self.avatarSelection
+                guard selection == nil || selection?.image.id == sourceID else { return }
+                self.avatarSelection = nil
+                await model.setActiveProfileAvatarCrop(AvatarCrop(x: x, y: y, zoom: zoom),
+                                                       sourceID: sourceID, selection: selection)
+            }
+            crop["role"] = "avatarCrop"
+            crop["width"] = image.size.width
+            crop["height"] = image.size.height
+            if avatarSelection != nil {
+                var cancel = doc.button("キャンセル", kind: "link") { [weak self, id = image.id] in
+                    if self?.avatarSelection?.image.id == id { self?.discardAvatarSelection() }
+                }
+                cancel["role"] = "avatarCancel"
+                controls.append(cancel)
+                crop["selection"] = image.preview.base64EncodedString()
+            } else {
+                preview["sourceImage"] = image.preview.base64EncodedString()
+            }
+            controls.append(crop)
+        }
+        doc.row("アバター", avatar: preview, role: "avatarEditor", controls: controls)
     }
 
     private func profiles(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {

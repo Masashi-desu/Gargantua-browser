@@ -205,22 +205,21 @@ extension DesktopSettings {
 
     func databaseSettings(_ doc: DesktopSettingsDocument) {
         guard let database else { return }
-        doc.group("database", "テーブルと外部キー",
-                  "テーブル \(database.tables.count) 件 · 外部キー \(database.foreignKeys.count) 件 · 読み取り専用")
         let modes = [("diagram", "ER図"), ("text", "テキスト")]
-        doc.row("表示形式", controls: [
-            doc.select("表示形式", databaseDiagram ? "diagram" : "text", modes) { self.databaseDiagram = $0 == "diagram" },
-            doc.button("再読み込み", kind: "link") { self.reload() }
-        ])
-        if databaseDiagram, !database.tables.isEmpty { diagram(doc, database) }
-        doc.group("schemas", "保存データ", "スキーマと件数を表示します。レコードの内容は表示しません。")
-        if database.structuredDataSchemas.isEmpty { doc.row("登録済みのスキーマはありません") }
-        for schema in database.structuredDataSchemas {
-            doc.row(schema.namespace, "\(schema.ownerKind) · v\(schema.schemaVersion) · \(schema.recordCount) 件")
+        let counts = "テーブル \(database.tables.count) 件 · 外部キー \(database.foreignKeys.count) 件 · 読み取り専用"
+        doc.viewControls("database", databaseDiagram ? "diagram" : "text", modes, detail: counts,
+                         actions: [doc.button("再読み込み", kind: "link") { self.reload() }]) {
+            self.databaseDiagram = $0 == "diagram"
         }
-        doc.group("tables", "テーブルの定義", "\(database.tables.count) 件")
+        if databaseDiagram {
+            doc.group("diagram", "ER図", icon: "database")
+            if database.tables.isEmpty { doc.row("テーブルはありません") }
+            else { diagram(doc, database) }
+            return
+        }
+        doc.group("tables", "テーブルの定義", icon: "database")
         if let table = database.tables.first(where: { $0.id == selectedTable }) ?? database.tables.first {
-            doc.row("テーブル", "\(table.profileRowCount) 件", controls: [
+            doc.row("テーブル", controls: [
                 doc.select("テーブル", table.id, database.tables.map { ($0.id, $0.id) }) { self.selectedTable = $0 }
             ])
             let columns = table.columns.map {
@@ -235,8 +234,11 @@ extension DesktopSettings {
                     NSPasteboard.general.setString(table.creationSQL, forType: .string)
                 }
             ])
+        } else {
+            doc.row("テーブルはありません")
         }
         doc.group("relations", "リレーション", "外部キーの参照元から参照先をたどれます。")
+        if database.foreignKeys.isEmpty { doc.row("外部キーはありません") }
         for key in database.foreignKeys {
             let pair = key.columns.map { "\($0.source) → \($0.target)" }.joined(separator: " · ")
             doc.row("\(key.sourceTableID) → \(key.targetTableID)", pair, controls: [

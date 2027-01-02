@@ -446,6 +446,7 @@ struct ProfilePermissionSettingsView: View {
 
 struct ProfileActivitySettingsView: View {
     @EnvironmentObject private var model: BrowserAppModel
+    @State private var showDownloads = false
 
     var body: some View {
         SettingsPage(
@@ -453,74 +454,77 @@ struct ProfileActivitySettingsView: View {
             description: "このプロフィールの閲覧履歴とダウンロード状況を確認します。",
             profileScoped: true
         ) {
-            HStack(spacing: 14) {
-                SettingsMetric(
-                    title: "閲覧履歴",
-                    value: "\(profileHistory.count)",
-                    unit: "件",
-                    systemImage: "clock.arrow.circlepath"
-                )
-                SettingsMetric(
-                    title: "ダウンロード",
-                    value: "\(profileDownloads.count)",
-                    unit: "件",
-                    systemImage: "arrow.down.circle"
-                )
+            Picker("表示形式", selection: $showDownloads) {
+                Text("履歴").tag(false)
+                Text("ダウンロード").tag(true)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(width: 244)
+
+            if showDownloads {
+                downloadsCard
+            } else {
+                historyCard
+            }
+        }
+    }
+
+    private var historyCard: some View {
+        SettingsSurface {
+            SettingsSectionHeader(
+                title: "履歴",
+                description: "\(profileHistory.count) 件 · 新しい順に最大50件を表示",
+                systemImage: "clock.arrow.circlepath"
+            ) {
+                Button("履歴を消去", role: .destructive) {
+                    Task { await model.clearHistory() }
+                }
+                .disabled(profileHistory.isEmpty)
             }
 
-            SettingsSurface {
-                SettingsSectionHeader(
-                    title: "履歴",
-                    description: "新しい順に最大50件を表示",
-                    systemImage: "clock.arrow.circlepath"
-                ) {
-                    Button("履歴を消去", role: .destructive) {
-                        Task { await model.clearHistory() }
-                    }
-                    .disabled(profileHistory.isEmpty)
-                }
+            SettingsDivider()
 
-                SettingsDivider()
-
-                if profileHistory.isEmpty {
-                    SettingsEmptyState(
-                        title: "閲覧履歴はありません",
-                        description: "このプロフィールで開いたWebページがここに表示されます。",
-                        systemImage: "clock.badge.questionmark"
-                    )
-                } else {
-                    ForEach(profileHistory.prefix(50)) { entry in
-                        HistorySettingsRow(entry: entry)
-                        if entry.id != profileHistory.prefix(50).last?.id {
-                            Divider().padding(.leading, 38)
-                        }
+            if profileHistory.isEmpty {
+                SettingsEmptyState(
+                    title: "閲覧履歴はありません",
+                    description: "このプロフィールで開いたWebページがここに表示されます。",
+                    systemImage: "clock.badge.questionmark"
+                )
+            } else {
+                ForEach(profileHistory.prefix(50)) { entry in
+                    HistorySettingsRow(entry: entry)
+                    if entry.id != profileHistory.prefix(50).last?.id {
+                        Divider().padding(.leading, 38)
                     }
                 }
             }
+        }
+    }
 
-            SettingsSurface {
-                SettingsSectionHeader(
-                    title: "ダウンロード",
-                    description: "ファイルの状態と検証情報",
-                    systemImage: "arrow.down.circle"
-                ) {
-                    SettingsTag("\(profileDownloads.count) 件")
-                }
+    private var downloadsCard: some View {
+        SettingsSurface {
+            SettingsSectionHeader(
+                title: "ダウンロード",
+                description: "ファイルの状態と検証情報",
+                systemImage: "arrow.down.circle"
+            ) {
+                SettingsTag("\(profileDownloads.count) 件")
+            }
 
-                SettingsDivider()
+            SettingsDivider()
 
-                if profileDownloads.isEmpty {
-                    SettingsEmptyState(
-                        title: "ダウンロードはありません",
-                        description: "ダウンロードを開始すると進捗とファイル情報がここに表示されます。",
-                        systemImage: "tray"
-                    )
-                } else {
-                    ForEach(profileDownloads.prefix(30)) { download in
-                        DownloadSettingsRow(download: download)
-                        if download.id != profileDownloads.prefix(30).last?.id {
-                            Divider().padding(.leading, 38)
-                        }
+            if profileDownloads.isEmpty {
+                SettingsEmptyState(
+                    title: "ダウンロードはありません",
+                    description: "ダウンロードを開始すると進捗とファイル情報がここに表示されます。",
+                    systemImage: "tray"
+                )
+            } else {
+                ForEach(profileDownloads.prefix(30)) { download in
+                    DownloadSettingsRow(download: download)
+                    if download.id != profileDownloads.prefix(30).last?.id {
+                        Divider().padding(.leading, 38)
                     }
                 }
             }
@@ -1008,33 +1012,6 @@ private struct DashboardPermissionTableGroup: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-}
-
-private struct SettingsMetric: View {
-    let title: String
-    let value: String
-    let unit: String
-    let systemImage: String
-
-    var body: some View {
-        SettingsSurface {
-            HStack(spacing: 14) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(.tint)
-                    .frame(width: 38, height: 38)
-                    .background(Color.accentColor.opacity(0.12), in: Circle())
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.caption).foregroundStyle(.secondary)
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(value).font(.title2.bold())
-                        Text(unit).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-            }
-        }
     }
 }
 

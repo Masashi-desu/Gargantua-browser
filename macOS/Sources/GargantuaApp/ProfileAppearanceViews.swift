@@ -646,10 +646,9 @@ private struct ProfileDatabaseSettingsView: View {
                     if displayMode == .diagram {
                         DatabaseRelationshipDiagram(overview: overview, selectedID: $selectedTableID)
                             .frame(height: max(415, min(840, height - 24)))
-                    }
-                    structuredDataSchemas(overview.structuredDataSchemas)
-                    if displayMode == .text {
+                    } else {
                         sqliteTables(overview.tables)
+                        sqliteRelations(overview.foreignKeys)
                     }
                 }
                 .padding(.horizontal, 24)
@@ -677,44 +676,6 @@ private struct ProfileDatabaseSettingsView: View {
                 }
             }
         )
-    }
-
-    @ViewBuilder
-    private func structuredDataSchemas(_ schemas: [StructuredDataSchemaSummary]) -> some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 0) {
-                if schemas.isEmpty {
-                    Text("ユーザーやランチャーが作成したカスタムデータ・スキーマはまだありません。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .padding(8)
-                } else {
-                    ForEach(Array(schemas.enumerated()), id: \.element.id) { index, schema in
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(schema.namespace)
-                                    .font(.system(.body, design: .monospaced).weight(.medium))
-                                    .textSelection(.enabled)
-                                Text(ownerDescription(schema.ownerKind))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text("v\(schema.schemaVersion)")
-                                .font(.callout.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            Text("\(schema.recordCount)件")
-                                .font(.callout.monospacedDigit())
-                                .frame(minWidth: 48, alignment: .trailing)
-                        }
-                        .padding(8)
-                        if index < schemas.count - 1 { Divider() }
-                    }
-                }
-            }
-        } label: {
-            Label("カスタムデータ・スキーマ", systemImage: "curlybraces.square")
-        }
     }
 
     @ViewBuilder
@@ -765,14 +726,8 @@ private struct ProfileDatabaseSettingsView: View {
                             }
                             .padding(.top, 12)
                         } label: {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text("\(table.schemaName).\(table.name)")
-                                    .font(.system(.body, design: .monospaced).weight(.medium))
-                                Spacer()
-                                Text("プロフィール内 \(table.profileRowCount)行")
-                                    .font(.callout.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
+                            Text(table.id)
+                                .font(.system(.body, design: .monospaced).weight(.medium))
                         }
                         .padding(8)
                         .id(table.id)
@@ -781,7 +736,31 @@ private struct ProfileDatabaseSettingsView: View {
                 }
             }
         } label: {
-            Label("SQLiteテーブル", systemImage: "tablecells")
+            Label("テーブルの定義", systemImage: "tablecells")
+        }
+    }
+
+    private func sqliteRelations(_ keys: [SQLiteForeignKeySummary]) -> some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                if keys.isEmpty {
+                    Text("外部キーはありません")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(keys.indices, id: \.self) { index in
+                    let key = keys[index]
+                    if index > 0 { Divider() }
+                    Text("\(key.sourceTableID) → \(key.targetTableID)")
+                    Text(key.columns.map { "\($0.source) → \($0.target)" }.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+        } label: {
+            Label("リレーション", systemImage: "link")
         }
     }
 
@@ -805,17 +784,6 @@ private struct ProfileDatabaseSettingsView: View {
         isLoading = false
     }
 
-    private func ownerDescription(_ ownerKind: String) -> String {
-        switch ownerKind {
-        case "user": "ユーザー"
-        case "dashboard": "ランチャー"
-        case "extension": "拡張機能"
-        case "agent": "エージェント"
-        case "system": "システム"
-        default: ownerKind
-        }
-    }
-
     private func columnConstraintDescription(_ column: SQLiteTableColumnSummary) -> String {
         var values: [String] = []
         if column.primaryKeyPosition > 0 { values.append("PRIMARY KEY") }
@@ -828,7 +796,15 @@ private struct ProfileDatabaseSettingsView: View {
 private struct ProfileIdentitySettingsView: View {
     @EnvironmentObject private var model: BrowserAppModel
     @State private var profileName = ""
+    @State private var showImage = false
     @State private var avatarColor = Color(profileHex: "#3D8B63")
+    @State private var pendingColorSave: Task<Void, Never>?
+    @State private var editingAvatar = false
+    @State private var avatarSelection: BrowserAppModel.AvatarSelection?
+    @State private var draftCrop: AvatarCrop?
+    @State private var dragOrigin: AvatarCrop?
+    @State private var pinchOrigin: Double?
+    private let editorSize: CGFloat = 384
 
     var body: some View {
         ScrollView {
@@ -839,33 +815,70 @@ private struct ProfileIdentitySettingsView: View {
                 )
 
                 if let profile = model.activeProfile {
+                    let source = showImage ? model.avatarSourcePreview(for: profile) : nil
                     GroupBox {
-                        HStack(alignment: .center, spacing: 22) {
-                            ProfileAvatarBadge(profile: profile, size: 104)
-
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("アバター")
-                                    .font(.headline)
-                                Text("単色または任意の画像を選択できます。画像は中央で丸くトリミングされます。")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-
-                                HStack(spacing: 10) {
-                                    AnchoredColorPicker("単色", selection: $avatarColor)
-                                    Button("色を適用") {
-                                        let colorHex = NSColor(avatarColor).profileHexString
-                                        Task { await model.setActiveProfileAvatarColor(colorHex) }
+                        HStack(alignment: .top, spacing: 22) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("アバター").font(.headline)
+                                if let source {
+                                    Button { editingAvatar = true } label: {
+                                        if avatarSelection == nil, let draftCrop {
+                                            transformedImage(source, crop: draftCrop, diameter: 80)
+                                                .frame(width: 80, height: 80).clipShape(Circle())
+                                        } else {
+                                            ProfileAvatarBadge(profile: profile, size: 80)
+                                        }
                                     }
-                                    .buttonStyle(.borderedProminent)
-                                    Button(profile.appearance.avatar.kind == .image ? "画像を変更…" : "画像を選択…") {
-                                        chooseAvatarImage()
-                                    }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("プレビューからアバターを編集")
+                                } else {
+                                    ProfileAvatarBadge(profile: previewProfile(profile), size: 80)
                                 }
                             }
+                            Spacer()
+                            VStack(spacing: 12) {
+                                Picker("アバターの種類", selection: $showImage) {
+                                    Text("色").tag(false)
+                                    Text("画像").tag(true)
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                                if showImage {
+                                    if let source {
+                                        Button { editingAvatar = true } label: {
+                                            sourcePreview(source, crop: source.crop, edge: 208)
+                                                .overlay(alignment: .bottomTrailing) {
+                                                    Image(systemName: "pencil").padding(6)
+                                                        .background(.regularMaterial, in: Circle()).padding(8)
+                                                }
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("アバターを編集")
+                                    } else if let data = profile.appearance.avatar.imageData,
+                                              let image = NSImage(data: data) {
+                                        Image(nsImage: image).resizable().scaledToFit()
+                                            .frame(width: 208, height: 208)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    } else {
+                                        Text("画像未選択").foregroundStyle(.secondary)
+                                            .frame(width: 208, height: 208)
+                                    }
+                                    Button("画像を選択…", action: chooseAvatarImage)
+                                } else {
+                                    ColorPicker("アバターの色", selection: Binding(
+                                        get: { avatarColor },
+                                        set: { selectColor($0, for: profile.id) }
+                                    ), supportsOpacity: false)
+                                    .labelsHidden()
+                                }
+                            }
+                            .frame(width: 208)
                         }
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .sheet(isPresented: $editingAvatar, onDismiss: resetEditor) {
+                        if let image = avatarSelection?.image ?? source { cropSheet(image) }
                     }
 
                     GroupBox {
@@ -902,6 +915,124 @@ private struct ProfileIdentitySettingsView: View {
         .onChange(of: model.activeProfile?.appearance.avatar) { _, _ in synchronizeAvatarColor() }
     }
 
+    private func selectColor(_ color: Color, for profileID: ProfileID) {
+        avatarColor = color
+        let hex = NSColor(color).profileHexString
+        pendingColorSave?.cancel()
+        pendingColorSave = Task { [model] in
+            // The native picker reports every drag step. Save the last selection.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, model.activeProfileID == profileID else { return }
+            await model.setActiveProfileAvatarColor(hex)
+        }
+    }
+
+    private func previewProfile(_ profile: BrowserProfile) -> BrowserProfile {
+        guard !showImage else { return profile }
+        var preview = profile
+        preview.appearance.avatar.kind = .color
+        preview.appearance.avatar.colorHex = NSColor(avatarColor).profileHexString
+        return preview
+    }
+
+    @ViewBuilder
+    private func transformedImage(_ source: BrowserAppModel.AvatarEditorImage, crop: AvatarCrop, diameter: CGFloat) -> some View {
+        if let image = NSImage(data: source.preview) {
+            let scale = diameter * crop.zoom / min(source.size.width, source.size.height)
+            let width = source.size.width * scale, height = source.size.height * scale
+            Image(nsImage: image).resizable()
+                .frame(width: width, height: height)
+                .offset(x: (0.5 - crop.x) * width, y: (0.5 - crop.y) * height)
+        }
+    }
+
+    private func sourcePreview(_ source: BrowserAppModel.AvatarEditorImage, crop: AvatarCrop, edge: CGFloat) -> some View {
+        let size = source.size
+        let ratio = min(size.width, size.height) / max(size.width, size.height)
+        return transformedImage(source, crop: crop, diameter: edge * ratio)
+            .frame(width: edge, height: edge)
+            .background(Color(nsColor: .textBackgroundColor))
+            .overlay {
+                Rectangle().fill(.black.opacity(0.5))
+                    .overlay { Circle().scaleEffect(ratio).blendMode(.destinationOut) }
+                    .compositingGroup()
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+    }
+
+    private func cropSheet(_ source: BrowserAppModel.AvatarEditorImage) -> some View {
+        let size = source.size
+        let crop = draftCrop ?? source.crop
+        return VStack(alignment: .leading, spacing: 16) {
+            Text("アバターを編集").font(.headline)
+            HStack(spacing: 24) {
+                VStack {
+                    Text("プレビュー")
+                    transformedImage(source, crop: crop, diameter: 108)
+                        .frame(width: 108, height: 108).clipShape(Circle())
+                }
+                VStack(spacing: 12) {
+                    sourcePreview(source, crop: crop, edge: editorSize)
+                        .gesture(DragGesture().onChanged { value in
+                            let start = dragOrigin ?? crop
+                            dragOrigin = start
+                            let factor = max(size.width, size.height) / (editorSize * start.zoom)
+                            draftCrop = AvatarCrop(x: start.x - value.translation.width * factor / size.width,
+                                                   y: start.y - value.translation.height * factor / size.height,
+                                                   zoom: start.zoom).clamped(to: size)
+                        }.onEnded { _ in dragOrigin = nil })
+                        .gesture(MagnifyGesture().onChanged { value in
+                            let start = pinchOrigin ?? crop.zoom
+                            pinchOrigin = start
+                            setZoom(start * value.magnification, for: source)
+                        }.onEnded { _ in pinchOrigin = nil })
+                    cropControls(source)
+                }
+                .frame(width: editorSize)
+            }
+            HStack {
+                Spacer()
+                Button("キャンセル") { editingAvatar = false }.keyboardShortcut(.cancelAction)
+                Button("完了") {
+                    let selection = avatarSelection
+                    editingAvatar = false
+                    Task { await model.setActiveProfileAvatarCrop(crop, sourceID: source.id, selection: selection) }
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+    }
+
+    private func setZoom(_ value: Double, for source: BrowserAppModel.AvatarEditorImage) {
+        var crop = draftCrop ?? source.crop
+        crop.zoom = min(4, max(1, (value * 100).rounded() / 100))
+        draftCrop = crop.clamped(to: source.size)
+    }
+
+    private func cropControls(_ source: BrowserAppModel.AvatarEditorImage) -> some View {
+        let crop = draftCrop ?? source.crop
+        return HStack {
+            Slider(value: Binding(get: { crop.zoom }, set: { setZoom($0, for: source) }),
+                   in: 1...4, step: 0.01)
+            .accessibilityLabel("アバターの拡大率")
+            Text(crop.zoom.formatted(.percent)).monospacedDigit()
+            Button {
+                draftCrop = AvatarCrop()
+            } label: { Image(systemName: "arrow.counterclockwise") }
+            .help("位置と倍率をリセット")
+            .disabled(crop == AvatarCrop())
+        }
+    }
+
+    private func resetEditor() {
+        avatarSelection = nil
+        draftCrop = nil
+        dragOrigin = nil
+        pinchOrigin = nil
+    }
+
     private func chooseAvatarImage() {
         let panel = NSOpenPanel()
         panel.title = "アバター画像を選択"
@@ -909,16 +1040,23 @@ private struct ProfileIdentitySettingsView: View {
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await model.setActiveProfileAvatarImage(from: url) }
+        guard panel.runModal() == .OK, let url = panel.url,
+              let selection = model.prepareAvatarImage(from: url) else { return }
+        pendingColorSave?.cancel()
+        draftCrop = nil
+        avatarSelection = selection
+        editingAvatar = true
     }
 
     private func synchronizeFields() {
         profileName = model.activeProfile?.name ?? ""
+        editingAvatar = false
+        resetEditor()
         synchronizeAvatarColor()
     }
 
     private func synchronizeAvatarColor() {
+        showImage = model.activeProfile?.appearance.avatar.kind == .image
         avatarColor = Color(profileHex: model.activeProfile?.appearance.avatar.colorHex ?? "#3D8B63")
     }
 }

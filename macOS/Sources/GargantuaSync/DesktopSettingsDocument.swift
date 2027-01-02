@@ -28,6 +28,17 @@ public final class DesktopSettingsDocument {
         groups.append(["id": id, "title": title, "detail": detail, "icon": icon])
     }
 
+    /// Page-wide actions stay available independently of the selected cards.
+    public func viewControls(_ id: String, _ value: String, _ options: [Option],
+                             detail: String = "", actions: [Control] = [],
+                             _ choose: @escaping @MainActor (String) async throws -> Void) {
+        finishGroup()
+        groups.append(["id": id, "role": "viewControls", "detail": detail])
+        var mode = select("表示形式", value, options, choose)
+        mode["role"] = "displayMode"
+        row("", controls: [mode] + actions)
+    }
+
     private func finishGroup() {
         guard !groups.isEmpty, !items.isEmpty else { return }
         groups[groups.count - 1]["items"] = items
@@ -35,10 +46,11 @@ public final class DesktopSettingsDocument {
     }
 
     public func row(_ title: String, _ detail: String = "", key: String = "",
-                    avatar: [String: String]? = nil, controls: [Control] = []) {
+                    avatar: [String: String]? = nil, role: String? = nil, controls: [Control] = []) {
         identities.append(key)
         var item: [String: Any] = ["title": title, "detail": detail, "controls": controls]
         item["avatar"] = avatar
+        item["role"] = role
         items.append(item)
     }
 
@@ -103,13 +115,14 @@ public final class DesktopSettingsDocument {
         return input
     }
 
-    public func form(_ title: String, _ inputs: [Control], enabled: Bool = true, confirm: String? = nil,
+    public func form(_ title: String, _ inputs: [Control], enabled: Bool = true, confirm: String? = nil, draftID: String? = nil,
                      _ run: @escaping @MainActor ([String]) async throws -> Void) -> Control {
         var c = register(title, "form", enabled, confirm) { fields in
             guard fields.count == inputs.count else { return }
             try await run(fields)
         }
         c["inputs"] = inputs
+        c["draftID"] = draftID
         return c
     }
 

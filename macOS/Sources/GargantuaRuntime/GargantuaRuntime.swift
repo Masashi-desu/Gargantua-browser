@@ -21,6 +21,7 @@ public actor GargantuaRuntime {
     var pageAutomation: (any RuntimePageAutomation)?
     private var profileLifecycle: (any RuntimeProfileLifecycle)?
     private var deletingProfileIDs: Set<ProfileID> = []
+    var updatingAvatars: Set<ProfileID> = []
     var workspaceGrantMutations: [WorkspaceID: ProfileID] = [:]
 
     private init(
@@ -81,7 +82,7 @@ public actor GargantuaRuntime {
             // restored successfully, closing pathname replacement across later app launches.
             try workspaceGrantStore.save(restoredWorkspaceGrants)
         }
-        return GargantuaRuntime(
+        let runtime = GargantuaRuntime(
             core: state,
             repository: repository,
             extensions: extensions,
@@ -91,6 +92,8 @@ public actor GargantuaRuntime {
             workspaces: workspaces,
             workspaceGrantStore: workspaceGrantStore
         )
+        await runtime.reconcileAvatarSources(profiles)
+        return runtime
     }
 
     /// Imported profiles participate in the same storage layout and event
@@ -100,6 +103,7 @@ public actor GargantuaRuntime {
         for profile in state.profiles where !profile.isEphemeral {
             try ensureProfileDirectories(profile.id)
         }
+        reconcileAvatarSources(state.profiles)
         emit(.stateChanged(state))
         return state
     }

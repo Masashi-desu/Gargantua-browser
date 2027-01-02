@@ -98,8 +98,19 @@ extension DesktopSettings {
     }
 
     func activity(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
+        doc.viewControls("activity", showDownloads ? "downloads" : "history",
+                         [("history", "履歴"), ("downloads", "ダウンロード")]) {
+            self.showDownloads = $0 == "downloads"
+        }
+        if showDownloads {
+            downloads(doc, profile)
+        } else {
+            history(doc, profile)
+        }
+    }
+
+    private func history(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
         let history = model.snapshot.history.filter { $0.profileID == profile.id }.sorted { $0.visitedAt > $1.visitedAt }
-        let downloads = model.snapshot.downloads.filter { $0.profileID == profile.id }.sorted { $0.updatedAt > $1.updatedAt }
         doc.group("history", "閲覧履歴", icon: "recovery")
         doc.row("\(history.count) 件", controls: [
             doc.button("履歴を消去", kind: "danger", enabled: !history.isEmpty,
@@ -117,6 +128,10 @@ extension DesktopSettings {
                 doc.button("さらに表示", kind: "link") { self.historyLimit += 100 }
             ])
         }
+    }
+
+    private func downloads(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
+        let downloads = model.snapshot.downloads.filter { $0.profileID == profile.id }.sorted { $0.updatedAt > $1.updatedAt }
         doc.group("downloads", "ダウンロード", "\(downloads.count) 件", icon: "import")
         for item in downloads.prefix(downloadLimit) {
             var parts = [item.state.rawValue, ByteCountFormatter.string(fromByteCount: item.receivedBytes, countStyle: .file)]
@@ -133,10 +148,27 @@ extension DesktopSettings {
     }
 
     func bookmarks(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
+        let creation = bookmarkEditor.flatMap { $0.item == nil ? $0 : nil }
+        let actions = showBookmarkSettings || creation != nil ? [] : [
+            doc.button("ブックマークを追加", kind: "link") { self.bookmarkEditor = BookmarkEditor(item: nil, folder: false) },
+            doc.button("フォルダを作成", kind: "link") { self.bookmarkEditor = BookmarkEditor(item: nil, folder: true) }
+        ]
+        doc.viewControls("bookmarkView", showBookmarkSettings ? "settings" : "list",
+                         [("list", "一覧"), ("settings", "設定")], actions: actions) {
+            self.showBookmarkSettings = $0 == "settings"
+        }
         let items = model.snapshot.bookmarks.filter { $0.profileID == profile.id }
         let folders = Dictionary(uniqueKeysWithValues: items.filter { $0.url == nil }.map { ($0.id, $0) })
         let folder = bookmarkFolder.flatMap { folders[$0] }
         let root = folder?.root ?? bookmarkRoot
+        if !showBookmarkSettings {
+            if let creation {
+                bookmarkForm(doc, item: nil, folder: creation.folder, root: root, parent: folder?.id, folders: folders)
+            }
+            let children = items.filter { $0.root == root && $0.parentID == folder?.id }.sorted { $0.sortOrder < $1.sortOrder }
+            bookmarkList(doc, profile, children: children, root: root, folder: folder)
+            return
+        }
         doc.group("folders", "保存先", icon: "directory")
         let destinations = BookmarkRoot.allCases.map { ($0.rawValue, $0.localizedTitle) }
         var navigation = [doc.select("ブックマークの種類", root.rawValue, destinations) { value in
@@ -144,24 +176,19 @@ extension DesktopSettings {
             self.bookmarkFolder = nil
             self.bookmarkEditor = nil
         }]
-        if let folder {
-            navigation.append(doc.button("親フォルダ", kind: "link") {
-                self.bookmarkFolder = folder.parentID
-                self.bookmarkEditor = nil
-            })
-        }
+        if let folder { navigation.append(parentFolderButton(doc, folder)) }
         doc.row(folder?.title ?? root.localizedTitle, key: folder?.id.description ?? "", controls: navigation)
-        if let editor = bookmarkEditor, editor.item == nil || items.contains(where: { $0.id == editor.item }) {
-            bookmarkForm(doc, item: items.first { $0.id == editor.item }, folder: editor.folder,
-                         root: root, parent: folder?.id, folders: folders)
-        } else {
-            doc.row("追加", controls: [
-                doc.button("ブックマークを追加", kind: "link") { self.bookmarkEditor = (nil, false) },
-                doc.button("フォルダを作成", kind: "link") { self.bookmarkEditor = (nil, true) }
-            ])
+        if let id = bookmarkEditor?.item, let item = items.first(where: { $0.id == id }) {
+            bookmarkForm(doc, item: item, folder: item.url == nil, root: root, parent: folder?.id, folders: folders)
         }
-        let children = items.filter { $0.root == root && $0.parentID == folder?.id }.sorted { $0.sortOrder < $1.sortOrder }
-        doc.group("bookmarks", "ブックマーク", "\(children.count) 件", icon: "browser")
+    }
+
+    private func bookmarkList(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile, children: [Bookmark],
+                              root: BookmarkRoot, folder: Bookmark?) {
+        doc.group("bookmarks", folder?.title ?? root.localizedTitle, "\(children.count) 件", icon: "bookmarks")
+        if let folder {
+            doc.row("", controls: [parentFolderButton(doc, folder)])
+        }
         for (index, item) in children.enumerated() {
             var controls: [DesktopSettingsDocument.Control] = []
             if let url = item.url {
@@ -172,12 +199,24 @@ extension DesktopSettings {
                     self.bookmarkEditor = nil
                 })
             }
-            controls.append(doc.button("編集", kind: "link") { self.bookmarkEditor = (item.id, item.url == nil) })
+            controls.append(doc.button("編集", kind: "link") {
+                if self.bookmarkEditor?.item != item.id {
+                    self.bookmarkEditor = BookmarkEditor(item: item.id, folder: item.url == nil)
+                }
+                self.showBookmarkSettings = true
+            })
             controls.append(doc.button("上へ", enabled: index > 0) { [model] in await model.moveBookmark(item.id, by: -1) })
             controls.append(doc.button("下へ", enabled: index + 1 < children.count) { [model] in await model.moveBookmark(item.id, by: 1) })
             let prompt = item.url == nil ? "「\(item.title)」と中身を削除しますか？" : "「\(item.title)」を削除しますか？"
             controls.append(doc.button("削除", kind: "danger", confirm: prompt) { [model] in await model.deleteBookmark(item.id) })
             doc.row(item.title, item.url?.absoluteString ?? "フォルダ", key: item.id.description, controls: controls)
+        }
+    }
+
+    private func parentFolderButton(_ doc: DesktopSettingsDocument, _ folder: Bookmark) -> DesktopSettingsDocument.Control {
+        doc.button("親フォルダ", kind: "link") {
+            self.bookmarkFolder = folder.parentID
+            self.bookmarkEditor = nil
         }
     }
 
@@ -201,9 +240,10 @@ extension DesktopSettings {
         if !folder { inputs.append(doc.input("URL", item?.url?.absoluteString ?? "")) }
         inputs.append(doc.input("保存先", parent?.description ?? root.rawValue, options: options))
         let title = folder ? "フォルダ" : "ブックマーク"
-        doc.group("editor", title + (item == nil ? "を追加" : "を編集"), icon: folder ? "directory" : "browser")
+        let heading = item == nil ? (folder ? "フォルダを作成" : "ブックマークを追加") : title + "を編集"
+        doc.group("editor", heading, icon: folder ? "directory" : "bookmarks")
         doc.row(title, key: item?.id.description ?? "", controls: [
-            doc.form("保存", inputs) { [model] inputs in
+            doc.form("保存", inputs, draftID: bookmarkEditor?.draftID) { [model] inputs in
                 guard let target = inputs.last else { return }
                 let parent = folders.values.first { $0.id.description == target }
                 guard let root = parent?.root ?? BookmarkRoot(rawValue: target) else { return }
@@ -218,9 +258,13 @@ extension DesktopSettings {
                     self.bookmarkEditor = nil
                     self.bookmarkRoot = root
                     self.bookmarkFolder = parent?.id
+                    self.showBookmarkSettings = false
                 }
             },
-            doc.button("キャンセル", kind: "link") { self.bookmarkEditor = nil }
+            doc.button("キャンセル", kind: "link") {
+                self.bookmarkEditor = nil
+                self.showBookmarkSettings = false
+            }
         ])
     }
 }
