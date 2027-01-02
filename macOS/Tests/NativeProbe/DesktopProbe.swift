@@ -196,7 +196,8 @@ struct DesktopProbe {
             const buttons = Array.from(design.querySelectorAll('button'), b => b.title);
             if ('arrangement' in data || design.querySelector('[aria-pressed]') ||
                 design.querySelector('h2')?.textContent !== 'デザインの変更' ||
-                buttons.join() !== '編集用フォルダ,プレビュー,デザインを読み込む,書き出す,直前のデザインを確認,標準に戻す') return null;
+                document.querySelectorAll('button[title*="プレビュー"], button[title="色を確認"]').length !== 1 ||
+                buttons.join() !== 'プレビュー,編集用フォルダ,デザインを読み込む,書き出す,直前のデザインを確認,標準に戻す') return null;
             return data.profile;
             """, arguments: [:], in: nil, contentWorld: .page)
         guard let id = profile as? String, UUID(uuidString: id) != nil,
@@ -204,8 +205,13 @@ struct DesktopProbe {
             throw Failure("Unexpected layout selector or command")
         }
 
-        // The first preview creates the normal editable copy in this isolated profile.
-        // Later previews exercise the same files a user can edit, with no preset API.
+        // Only the explicit menu import reads the working copy in this isolated profile.
+        guard let menu = NSApp.mainMenu?.item(withTitle: "デザイン")?.submenu,
+              menu.indexOfItem(withTitle: "編集用フォルダから読み込む") >= 0,
+              try await invoke(settings, "settings_action", ["kind": "importDraft"]) != "ok" else {
+            throw Failure("Missing or improperly exposed draft import")
+        }
+        let importDraft = menu.indexOfItem(withTitle: "編集用フォルダから読み込む")
         let draft = URL(fileURLWithPath: root).appendingPathComponent("Profiles/\(id.lowercased())/Designs/draft")
         let stylesheet = draft.appendingPathComponent("shell/style.css")
         let examples = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -255,9 +261,7 @@ struct DesktopProbe {
                 let old = layout.split(separator: "\n").filter { !$0.contains("data-ui=\"page") && !$0.contains("data-ui=\"profile\"") }
                 try old.joined(separator: "\n").write(to: settingsLayout, atomically: true, encoding: .utf8)
             }
-            guard try await invoke(settings, "settings_action", ["kind": "preview"]) == "ok" else {
-                throw Failure("Cannot preview \(name)")
-            }
+            menu.performActionForItem(at: importDraft)
             let toolbar = try await view("review", window)
             let sample = try await view("shell", window, sample: true)
             try await wait("layout \(name)") {
@@ -385,6 +389,36 @@ struct DesktopProbe {
                 """, arguments: [:], in: nil, contentWorld: .page)
             try await wait("restore after \(name)") { !settings.isHidden && toolbar.isHidden }
         }
+
+        // The draft now has a separate title bar and a legacy settings layout.
+        // Opening the active design must neither stage it nor change these files.
+        let edited = try String(contentsOf: stylesheet, encoding: .utf8)
+        guard edited != standard,
+              try await invoke(settings, "settings_action", ["kind": "preview"]) == "ok" else {
+            throw Failure("Cannot preview the active design")
+        }
+        let toolbar = try await view("review", window)
+        let sample = try await view("shell", window, sample: true)
+        try await wait("active design instead of edited copy") {
+            let controls = try await toolbar.evaluateJavaScript("""
+                !!document.querySelector('button[title="閉じる"]') &&
+                !document.querySelector('button[title="適用…"]')
+                """)
+            guard controls as? Bool == true else { return false }
+            return try await sample.evaluateJavaScript("""
+                document.getElementById('app').inert &&
+                document.querySelector('[data-ui=content]').getBoundingClientRect().y === 48
+                """) as? Bool == true
+        }
+        _ = try await toolbar.callAsyncJavaScript("""
+            const invoke = window.__TAURI__.core.invoke;
+            const {token} = await invoke('present');
+            await invoke('review_action', {kind:'cancel',token});
+            """, arguments: [:], in: nil, contentWorld: .page)
+        try await wait("close active design") { !settings.isHidden && toolbar.isHidden }
+        guard try String(contentsOf: stylesheet, encoding: .utf8) == edited,
+              !FileManager.default.fileExists(atPath: draft.deletingLastPathComponent().appendingPathComponent("pending").path)
+        else { throw Failure("Opening the active design modified a draft or staged a candidate") }
     }
 
     static let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -663,6 +697,12 @@ struct DesktopProbe {
             const gap = parseFloat(getComputedStyle(title.parentElement).rowGap);
             if (panel.getBoundingClientRect().top - title.getBoundingClientRect().bottom !== gap) return false;
             const picker = panel.querySelector('[data-part=themePicker]');
+            const pagePicker = document.querySelector('[data-part=pagePicker]');
+            for (const select of [picker, pagePicker]) {
+                const style = getComputedStyle(select);
+                if (select.offsetHeight < 34 || style.borderRadius !== '8px' ||
+                    style.backgroundImage === 'none' || parseFloat(style.paddingRight) < 24) return false;
+            }
             const modes = panel.querySelector('[role=group]');
             const inputs = Array.from(panel.querySelectorAll('input[type=color]'));
             if (Array.from(panel.querySelectorAll('h2,h3'), h => h.textContent).join() !== 'テーマ,表示モード,配色' ||
@@ -735,14 +775,16 @@ struct DesktopProbe {
     }
 
     static func verifyPreview(_ settings: WKWebView, in window: NSWindow) async throws {
-        let palette = ["kind": "palette", "id": "light", "value": "#553388 #efeff2 #13122e #99eedd #1e1e24 #e6e6e6"]
+        let palette = ["kind": "preview", "value": "#553388 #efeff2 #13122e #99eedd #1e1e24 #e6e6e6"]
         guard try await invoke(settings, "settings_action", palette) == "ok" else {
             throw Failure("Unable to open design preview")
         }
         let toolbar = try await view("review", window)
-        try await wait("sample geometry") {
+        try await wait("sample geometry and current display mode") {
             try await toolbar.callAsyncJavaScript("""
-                return (await window.__TAURI__.core.invoke('present')).valid === true
+                const state = await window.__TAURI__.core.invoke('present');
+                return state.valid === true && !state.current && state.appearance === 'system' &&
+                  !!document.querySelector('button[title="適用…"]:enabled');
                 """, arguments: [:], in: nil, contentWorld: .page) as? Bool == true
         }
         func choose(_ kind: String) async throws {
@@ -751,6 +793,11 @@ struct DesktopProbe {
                 const {token} = await invoke('present');
                 await invoke('review_action', {kind, token});
                 """, arguments: ["kind": kind], in: nil, contentWorld: .page)
+        }
+        try await choose("light")
+        let light = try await view("shell", window, sample: true)
+        try await wait("light colors in preview") {
+            try await light.evaluateJavaScript("document.documentElement.dataset.appearance === 'light'") as? Bool == true
         }
         for role in ["shell", "agent", "directory", "settings"] {
             if role != "shell" { try await choose(role) }
@@ -791,6 +838,78 @@ struct DesktopProbe {
                 document.querySelectorAll('[data-part=viewControls] button').length === 2 &&
                 document.querySelector('[data-group=bookmarks] [data-part=title]')?.textContent === 'Gargantua' &&
                 document.querySelector('[data-group=bookmarks]').clientWidth > 0
+                """) as? Bool == true
+        }
+        try await choose("components")
+        try await wait("interactive component list with the candidate palette") {
+            try await dark.evaluateJavaScript("""
+                (() => {
+                  const samples = Array.from(document.querySelectorAll('[data-component-surface]'), node => node.shadowRoot);
+                  const list = [document, ...samples].flatMap(scope => Array.from(scope.querySelectorAll('[data-ui]')));
+                  const picker = document.querySelector('[data-group=controls] select');
+                  const field = document.querySelector('[data-group=controls] [data-control=text] input');
+                  if (!picker || !field) return false;
+                  const style = getComputedStyle(picker), input = getComputedStyle(field);
+                  return !document.getElementById('app').inert && document.body.scrollHeight > innerHeight &&
+                    document.documentElement.dataset.page === 'components' && list.length === 41 &&
+                    picker.offsetHeight === field.offsetHeight && style.borderRadius === input.borderRadius &&
+                    style.paddingLeft === input.paddingLeft && style.backgroundImage !== 'none' &&
+                    list.every(slot => slot.getBoundingClientRect().width > 0 || slot.hidden) &&
+                    document.querySelectorAll('button[role=switch]').length === 3 &&
+                    samples.every(scope => getComputedStyle(scope.querySelector('html')).getPropertyValue('--accent').trim() === '#99eedd');
+                })()
+                """) as? Bool == true
+        }
+        guard try await dark.evaluateJavaScript("""
+            (() => {
+              const group = document.querySelector('[data-group=controls]');
+              const [on, off, disabled] = group.querySelectorAll('button[role=switch]');
+              const picker = group.querySelector('select');
+              const radio = group.querySelector('input[value=settings]');
+              const field = group.querySelector('[data-control=text] input');
+              document.querySelector('button[data-appearance=system]').click();
+              on.click();
+              off.click();
+              disabled.click();
+              radio.click();
+              picker.selectedIndex = 1;
+              picker.dispatchEvent(new Event('change', {bubbles:true}));
+              field.value = '見本だけ';
+              field.form.requestSubmit();
+              return on.getAttribute('aria-checked') === 'false' && off.getAttribute('aria-checked') === 'true' &&
+                disabled.disabled && disabled.getAttribute('aria-checked') === 'false' && radio.checked &&
+                picker.selectedIndex === 1 && field.value === '見本だけ';
+            })()
+            """) as? Bool == true,
+            try await invoke(dark, "settings_action", ["kind": "preview"]) != "ok"
+        else { throw Failure("Gallery controls or preview isolation") }
+        try await choose("light")
+        try await wait("gallery selections survive the appearance toggle") {
+            try await dark.evaluateJavaScript("""
+                document.documentElement.dataset.theme === 'light' &&
+                document.querySelector('button[data-appearance=system]')?.getAttribute('aria-pressed') === 'true' &&
+                document.querySelector('[data-group=controls] [data-control=text] input')?.value === '見本だけ' &&
+                document.querySelector('[data-group=controls] select')?.selectedIndex === 1 &&
+                document.querySelector('[data-group=controls] [role=switch]')?.getAttribute('aria-checked') === 'false'
+                """) as? Bool == true
+        }
+        _ = try await dark.evaluateJavaScript("""
+            document.querySelector('[data-group=controls] [data-control=text] input')
+              .dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true, data:'み'}))
+            """)
+        try await choose("settingsPage")
+        try await wait("leaving the gallery during composition opens a read-only sample") {
+            try await dark.evaluateJavaScript("""
+                document.documentElement.dataset.page === 'bookmarks' && document.getElementById('app').inert
+                """) as? Bool == true
+        }
+        try await choose("components")
+        try await wait("gallery edits are discarded on exit") {
+            try await dark.evaluateJavaScript("""
+                document.querySelector('button[data-appearance=light]')?.getAttribute('aria-pressed') === 'true' &&
+                document.querySelector('[data-group=controls] select')?.selectedIndex === 0 &&
+                document.querySelector('[data-group=controls] [role=switch]')?.getAttribute('aria-checked') === 'true' &&
+                document.querySelector('[data-group=controls] [data-control=text] input')?.value === 'サンプル'
                 """) as? Bool == true
         }
         try await choose("cancel")

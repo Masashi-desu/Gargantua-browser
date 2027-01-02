@@ -224,14 +224,14 @@ fn present(view: Webview) -> Result<Value> {
         if !sample {
             return Ok(
                 json!({"role":"review","epoch":m.epoch,"name":m.state.profile_name,
-                "screen":r.settings_page.unwrap_or(r.role.name()),"valid":r.valid,"token":r.preview.token,"appearance":r.appearance,
+                "screen":r.settings_page.unwrap_or(r.role.name()),"valid":r.valid,"token":r.token,"current":r.candidate_hash.is_none(),"appearance":r.appearance,
                 "platform":std::env::consts::OS,"features":view_features(false,m.state.private),"windowControls":m.state.window_controls}),
             );
         }
         (
             r.role,
             &r.design,
-            review::sample(r.role, &m.state.engines, m.state.can_agent, r.settings_page),
+            r.data(&m.state.engines, m.state.can_agent),
             r.appearance,
         )
     } else {

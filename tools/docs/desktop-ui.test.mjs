@@ -34,7 +34,32 @@ test('each documented screen has exactly the listed editable slots and required 
   }
 })
 
-test('each UI document has a restricted bridge, including the inert preview and its separate toolbar', () => {
+test('the preview names every public component', () => {
+  const script = read('desktop/ui/web/ui.js')
+  const catalog = script.split('const componentNames = {')[1].split('};')[0]
+  const labels = [...catalog.matchAll(/(\w+):'[^']+'/g)].map(match => match[1])
+  const roles = source.split('### 編集できる部品\n')[1].split('\n\nHTML')[0]
+    .split('\n').filter(line => line.startsWith('| `'))
+  const components = roles.flatMap(row => names(row.split('|').slice(2).join(' ')))
+  assert.deepEqual(labels.sort(), [...new Set(components)].sort())
+  const screens = script.split('const reviewScreens = [')[1].split('];')[0]
+  assert.ok(screens.includes("['components','コンポーネント']"))
+  for (const [, name] of screens.matchAll(/\['\w+','([^']+)'\]/g)) {
+    assert.ok(source.includes('「' + name + '」'), name)
+  }
+})
+
+test('one preview uses the current settings and working files require explicit menu import', () => {
+  const script = read('desktop/ui/web/ui.js')
+  assert.equal(script.match(/button\('プレビュー'/g)?.length, 1)
+  assert.doesNotMatch(script, /色を確認|編集内容をプレビュー|importDraft/)
+  assert.ok(script.includes("send('preview', value === initial ? {} : {value})"))
+  const menu = read('desktop/ui/src/host/window.rs')
+  assert.ok(menu.includes('"importDraft", "編集用フォルダから読み込む"'))
+  assert.ok(source.includes('「編集用フォルダから読み込む」'))
+})
+
+test('each UI document has a restricted bridge, including the interactive gallery and its separate toolbar', () => {
   const expected = {
     shell: ['allow-shell-action', 'allow-measure', 'allow-window-action'],
     agent: ['allow-agent-action'],
@@ -123,7 +148,7 @@ test('the standard desktop shell can be customized without choosing a layout', (
   const changes = read(templates + 'settings/layout.html').match(/<section class="designChanges">([\s\S]*?)<\/section>/)[1]
   assert.deepEqual([...changes.matchAll(/data-ui="(\w+)"/g)].map(m => m[1]), ['designs', 'recovery'])
   for (const action of ['編集用フォルダ', 'プレビュー', 'デザインを読み込む', '書き出す', '直前のデザインを確認', '標準に戻す']) {
-    assert.ok(settings.includes("control('" + action + "'"))
+    assert.ok(settings.includes("control('" + action + "'") || settings.includes("button('" + action + "'"))
     assert.ok(source.includes('「' + action + '」'))
   }
   for (const file of ['shell/layout.html', 'shell/style.css']) {

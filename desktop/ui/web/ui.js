@@ -178,7 +178,7 @@
       const arrows = vertical ? ['ArrowUp','ArrowDown'] : ['ArrowLeft','ArrowRight'];
       const forward = event.key === arrows[1];
       if (event.altKey) {
-        if (!arrows.includes(event.key)) return;
+        if (state.sample || !arrows.includes(event.key)) return;
         event.preventDefault();
         const ids = state.data.tabs.map(t => t.id);
         const at = ids.indexOf(tab.id);
@@ -325,7 +325,7 @@
         close.setAttribute('aria-label',(tab.title || '新しいタブ')+' のタブを閉じる');
         item.append(part('select', select),close);
         tabKeys(select, tab, list);
-        dragTab(select, tab, list);
+        if (!state.sample) dragTab(select, tab, list);
         return item;
       });
       list.replaceChildren(...tabs);
@@ -785,6 +785,7 @@
     const title = element('h1', 'truncate', data.title || 'フォルダ');
     fill('location',title);
     const list = parts.get('entries');
+    const summary = parts.get('summary');
     if (data.preview != null && !parts.has('filePreview')) {
       list.after(build({tag:'article',slot:'filePreview',children:[]}));
     }
@@ -819,8 +820,8 @@
     function display() {
       const query = filter.value.trim().toLocaleLowerCase();
       const visible = entries.filter(row => row.title.toLocaleLowerCase().includes(query));
-      fill('entries', ...(visible.length ? visible : [empty('directory',query ? '一致する項目はありません' : '項目がありません')]));
-      fill('summary', data.error || (query ? visible.length + '項目' : data.summary ?? entries.length + '項目'));
+      list.replaceChildren(...(visible.length ? visible : [empty('directory',query ? '一致する項目はありません' : '項目がありません')]));
+      summary?.replaceChildren(data.error || (query ? visible.length + '項目' : data.summary ?? entries.length + '項目'));
     }
     // Different tabs can have the same folder revision. Save only local,
     // transient interaction state, scoped to the tab and the current listing.
@@ -840,7 +841,7 @@
   const systemDark = matchMedia('(prefers-color-scheme: dark)');
   const appearances = {system:'システム', dark:'ナイトモード', light:'ライトモード'};
 
-  // Each preset uses the same six values as the palette action: accent,
+  // Each preset uses the same six values as the preview action: accent,
   // surface and text for light, then dark. Keep the former theme's primary
   // and secondary colors as accents against readable, tinted neutrals.
   const paletteThemes = [
@@ -867,7 +868,17 @@
     html.dataset.theme = theme;
     html.dataset.appearance = preference;
     if (state.role === 'settings') {
+      const gallery = state.sample && state.data.components;
+      if (gallery) {
+        for (const host of root.querySelectorAll('[data-component-surface]')) {
+          const surface = host.shadowRoot.querySelector('html');
+          surface.dataset.theme = theme;
+          surface.dataset.appearance = preference;
+        }
+      }
       for (const choice of root.querySelectorAll('button[data-appearance]')) {
+        // Initialize the example once. The toolbar changes the preview, not its controls.
+        if (gallery && choice.hasAttribute('aria-pressed')) continue;
         choice.setAttribute('aria-pressed', String(choice.dataset.appearance === preference));
       }
     }
@@ -928,7 +939,7 @@
     const match = value => paletteThemes.find(([,,colors]) => colors === value)?.[0] || 'custom';
     const initial = read();
     if (view.paletteDraft?.version !== state.version || view.paletteDraft?.initial !== initial) {
-      view.paletteDraft = {version:state.version, initial, value:initial, theme:match(initial), edited:''};
+      view.paletteDraft = {version:state.version, initial, value:initial, theme:match(initial)};
     }
     const draft = view.paletteDraft;
     function showColors() {
@@ -941,19 +952,15 @@
       if (draft.theme === 'custom') draft.custom = draft.value;
       draft.theme = picker.value;
       draft.value = paletteThemes.find(([id]) => id === picker.value)?.[2] || draft.custom || draft.value;
-      draft.edited = '';
       showColors();
     });
-    sets.addEventListener('input', event => {
-      draft.edited = event.target.closest('fieldset').dataset.palette;
+    sets.addEventListener('input', () => {
       draft.value = read();
       draft.theme = match(draft.value);
       picker.value = draft.theme;
     });
-    const confirm = button('色を確認', '', () => send('palette',
-      {id:draft.edited, value:draft.value}), 'primary');
-    fill('palette', header, modeTitle, choices, element('h3','','配色'), sets, group([confirm,
-      ...(data.hasColors ? [control('配色の上書きを解除','clearPalette','recovery')] : [])]));
+    fill('palette', header, modeTitle, choices, element('h3','','配色'), sets);
+    if (data.hasColors) panel.append(group([control('配色の上書きを解除','clearPalette','recovery')]));
     syncAppearance();
   }
 
@@ -1784,7 +1791,7 @@
       }
       missing.hidden = panels.some(panel => !panel.hidden);
     }
-    filter.addEventListener('input',apply);
+    if (!state.sample) filter.addEventListener('input',apply);
     if (!filterSlot.hidden) rememberField(filter,'filter');
     fill('pageFilter',filter);
     apply();
@@ -1804,6 +1811,12 @@
   }
 
   function settings(data) {
+    const heading = (symbol,label) => {
+      const h = element('h2');
+      h.append(icon(symbol),label);
+      return h;
+    };
+    if (state.sample && data.components) return componentGallery(data,heading);
     const prefs = data.preferences || {};
     const page = data.private ? 'files' : prefs.page;
     const previousPage = currentPage;
@@ -1819,11 +1832,7 @@
     }
     const changed = previousPage !== currentPage;
     if (changed) parts.get('pageFilter').replaceChildren();
-    const heading = (symbol,label) => {
-      const h = element('h2');
-      h.append(icon(symbol),label);
-      return h;
-    };
+    if (changed && state.sample) document.body.scrollTop = 0;
     if (data.private) {
       fill('pageNavigation',button('設定を閉じる','back',() => send('close',{id:data.tab}),'return'));
       fill('pageTitle',element('h1','','ローカルファイル'));
@@ -1852,29 +1861,198 @@
     const control = (label, kind, symbol, primary = false) =>
       button(label, symbol, () => send(kind),primary ? 'primary' : 'secondary');
     paletteEditor(data, heading, control);
-    const design = [heading('designs','デザインの変更'),element('p','','編集用フォルダの HTML と CSS で、タブの配置や各画面の見た目を変更できます。')];
+    const preview = button('プレビュー','designs',() => {
+      const {initial,value} = view.paletteDraft;
+      send('preview', value === initial ? {} : {value});
+    },'primary');
+    const design = [heading('designs','デザインの変更'),element('p','','選択中の配色で現在のデザインを確認できます。編集したファイルは「デザイン」メニューから読み込めます。')];
     if (data.warning) design.push(element('p','warning',data.warning));
     if (data.pending) design.push(group([control('適用待ちの変更を確認','review','designs',true)]));
-    design.push(group([control('編集用フォルダ','draft','directory'),control('プレビュー','preview','designs'),
+    design.push(group([preview,control('編集用フォルダ','draft','directory'),
       control('デザインを読み込む','import','import'),control('書き出す','export','export')]));
     fill('designs', ...design);
     fill('recovery',group([control('直前のデザインを確認','rollback','recovery'),control('標準に戻す','reset','reload')]));
   }
 
+  const reviewScreens = [
+    ['shell','外枠'], ['agent','エージェント'], ['directory','フォルダ'], ['settings','設定'],
+    ['settingsDesign','デザイン'], ['settingsPage','ブックマーク'], ['components','コンポーネント'],
+  ];
+
+  // Reuse the settings page renderer for the common controls and their states.
+  function componentControls(data, heading) {
+    const controls = [
+      {title:'ボタン',controls:[
+        {kind:'primary',title:'保存'}, {kind:'action',title:'取消'}, {kind:'danger',title:'削除'},
+        {kind:'action',title:'無効',disabled:true},
+      ]},
+      {title:'スイッチ',controls:[
+        {kind:'toggle',title:'通知',active:true}, {kind:'toggle',title:'自動保存',active:false},
+        {kind:'toggle',title:'無効',disabled:true,active:false},
+      ]},
+      {title:'選択ボタン',controls:[{kind:'select',role:'displayMode',title:'表示形式',value:'list',
+        options:[{id:'list',title:'一覧'},{id:'settings',title:'設定'}]}]},
+      {title:'プルダウン',controls:[{kind:'select',title:'保存先',value:'bar',
+        options:[{id:'bar',title:'ブックマークバー'},{id:'travel',title:'旅行'},{id:'documents',title:'資料'}]}]},
+      {title:'テキスト入力',controls:[{kind:'text',title:'変更',value:'サンプル'}]},
+      {title:'検索欄',controls:[{kind:'search',title:'検索',placeholder:'キーワードを入力'}]},
+      {title:'複数行の入力',controls:[{kind:'multiline',title:'保存',value:'旅行のしおり\n駅前の広場に集合'}]},
+      {title:'フォーム',controls:[{kind:'form',title:'追加',inputs:[
+        {kind:'text',title:'名前',value:'資料'}, {kind:'color',title:'色',value:'#3d8b63'},
+      ]}]},
+    ];
+    settingsPage({...data.preferences,page:'components',title:'ブックマーク',summary:'保存したページとフォルダを管理します。',
+      groups:[{id:'controls',title:'ボタンと入力欄',icon:'settings',items:controls}]},heading,data);
+    // A search control normally hides the separate page filter. Show both here.
+    parts.get('pageFilter').hidden = false;
+    settingsOverview(data,data.preferences);
+    designSettings(data,heading);
+  }
+
+  const componentNames = {
+    tabCollection:'タブ一覧', toggleTabs:'タブ一覧の開閉', openTab:'開く', newTab:'ブラウザ',
+    back:'戻る', forward:'進む', reload:'再読み込み', address:'アドレス欄', engine:'閲覧エンジン',
+    agent:'エージェント', directory:'ディレクトリ', settings:'設定', content:'表示領域', profile:'プロフィール', status:'通知',
+    conversations:'会話一覧', thread:'メッセージ', composer:'メッセージ入力', agentTools:'会話の操作',
+    provider:'ハーネス', model:'モデル', activity:'動作状況',
+    breadcrumbs:'パンくず', entries:'ファイル一覧', parent:'親フォルダ', location:'現在の場所',
+    filter:'絞り込み', summary:'項目数', filePreview:'ファイルのプレビュー',
+    palette:'テーマと配色', designs:'デザインの変更', preferences:'一般・閲覧と権限', sections:'データとファイル・同期と連携',
+    recovery:'復旧', about:'アプリ情報', pageNavigation:'ページ移動', pageTitle:'ページ名',
+    pageSummary:'説明', pageFilter:'項目の絞り込み', pageContent:'ページの内容',
+  };
+
+  // A role's stylesheet must not change controls from a different screen.
+  // Keep the preview bar in its separate, trusted WebView as for normal samples.
+  function componentGroup(screen, catalog) {
+    const title = element('h2','',reviewScreens.find(([id]) => id === screen.role)[1]);
+    title.prepend(icon(screen.role === 'shell' ? 'designs' : screen.role));
+    const container = element('div');
+    container.dataset.componentGroup = '';
+    container.append(title);
+    catalog.append(container);
+    if (screen.role === 'settings') return container;
+    const host = element('div');
+    host.dataset.componentSurface = '';
+    container.append(host);
+    const shadow = host.attachShadow({mode:'open'});
+    const surface = element('html','componentExamples');
+    Object.assign(surface.dataset,{role:screen.role,theme:html.dataset.theme,appearance:html.dataset.appearance,
+      platform:state.platform,mode:screen.data.mode || screen.role,sample:''});
+    const sheet = element('style');
+    // This isolated HTML element is the screen root inside the shadow tree.
+    sheet.textContent = [state.palette,screen.css].map(css => css.replace(/:root\b/g,'html')).join('\n');
+    shadow.append(document.querySelector('link[rel=stylesheet]').cloneNode(),sheet,surface);
+    return surface;
+  }
+
+  // Keep native focus, keyboard and form behavior, but never run a screen's
+  // command or restore its host-provided selection in the gallery.
+  function componentInteractions(scope) {
+    scope.addEventListener('submit', event => {
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+    scope.addEventListener('change', event => {
+      // The theme picker only updates its own color swatches.
+      if (event.target.matches('select:not([data-part=themePicker]), input[type=radio]')) event.stopPropagation();
+    }, true);
+    scope.addEventListener('click', event => {
+      const target = event.target.closest('button');
+      if (!target) return;
+      event.stopPropagation();
+      if (target.disabled) return;
+      if (target.matches('[role=switch]')) {
+        target.setAttribute('aria-checked',String(target.getAttribute('aria-checked') !== 'true'));
+      } else if (target.matches('[role=tab]')) {
+        for (const tab of scope.querySelectorAll('[role=tab]')) {
+          tab.tabIndex = tab === target ? 0 : -1;
+          tab.parentElement.dataset.selected = String(tab === target);
+          tab.setAttribute('aria-selected',String(tab === target));
+        }
+      } else if (target.hasAttribute('aria-pressed')) {
+        for (const button of scope.querySelectorAll('button[aria-pressed]')) {
+          button.setAttribute('aria-pressed',String(button === target));
+        }
+      } else if (target.matches('[data-part=entry], [data-part=conversation]')) {
+        const attribute = target.dataset.part === 'entry' ? 'aria-selected' : 'aria-current';
+        for (const row of target.parentElement.children) row.removeAttribute(attribute);
+        target.setAttribute(attribute,'true');
+      }
+    }, true);
+  }
+
+  function componentGallery(data, heading) {
+    const offset = html.dataset.page === 'components' ? document.body.scrollTop : 0;
+    html.dataset.page = 'components';
+    html.dataset.scope = 'profile';
+    const catalog = element('main');
+    catalog.dataset.componentCatalog = '';
+    root.replaceChildren(catalog);
+    // Use the public slots even if an older layout omits optional components.
+    // Each shadow tree handles its own non-composed form events.
+    for (const screen of data.components) {
+      parts.clear();
+      const container = componentGroup(screen,catalog);
+      componentInteractions(screen.role === 'settings' ? catalog : container);
+      for (const slot of screen.slots) {
+        const label = element('h3','',componentNames[slot] || slot);
+        label.append(element('code','',slot));
+        const row = element('div');
+        row.dataset.componentRow = '';
+        const node = build({tag:slot === 'palette' ? 'section' : 'div',slot,children:[]});
+        if (['pageContent','palette','preferences','sections','designs'].includes(slot)) row.classList.add('wide');
+        if (['toggleTabs','openTab','newTab','back','forward','reload','agent','directory','settings','engine',
+          'parent','location','filter','summary'].includes(slot)) row.classList.add('compact');
+        row.append(label,node);
+        container.append(row);
+      }
+      if (screen.role === 'shell') {
+        shell({...screen.data,canBack:true,status:'ブックマークに追加しました'});
+        parts.get('tabCollection').setAttribute('aria-orientation','vertical');
+      } else if (screen.role === 'agent') agent(screen.data);
+      else if (screen.role === 'directory') {
+        directory(screen.data);
+        parts.get('filePreview').hidden = false;
+        parts.get('filePreview').querySelector('pre').textContent = 'メモ.txt\n駅前の広場に集合';
+      } else {
+        componentControls(data,heading);
+        const content = parts.get('pageContent');
+        content.querySelector('h2').append(element('code','','pageContent'));
+        const intro = element('header');
+        intro.append(element('h1','','コンポーネント'),element('p','','見本を操作して、選択中や入力中の表示を確認できます。変更は保存されません。'));
+        catalog.prepend(intro,content.parentElement);
+      }
+      for (const node of parts.values()) {
+        if (node.hidden) node.after(element('p','','この環境では非表示'));
+      }
+    }
+    parts.clear();
+    document.body.scrollTop = offset;
+  }
+
   function review() {
     const select = kind => invoke('review_action', {kind,token:state.token}).catch(refresh);
-    const buttons = [['shell','外枠'],['agent','エージェント'],['directory','フォルダ'],['settings','設定'],['settingsDesign','デザイン'],['settingsPage','ブックマーク']].map(([id,title]) => {
+    const picker = element('select','screenPicker');
+    picker.setAttribute('aria-label','プレビューの画面');
+    const buttons = reviewScreens.map(([id,title]) => {
+      picker.append(new Option(title,id,false,state.screen === id));
       const b = button(title, '', () => select(id), 'screen');
       b.setAttribute('aria-current',String(state.screen === id));
       return b;
     });
+    picker.addEventListener('change',() => select(picker.value));
     const alternative = html.dataset.theme === 'dark' ? 'light' : 'dark';
     const switchTheme = button(appearances[alternative] + 'でプレビュー', alternative, () => select(alternative));
-    const apply = button('適用…','',() => select('apply'),'primary');
-    apply.disabled = state.valid !== true;
-    root.replaceChildren(element('h3','truncate', 'プレビュー  /  ' + state.name),...buttons, switchTheme,
-      element('span','warning',state.valid === false ? '外枠の配置を確認' : ''),
-      button('取消','',() => select('cancel'),'secondary'), apply);
+    const caption = state.current ? '適用中' : 'プレビュー';
+    const actions = [button(state.current ? '閉じる' : '取消','',() => select('cancel'),'secondary')];
+    if (!state.current) {
+      const apply = button('適用…','',() => select('apply'),'primary');
+      apply.disabled = state.valid !== true;
+      actions.push(apply);
+    }
+    root.replaceChildren(element('h3','truncate', caption + '  /  ' + state.name),...buttons, picker, switchTheme,
+      element('span','warning',!state.current && state.valid === false ? '外枠の配置を確認' : ''),...actions);
   }
 
   const observer = new ResizeObserver(queueMeasurement);
@@ -1895,7 +2073,8 @@
     const request = ++renderId;
     const next = await invoke('present').catch(() => null);
     if (!next || request !== renderId) return;
-    if (composing && state?.data?.view === next.data?.view) return;
+    // Samples share a WebView without tab IDs. A gallery edit must not block navigation.
+    if (composing && !next.sample && state?.data?.view === next.data?.view) return;
     composing = false;
     const previous = state;
     state = next;
@@ -1915,8 +2094,13 @@
     html.dataset.private = String(!!next.data.private);
     html.dataset.loading = String(!!next.data.loading);
     html.toggleAttribute('data-sample',next.sample);
-    root.inert = next.sample;
-    const key = JSON.stringify([next.role,next.version,next.css,next.palette,next.layout,next.data.profile,next.data.view]);
+    // Only the gallery permits local interaction. Other samples are read-only.
+    const scrollSample = next.sample && next.role === 'settings';
+    const gallery = scrollSample && !!next.data.components;
+    root.inert = next.sample && !gallery;
+    if (scrollSample && !gallery) document.body.tabIndex = 0;
+    else document.body.removeAttribute('tabindex');
+    const key = JSON.stringify([next.role,next.version,next.css,next.palette,next.layout,next.data.profile,next.data.view,gallery]);
     const mounted = key === layoutKey;
     if (!mounted) {
       layoutKey = key;
@@ -1931,7 +2115,7 @@
       lastBounds = null;
       document.getElementById('theme').textContent = next.css;
       document.getElementById('palette').textContent = next.palette;
-      root.replaceChildren(...next.layout.map(build));
+      if (!gallery) root.replaceChildren(...next.layout.map(build));
       if (next.role === 'shell') {
         observer.observe(root);
         for (const item of parts.values()) observer.observe(item);
@@ -1941,7 +2125,7 @@
     if (mounted && next.role === 'settings' && next.data.preferences?.page === 'profile' &&
         previous.data.preferences?.revision === next.data.preferences.revision &&
         root.querySelector('dialog[data-part=avatarEditor][open]')) return;
-    if (mounted && previous.epoch === next.epoch && JSON.stringify(previous.data) === JSON.stringify(next.data)) {
+    if (mounted && (gallery || previous.epoch === next.epoch) && JSON.stringify(previous.data) === JSON.stringify(next.data)) {
       queueMeasurement();
       return;
     }

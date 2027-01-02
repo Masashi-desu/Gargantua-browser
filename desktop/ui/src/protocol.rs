@@ -419,14 +419,15 @@ impl Snapshot {
             (Role::Settings, "overview") => self.settings["page"].is_string(),
             (Role::Settings, _) if self.settings["page"] != "design" => false,
             (Role::Settings, "appearance") => crate::Appearance::parse(&a.id).is_ok(),
-            (Role::Settings, "palette") => {
-                matches!(a.id.as_str(), "" | "light" | "dark")
-                    && crate::palette::valid_colors(&a.value)
+            (Role::Settings, "preview") => {
+                a.id.is_empty()
+                    && (a.value.is_empty()
+                        || (a.value.split_whitespace().count() == 6
+                            && crate::palette::valid_colors(&a.value)))
             }
             (
                 Role::Settings,
-                "clearPalette" | "reset" | "draft" | "preview" | "rollback" | "import" | "export"
-                | "review",
+                "clearPalette" | "reset" | "draft" | "rollback" | "import" | "export" | "review",
             ) => true,
             _ => false,
         };
@@ -769,7 +770,7 @@ mod tests {
         assert!(page.authorize(Role::Shell, &button).is_err());
         assert!(state.authorize(Role::Settings, &button).is_err());
         assert_eq!(button.event(&page)["page"], "bookmarks");
-        for kind in ["palette", "reset", "toggleHidden", "advanced"] {
+        for kind in ["preview", "reset", "toggleHidden", "advanced"] {
             let stale = Action {
                 kind: kind.into(),
                 ..Default::default()
@@ -1059,26 +1060,35 @@ mod tests {
             );
             assert!(state.authorize(Role::Shell, &action).is_err());
         }
-        action.kind = "palette".into();
         action.id = "dark".into();
-        action.value = "#125634 #f0f0f0 #222222 #aaeebb #202020 #ffffff".into();
-        assert!(state.authorize(Role::Settings, &action).is_ok());
-        for suffix in [" #333333", ";", " url(dummy)"] {
-            let mut invalid = action.value.clone();
-            invalid.push_str(suffix);
-            assert!(!crate::palette::valid_colors(&invalid));
+        let mut preview = Action {
+            kind: "preview".into(),
+            ..Action::default()
+        };
+        assert!(state.authorize(Role::Settings, &preview).is_ok());
+        for invalid in [
+            " ",
+            "draft",
+            "#125634 #f0f0f0 #222222",
+            "#125634 #f0f0f0 #222222 #aaeebb #202020 #ffffff;",
+            "#125634 #f0f0f0 #222222 #aaeebb #202020 #ffffff url(dummy)",
+        ] {
+            preview.value = invalid.into();
+            assert!(state.authorize(Role::Settings, &preview).is_err());
         }
+        preview.value = "#125634 #f0f0f0 #222222 #aaeebb #202020 #ffffff".into();
+        preview.id = "dark".into();
+        assert!(state.authorize(Role::Settings, &preview).is_err());
+        preview.id.clear();
+        assert!(state.authorize(Role::Settings, &preview).is_ok());
         for page in [Value::Null, json!("browser"), json!("files")] {
             state.settings["page"] = page;
+            assert!(state.authorize(Role::Settings, &preview).is_err());
             assert!(state.authorize(Role::Settings, &action).is_err());
-            action.kind = "appearance".into();
-            assert!(state.authorize(Role::Settings, &action).is_err());
-            action.kind = "palette".into();
         }
         state.settings["page"] = json!("design");
         state.private = true;
-        assert!(state.authorize(Role::Settings, &action).is_err());
-        action.kind = "appearance".into();
+        assert!(state.authorize(Role::Settings, &preview).is_err());
         assert!(state.authorize(Role::Settings, &action).is_err());
     }
 
@@ -1121,7 +1131,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_only_previews_designs_from_files_not_layout_ids() {
+    fn settings_design_actions_cannot_load_drafts_or_select_layout_ids() {
         let mut state = snapshot();
         state.mode = "settings".into();
         state.settings = json!({"page":"design"});
@@ -1133,6 +1143,10 @@ mod tests {
             action.id = id.into();
             assert!(state.authorize(Role::Settings, &action).is_err());
             assert!(state.authorize(Role::Shell, &action).is_err());
+        }
+        for kind in ["importDraft", "previewCurrent", "palette"] {
+            action.kind = kind.into();
+            assert!(state.authorize(Role::Settings, &action).is_err());
         }
         for kind in [
             "draft",

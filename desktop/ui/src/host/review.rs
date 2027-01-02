@@ -1,12 +1,14 @@
-//! A trusted toolbar and an inert sibling webview. No action to a browser,
-//! conversation or file is permitted while reviewing a design.
+//! A trusted toolbar and an isolated sample webview. Gallery interactions
+//! stay local and cannot dispatch browser, settings, conversation or file actions.
 use super::*;
 use crate::protocol::Choice;
 use crate::store::Preview;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 pub(super) struct Review {
-    pub preview: Preview,
+    pub token: String,
+    // Only staged candidates have a hash and can be applied or cancelled on disk.
+    pub candidate_hash: Option<String>,
     pub design: Design,
     pub role: Role,
     pub settings_page: Option<&'static str>,
@@ -16,12 +18,7 @@ pub(super) struct Review {
 
 // Only the host's available controls affect this example. Never copy the
 // actual page, profile, directory or conversation into a preview.
-pub(super) fn sample(
-    role: Role,
-    engines: &[Choice],
-    agent: bool,
-    settings_page: Option<&str>,
-) -> Value {
+fn sample(role: Role, engines: &[Choice], agent: bool, settings_page: Option<&str>) -> Value {
     match role {
         Role::Shell => {
             let icon = STANDARD.encode(include_bytes!("../../../assets/titlebar.png"));
@@ -32,10 +29,10 @@ pub(super) fn sample(
         }
         Role::Agent => {
             json!({"items":[{"id":"project","title":"旅行","kind":"project"},{"id":"1","title":"旅行のしおり","kind":"conversation"},{"id":"2","title":"資料の整理","kind":"conversation"}],
-            "provider":"sample","providers":[{"id":"sample","title":"サンプル"}],"canChooseProvider":true,
+            "provider":"sample","providers":[{"id":"sample","title":"サンプル"},{"id":"local","title":"ローカル"}],"canChooseProvider":true,
             "canLoadMore":true,"canLoadEarlier":true,
             "session":"1","title":"旅行のしおり","status":"待機中","canSend":true,
-            "model":"","models":[{"id":"","title":"既定のモデル"},{"id":"example","title":"サンプルモデル"}],
+            "canChooseModel":true,"model":"","models":[{"id":"","title":"既定のモデル"},{"id":"example","title":"サンプルモデル","provider":"サンプル"}],
             "messages":[{"role":"user","text":"しおりの見出しを考えてください。"},
             {"role":"assistant","text":"「海沿いの街を歩く」はいかがですか。"}]})
         }
@@ -52,9 +49,24 @@ fn settings_sample(screen: Option<&str>) -> Value {
             json!({"page":"design","title":"デザイン","profileLabel":"サンプル"})
         }
         Some("settingsPage") => {
-            let list = json!({"id":"bookmarks","title":"ブックマークバー","icon":"bookmarks","items":[
-                {"title":"Gargantua","detail":"https://example.org/","controls":[{"title":"開く","kind":"link"}]},
-                {"title":"旅行のしおり","detail":"https://example.com/","controls":[{"title":"編集","kind":"action"}]}]});
+            let items = [
+                ("Gargantua", "https://example.org/"),
+                ("旅行のしおり", "フォルダ"),
+                ("資料", "https://example.com/"),
+            ];
+            let rows = items.iter().enumerate().map(|(index, (title, detail))| {
+                let mut controls = vec![
+                    json!({"title":"開く","kind":"link"}),
+                    json!({"title":"編集","kind":"link"}),
+                ];
+                if cfg!(target_os = "macos") {
+                    controls.push(json!({"title":"上へ","kind":"action","disabled":index == 0}));
+                    controls.push(json!({"title":"下へ","kind":"action","disabled":index + 1 == items.len()}));
+                }
+                controls.push(json!({"title":"削除","kind":"danger"}));
+                json!({"title":title,"detail":detail,"controls":controls})
+            }).collect::<Vec<_>>();
+            let list = json!({"id":"bookmarks","title":"ブックマークバー","icon":"bookmarks","detail":"3 件","items":rows});
             #[cfg(target_os = "macos")]
             let groups = json!([
                 {"id":"bookmarkView","role":"viewControls","items":[{"controls":[
@@ -71,14 +83,39 @@ fn settings_sample(screen: Option<&str>) -> Value {
         }
         _ => json!({}),
     };
-    prefs["sections"] = json!([
-        {"id":"profile","title":"プロフィール"},{"id":"design","title":"デザイン"},
-        {"id":"profiles","title":"プロフィールの管理"},
-        {"id":"browser","title":"閲覧エンジン"},{"id":"routing","title":"URL の振り分け"},
-        {"id":"bookmarks","title":"ブックマーク"},{"id":"activity","title":"履歴"},
-        {"id":"files","title":"ローカルファイル"},{"id":"sync","title":"クラウド同期"},
-        {"id":"providers","title":"エージェントハーネス"}
+    let mut sections = vec![
+        ("profile", "プロフィール"),
+        ("design", "デザイン"),
+        ("browser", "閲覧エンジン"),
+        ("bookmarks", "ブックマーク"),
+        ("profiles", "プロフィールの管理"),
+        ("routing", "URL の振り分け"),
+        ("files", "ローカルファイル"),
+        ("sync", "クラウド同期"),
+        ("providers", "エージェントハーネス"),
+    ];
+    #[cfg(target_os = "macos")]
+    sections.extend([
+        ("launcher", "ランチャー"),
+        ("permissions", "権限"),
+        ("extensions", "拡張機能"),
+        ("activity", "履歴とダウンロード"),
+        ("database", "データベース"),
+        ("workspace", "ワークスペース"),
+        ("packages", "拡張機能パッケージ"),
+        ("editor", "ワークスペースエディタ"),
+        ("automation", "Automation"),
     ]);
+    #[cfg(not(target_os = "macos"))]
+    sections.extend([
+        ("favorites", "お気に入り"),
+        ("activity", "履歴"),
+        ("downloads", "ダウンロード"),
+    ]);
+    prefs["sections"] = sections
+        .into_iter()
+        .map(|(id, title)| json!({"id":id,"title":title}))
+        .collect();
     json!({"profileName":"サンプル","profileAvatar":{"colorHex":"#3D8B63"},"profile":"サンプルプロフィール","preferences":prefs})
 }
 
@@ -103,22 +140,61 @@ fn open_draft(path: PathBuf) -> Result<()> {
     Ok(())
 }
 
-fn show(
-    app: &AppHandle,
-    profile: &Profile,
-    p: Preview,
-    appearance: Option<Appearance>,
-) -> Result<()> {
-    let design = profile.load(&p.hash)?;
+impl Review {
+    fn current(model: &Model) -> Self {
+        Self {
+            token: uuid::Uuid::new_v4().to_string(),
+            candidate_hash: None,
+            design: model.design.clone(),
+            role: Role::Shell,
+            settings_page: None,
+            appearance: model.appearance,
+            valid: None,
+        }
+    }
+
+    fn select(&mut self, kind: &str) -> Result<()> {
+        if let Ok(appearance) = Appearance::parse(kind) {
+            self.appearance = appearance;
+        } else {
+            (self.role, self.settings_page) = match kind {
+                "settingsDesign" => (Role::Settings, Some("settingsDesign")),
+                "settingsPage" => (Role::Settings, Some("settingsPage")),
+                "components" => (Role::Settings, Some("components")),
+                _ => (Role::parse(kind)?, None),
+            };
+        }
+        if self.role == Role::Shell {
+            self.valid = None;
+        }
+        Ok(())
+    }
+
+    pub fn data(&self, engines: &[Choice], agent: bool) -> Value {
+        let mut data = sample(self.role, engines, agent, self.settings_page);
+        if self.role == Role::Settings {
+            data["hasColors"] = json!(crate::palette::has_colors(&self.design));
+        }
+        if self.settings_page == Some("components") {
+            data["components"] = crate::ROLES
+                .into_iter()
+                .map(|role| {
+                    let mut screen = json!({"role":role, "slots":role.components()});
+                    if role != Role::Settings {
+                        screen["css"] = json!(self.design.screen(role).css);
+                        screen["data"] = sample(role, engines, agent, None);
+                    }
+                    screen
+                })
+                .collect();
+        }
+        data
+    }
+}
+
+fn show(app: &AppHandle, review: Review) -> Result<()> {
     let mut m = model(app);
-    m.review = Some(Review {
-        preview: p,
-        design,
-        role: Role::Shell,
-        settings_page: None,
-        appearance: appearance.unwrap_or(m.appearance),
-        valid: None,
-    });
+    m.review = Some(review);
     m.epoch += 1;
     drop(m);
     if let Err(e) = window::arrange(app) {
@@ -127,6 +203,20 @@ fn show(
     }
     window::refresh(app);
     Ok(())
+}
+
+fn show_candidate(app: &AppHandle, profile: &Profile, p: Preview) -> Result<()> {
+    let design = profile.load(&p.hash)?;
+    let review = Review {
+        token: p.token,
+        candidate_hash: Some(p.hash),
+        design,
+        role: Role::Shell,
+        settings_page: None,
+        appearance: model(app).appearance,
+        valid: None,
+    };
+    show(app, review)
 }
 
 fn restore(app: &AppHandle) -> Result<()> {
@@ -161,6 +251,11 @@ pub(super) fn reset(app: &AppHandle) -> Result<()> {
 pub(super) fn edit(app: &AppHandle, a: &Action) -> Result<()> {
     let m = model(app);
     let profile = m.profile.clone().ok_or("通常プロフィールで利用できます")?;
+    if a.kind == "preview" && a.value.is_empty() {
+        let review = Review::current(&m);
+        drop(m);
+        return show(app, review);
+    }
     let revision = m.revision.clone();
     drop(m);
     let design = match a.kind.as_str() {
@@ -185,19 +280,20 @@ pub(super) fn edit(app: &AppHandle, a: &Action) -> Result<()> {
             };
             Design::import(&path)?
         }
-        "palette" | "clearPalette" => {
-            let mut design = profile.current()?.1;
+        "preview" | "clearPalette" => {
+            // Use the visible layout even when the host is showing a fallback.
+            let mut design = model(app).design.clone();
             crate::palette::recolor(
                 &mut design,
-                (a.kind == "palette").then_some(a.value.as_str()),
+                (a.kind == "preview").then_some(a.value.as_str()),
             )?;
             design
         }
-        "preview" => profile.read_draft()?,
+        "importDraft" => profile.read_draft()?,
         "rollback" => profile.load(&profile.revision()?.previous)?,
         "review" => {
             let p = profile.pending()?.ok_or("適用待ちのデザインはありません")?;
-            return show(app, &profile, p, None);
+            return show_candidate(app, &profile, p);
         }
         _ => return Err("未対応の操作です".into()),
     };
@@ -205,12 +301,7 @@ pub(super) fn edit(app: &AppHandle, a: &Action) -> Result<()> {
         return Err("画面が切り替わりました".into());
     }
     let preview = profile.preview(&revision, &design)?;
-    let appearance = if a.kind == "palette" {
-        Appearance::parse(&a.id).ok()
-    } else {
-        None
-    };
-    show(app, &profile, preview, appearance)
+    show_candidate(app, &profile, preview)
 }
 
 pub(super) fn action(app: &AppHandle, kind: &str, token: &str) -> Result<()> {
@@ -220,29 +311,28 @@ pub(super) fn action(app: &AppHandle, kind: &str, token: &str) -> Result<()> {
     let review = m
         .review
         .as_mut()
-        .filter(|r| r.preview.token == token)
+        .filter(|r| r.token == token)
         .ok_or("プレビューが終了しました")?;
     if !matches!(kind, "apply" | "cancel") {
-        // The preview owns its mode. Changing it never writes either the
-        // active profile preference or the two CSS palettes.
-        if let Ok(appearance) = Appearance::parse(kind) {
-            review.appearance = appearance;
-        } else {
-            (review.role, review.settings_page) = match kind {
-                "settingsDesign" => (Role::Settings, Some("settingsDesign")),
-                "settingsPage" => (Role::Settings, Some("settingsPage")),
-                _ => (Role::parse(kind)?, None),
-            };
-        }
-        if review.role == Role::Shell {
-            review.valid = None;
-        }
+        review.select(kind)?;
         m.epoch += 1;
         drop(m);
         window::refresh(app);
         return Ok(());
     }
-    let hash = review.preview.hash.clone();
+    let Some(hash) = review.candidate_hash.clone() else {
+        if kind != "cancel" {
+            return Err("適用中のデザインです".into());
+        }
+        // Viewing the current design must not replace a pending CLI proposal,
+        // reset the tab list or reload any settings from disk.
+        m.review = None;
+        m.epoch += 1;
+        drop(m);
+        window::arrange(app)?;
+        window::refresh(app);
+        return Ok(());
+    };
     let valid = review.valid == Some(true);
     drop(m);
     match kind {
@@ -260,11 +350,7 @@ pub(super) fn action(app: &AppHandle, kind: &str, token: &str) -> Result<()> {
             ) {
                 return Ok(());
             }
-            if !model(app)
-                .review
-                .as_ref()
-                .is_some_and(|r| r.preview.token == token)
-            {
+            if !model(app).review.as_ref().is_some_and(|r| r.token == token) {
                 return Err("プレビューが失効しました".into());
             }
             profile.request(token)?;
@@ -285,9 +371,9 @@ pub(super) fn poll(app: &AppHandle) {
     let Ok(rev) = profile.revision() else { return };
     let pending = profile.pending().ok().flatten();
     if m.revision != rev.id
-        || m.review
-            .as_ref()
-            .is_some_and(|r| !pending.as_ref().is_some_and(|p| p.token == r.preview.token))
+        || m.review.as_ref().is_some_and(|r| {
+            r.candidate_hash.is_some() && !pending.as_ref().is_some_and(|p| p.token == r.token)
+        })
     {
         drop(m);
         report(restore(app));
@@ -306,6 +392,72 @@ pub(super) fn poll(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_preview_uses_the_visible_design_without_replacing_drafts_or_proposals() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = Profile::create(root.path(), uuid::Uuid::new_v4()).unwrap();
+        let draft = profile.read_draft().unwrap();
+        let mut design = draft.clone();
+        design
+            .replace("shell/style.css", ".workspace { gap: 11px; }".into())
+            .unwrap();
+        crate::palette::recolor(&mut design, Some("#112233 #fafafa #080808")).unwrap();
+        let applied = profile.preview("default", &design).unwrap();
+        profile.request(&applied.token).unwrap();
+        profile.confirm(&applied.token, &applied.hash).unwrap();
+        let proposal = profile
+            .preview(&profile.revision().unwrap().id, &draft)
+            .unwrap();
+        profile.request(&proposal.token).unwrap();
+        let mut model = Model {
+            profile: Some(profile.clone()),
+            ..Default::default()
+        };
+        model.reload();
+
+        let mut review = Review::current(&model);
+        assert_eq!(review.design, design);
+        assert!(review.candidate_hash.is_none());
+        review.select("settingsDesign").unwrap();
+        assert_eq!(review.data(&[], false)["hasColors"], true);
+        review.select("dark").unwrap();
+        assert_eq!(model.appearance, Appearance::System);
+        assert_eq!(profile.read_draft().unwrap(), draft);
+        assert_eq!(profile.pending().unwrap().unwrap().token, proposal.token);
+    }
+
+    #[test]
+    fn component_samples_cover_the_public_slots_without_changing_shell_validation() {
+        let mut review = Review::current(&Model::default());
+        review
+            .design
+            .replace("agent/style.css", ".message { gap: 9px; }".into())
+            .unwrap();
+        review.valid = Some(false);
+        review.select("components").unwrap();
+        review.select("light").unwrap();
+        assert_eq!(review.role, Role::Settings);
+        assert_eq!(review.settings_page, Some("components"));
+        assert_eq!(review.valid, Some(false));
+        let data = review.data(&[], false);
+        let screens = data["components"].as_array().unwrap();
+        assert_eq!(screens.len(), crate::ROLES.len());
+        for (role, screen) in crate::ROLES.into_iter().zip(screens) {
+            assert_eq!(screen["role"], role.name());
+            assert_eq!(screen["slots"], json!(role.components()));
+            if role != Role::Settings {
+                assert_eq!(screen["css"], review.design.screen(role).css);
+                assert_eq!(screen["data"], sample(role, &[], false, None));
+            }
+        }
+        assert!(review.select("unknown").is_err());
+        review.select("settings").unwrap();
+        assert!(review.data(&[], false).get("components").is_none());
+        review.select("shell").unwrap();
+        assert_eq!(review.valid, None);
+    }
+
     #[test]
     fn sample_does_not_advertise_an_unavailable_browser_engine() {
         let choice = |id: &str, title: &str| Choice {

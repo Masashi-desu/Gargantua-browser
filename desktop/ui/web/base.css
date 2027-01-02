@@ -1,5 +1,5 @@
 /* App-owned controls. Themes can style their roles without redefining actions. */
-:root {
+html, :root {
   color-scheme: light;
   --window-left: 0px;
   --window-right: 0px;
@@ -20,7 +20,7 @@
   background: var(--surface);
   -webkit-font-smoothing: antialiased;
 }
-:root[data-theme="dark"] {
+html[data-theme="dark"], :root[data-theme="dark"] {
   color-scheme: dark;
   --accent: #efbf94;
   --text: #dcdbdd;
@@ -35,6 +35,8 @@
 body, html, #app { margin: 0; height: 100%; overflow: hidden; }
 #app { user-select: none; -webkit-user-select: none; }
 [data-role="settings"] #app { overflow: auto; }
+[data-role="settings"][data-sample] body { overflow: auto; }
+[data-role="settings"][data-sample] #app { overflow: visible; height: auto; min-height: 100%; }
 h1, h2, h3, p { margin: 0; }
 h1 { font-size: 26px; letter-spacing: -0.03em; font-weight: 680; }
 h2 { font-size: 16px; font-weight: 640; }
@@ -47,9 +49,9 @@ button, select {
   display: inline-flex; gap: 8px; align-items: center; justify-content: center;
   white-space: nowrap; vertical-align: middle;
 }
-button:hover, select:hover { background-color: var(--hover); }
+button:hover { background-color: var(--hover); }
 button:active { background-color: var(--wash); }
-button:disabled { cursor: default; opacity: .4; }
+button:disabled, select:disabled { cursor: default; opacity: .4; }
 :focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 button.primary { background-color: var(--accent); color: var(--primary-ink); font-weight: 600; padding-inline: 14px; }
 button.primary:hover { background-color: color-mix(in srgb, var(--accent) 88%, black); }
@@ -57,8 +59,28 @@ button.primary:hover { background-color: color-mix(in srgb, var(--accent) 88%, b
   button.primary { color: contrast-color(var(--accent)); }
   button.primary:hover { color: contrast-color(color-mix(in srgb, var(--accent) 88%, black)); }
 }
-button.secondary { background: var(--card); border-color: var(--line); }
-button.secondary:hover { background: var(--wash); border-color: var(--ring); }
+button.secondary, select { background-color: var(--card); border-color: var(--line); }
+button.secondary:hover, select:enabled:hover { background-color: var(--wash); border-color: var(--ring); }
+select { display: inline-block; max-width: 100%; text-overflow: ellipsis; }
+/* WebKit's native menu field ignores the shared padding and corner radius.
+   Keep the native popup and use its own indicator in forced-colors mode. */
+@media not (forced-colors: active) {
+  select { appearance: none; padding-inline-end: 32px; }
+  /* Existing theme pickers set the background shorthand in settings/style.css. */
+  select, [data-ui="palette"] select[data-part="themePicker"] {
+    background-image:
+      linear-gradient(45deg, transparent 36%, currentColor 45% 55%, transparent 64%),
+      linear-gradient(-45deg, transparent 36%, currentColor 45% 55%, transparent 64%);
+    background-repeat: no-repeat;
+    background-position: right 15px center, right 10px center;
+    background-size: 6px 6px;
+  }
+  /* The compact toolbar has 92px for the engine name and indicator. */
+  [data-ui="engine"] select {
+    padding-inline-end: 24px;
+    background-position: right 12px center, right 7px center;
+  }
+}
 button.icon { width: 32px; height: 32px; padding: 0; }
 svg { width: 17px; height: 17px; flex-shrink: 0; display: block; }
 .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -125,7 +147,7 @@ svg { width: 17px; height: 17px; flex-shrink: 0; display: block; }
 }
 [aria-orientation="vertical"] .tab button[role="tab"] { height: 35px; }
 .tab[data-dragging] { opacity: .6; }
-[data-ui="engine"] select { appearance: auto; padding-inline: 4px; font-size: 12px; }
+[data-ui="engine"] select { min-height: 34px; padding-inline-start: 6px; font-size: 12px; }
 [data-role="shell"] [data-ui="profile"] button { max-width: 145px; }
 [data-role="shell"] [data-ui="profile"] .truncate { max-width: 103px; }
 [data-part="avatar"] {
@@ -145,7 +167,7 @@ svg { width: 17px; height: 17px; flex-shrink: 0; display: block; }
 .conversationItem { width: 100%; justify-content: flex-start; padding: 9px; margin-bottom: 2px; }
 .conversationItem[aria-current="true"] { color: var(--accent); background: var(--card); font-weight: 600; }
 [data-ui="agentTools"] h2 { margin-right: auto; }
-[data-part="providerPicker"] { background: var(--surface); border-color: var(--line); max-width: 100%; }
+[data-part="providerPicker"] { background-color: var(--surface); }
 [data-part="project"] { font-weight: 600; }
 [data-part="conversation"] { padding-inline-start: 20px; }
 [data-part="moreConversations"], [data-part="earlierMessages"] { color: var(--accent); max-width: 100%; }
@@ -238,15 +260,66 @@ input[type="color"]::-webkit-color-swatch { border-radius: 6px; border: 1px soli
   background: var(--card); border-bottom: 1px solid var(--line);
 }
 [data-role="review"] h3 { margin-right: auto; }
-[data-role="review"] .warning { margin-inline: 4px; font-size: 12px; }
-[data-role="review"] button { padding-inline: 8px; }
+[data-role="review"] .warning { flex: none; margin-inline: 4px; font-size: 12px; }
+[data-role="review"] button { flex: none; padding-inline: 8px; }
+[data-role="review"] .screenPicker { display: none; }
+[data-role="review"] .warning:empty { margin: 0; }
 [data-role="review"] button.icon { flex: none; padding: 0; }
 [data-role="review"] button[aria-current="true"] { background: var(--wash); color: var(--accent); font-weight: 600; }
-@media (max-width: 960px) {
-  [data-role="review"] h3 { display: none; }
-  [data-role="review"] button.screen { gap: 5px; }
+@media (max-width: 1100px) {
   [data-role="review"] button { padding-inline: 5px; }
-  [data-role="review"] .warning { flex: 1; overflow: hidden; }
+}
+@media (max-width: 980px) {
+  [data-role="review"] button.screen { display: none; }
+  [data-role="review"] .screenPicker { display: block; flex: none; background-color: var(--surface); }
+}
+
+/* A scrolling inventory in the sample only. Slot contents use the same
+   controls and screen styles as their full-page counterparts. */
+[data-component-catalog] { max-width: 880px; padding: 32px 28px 60px; margin: auto; }
+[data-component-catalog] > header { margin-bottom: 18px; }
+[data-component-catalog] > header p { margin-top: 4px; }
+[data-component-group] { margin-top: 32px; }
+[data-component-group] > h2 { margin-bottom: 8px; }
+html.componentExamples {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 24px;
+  padding: 0 20px; height: auto; border-radius: 14px;
+  background: var(--card); border: 1px solid var(--line);
+}
+.componentExamples [data-component-row] { grid-column: 1 / -1; }
+.componentExamples [data-component-row]:first-child { border-top: none; }
+.componentExamples [data-component-row].compact {
+  grid-column: auto; grid-template-columns: minmax(120px,1fr) minmax(0,1fr);
+}
+[data-component-row] {
+  display: grid; grid-template-columns: 190px minmax(0,1fr); align-items: center;
+  gap: 10px 24px; padding: 16px 0; border-top: 1px solid var(--line);
+}
+[data-component-row] > h3 { display: flex; flex-direction: column; align-items: start; gap: 2px; }
+[data-component-row] code { font: 12px ui-monospace, monospace; color: var(--muted); }
+[data-component-row].wide { grid-template-columns: minmax(0,1fr); }
+[data-component-row].wide > h3 { flex-direction: row; align-items: center; gap: 10px; }
+[data-component-catalog] > [data-component-row] { padding: 0; border: 0; }
+[data-component-catalog] > [data-component-row] > h3 { display: none; }
+[data-component-catalog] > [data-component-row] [data-part="controls"] { flex: 0 1 360px; justify-content: end; }
+[data-component-catalog] > [data-component-row] [data-control="multiline"] { width: 100%; }
+[data-component-catalog] > [data-component-row] form { flex: 1; }
+[data-component-catalog] > [data-component-row] [data-control="form"] label { flex-basis: 120px; }
+[data-component-catalog] > [data-component-row] input:not([type="radio"]) { width: 100%; }
+[data-component-catalog] > [data-component-row] [data-part="group"] h2 { justify-content: start; }
+[data-component-catalog] > [data-component-row] [data-part="group"] h2 code { margin-left: auto; }
+[data-component-row] > [data-ui="pageSummary"] { display: block; }
+[data-component-row] > [data-ui="pageSummary"] > p { margin: 0; }
+[data-component-row] [data-ui="status"] { position: static; }
+[data-component-row] [data-ui="filter"] input { max-width: 100%; }
+[data-component-row] [data-ui="content"] { grid-area: auto; }
+[data-component-row] [data-ui="content"] .empty { min-height: 110px; }
+[data-component-row] [data-ui="tabCollection"] { flex-direction: column; max-width: 255px; }
+[data-component-row] [data-ui="conversations"] { max-width: 300px; }
+[data-component-row] [data-ui="designs"] { display: grid; gap: 8px; }
+@media (max-width: 760px) {
+  [data-component-catalog] { padding: 24px 18px; }
+  [data-component-row] { grid-template-columns: 150px minmax(0,1fr); gap: 12px; }
 }
 @media (max-width: 840px) {
   [data-role="shell"] [data-ui="profile"] .truncate { display: none; }
@@ -275,13 +348,12 @@ input[type="color"]::-webkit-color-swatch { border-radius: 6px; border: 1px soli
 /* Settings controls also serve designs created before the page slots existed. */
 [data-ui="pageNavigation"] { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 [data-ui="pageNavigation"] button { color: var(--accent); font-weight: 570; }
-[data-ui="pageNavigation"] select { max-width: 100%; }
-[data-role="settings"] select, [data-ui="pageFilter"] input, [data-control="text"] input,
+[data-ui="pageFilter"] input, [data-control="text"] input,
 [data-control="multiline"] textarea, [data-group="profiles"] [data-profile-row] input {
   border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px;
   color: var(--text); background-color: var(--card); font-size: 13px; max-width: 100%;
 }
-[data-role="settings"] select { white-space: nowrap; text-overflow: ellipsis; }
+[data-role="settings"] select, [data-ui="model"] select { padding-block: 7px; color: var(--text); }
 [data-ui="pageFilter"] input { width: 100%; }
 [data-ui="pageContent"] { display: grid; gap: 16px; }
 [data-part="viewControls"] { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
@@ -404,4 +476,4 @@ button[data-part="entity"] { position: absolute; padding: 0; border: none; box-s
 
 [data-ui="model"] { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
 [data-ui="model"] input { flex: 1 1 150px; max-width: 100%; }
-[data-ui="model"] select { flex: 2 1 190px; max-width: 100%; color: var(--text); background-color: var(--card); border-color: var(--line); text-overflow: ellipsis; }
+[data-ui="model"] select { flex: 2 1 190px; }

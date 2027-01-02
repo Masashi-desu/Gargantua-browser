@@ -67,7 +67,7 @@ const TAB_KEYS: [&str; 9] = [
 
 const DESIGN_COMMANDS: &[(&str, &str, Option<&str>)] = &[
     ("draft", "編集用フォルダを開く", None),
-    ("preview", "編集内容をプレビュー", None),
+    ("importDraft", "編集用フォルダから読み込む", None),
     (
         "review",
         "適用待ちのデザインを確認",
@@ -289,7 +289,7 @@ pub(super) fn command(app: &AppHandle, key: &str) {
         | "back" | "forward" | "parent" | "bookmark" | "favorite" | "sync" => {
             perform(app, event.take())
         }
-        "preview" | "draft" | "review" | "rollback" => report(review::edit(
+        "importDraft" | "draft" | "review" | "rollback" => report(review::edit(
             app,
             &Action {
                 kind: key.into(),
