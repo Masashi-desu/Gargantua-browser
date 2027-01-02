@@ -162,6 +162,27 @@ fn unusual_page_titles_neither_block_sync_nor_delete_shared_links() {
 }
 
 #[test]
+fn new_profiles_default_to_gargantua_without_replacing_saved_theme_colors() {
+    let mut a = Device::new(&Value::Null);
+    let mut b = a.add_client();
+    let mut profile = a.profile();
+    let get = json!({"id":profile["id"]});
+    let theme = json!({"identifier":"gargantua","colors":["#8B441B","#EFBF94","#07080B"]});
+    assert_eq!(profile["appearance"]["theme"], theme);
+    b.receive(&a.export());
+    assert_eq!(
+        b.call("profile.get", get.clone())["appearance"]["theme"],
+        theme
+    );
+
+    let saved = json!({"identifier":"custom","colors":["#123456","#ABCDEF","#888888"]});
+    profile["appearance"]["theme"] = saved.clone();
+    a.call("profile.update", json!({"value":profile}));
+    b.receive(&a.export());
+    assert_eq!(b.call("profile.get", get)["appearance"]["theme"], saved);
+}
+
+#[test]
 fn switching_to_a_color_never_publishes_the_previous_avatar() {
     let mut a = Device::new(&Value::Null);
     let mut b = a.add_client();

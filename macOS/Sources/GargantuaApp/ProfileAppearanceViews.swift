@@ -10,6 +10,9 @@ extension InternalSettingsPage {
     var title: String {
         switch self {
         case .profile: "プロフィール"
+        case .profiles: "プロフィールの管理"
+        case .packages: "拡張機能パッケージ"
+        case .editor: "ワークスペースエディタ"
         case .design: "デザイン"
         case .browser: "閲覧エンジン"
         case .permissions: "権限"
@@ -94,6 +97,12 @@ struct GargantuaSettingsView: View {
                             .tag(InternalSettingsPage.extensions)
                     }
                 } else {
+                    Label(InternalSettingsPage.profiles.title, systemImage: "person.2")
+                        .tag(InternalSettingsPage.profiles)
+                    Label(InternalSettingsPage.packages.title, systemImage: "shippingbox")
+                        .tag(InternalSettingsPage.packages)
+                    Label(InternalSettingsPage.editor.title, systemImage: "chevron.left.forwardslash.chevron.right")
+                        .tag(InternalSettingsPage.editor)
                     Label("ローカルファイル", systemImage: "folder")
                         .tag(InternalSettingsPage.files)
                     Label("クラウド同期", systemImage: "icloud")
@@ -147,6 +156,16 @@ struct GargantuaSettingsView: View {
         case .extensions:
             ExtensionSettingsView()
                 .environmentObject(model)
+        case .profiles:
+            ProfileChooserView(managingProfiles: true)
+                .id(model.activeProfileID)
+                .environmentObject(model)
+        case .packages:
+            ExtensionPackageSettingsView()
+                .environmentObject(model)
+        case .editor:
+            WorkspaceEditorSettingsView()
+                .environmentObject(model)
         case .files:
             SettingsPage(
                 title: "ローカルファイル",
@@ -183,12 +202,12 @@ struct GargantuaSettingsView: View {
         Binding(
             get: {
                 switch model.settingsPage {
-                case .routing, .automation, .sync, .files, .providers: .global
+                case .profiles, .packages, .editor, .routing, .automation, .sync, .files, .providers: .global
                 default: .profile
                 }
             },
             set: { scope in
-                scheduleSettingsPageSelection(scope == .profile ? .profile : .sync)
+                scheduleSettingsPageSelection(scope == .profile ? .profile : .profiles)
             }
         )
     }
@@ -810,7 +829,6 @@ private struct ProfileIdentitySettingsView: View {
     @EnvironmentObject private var model: BrowserAppModel
     @State private var profileName = ""
     @State private var avatarColor = Color(profileHex: "#3D8B63")
-    @State private var confirmProfileDeletion = false
 
     var body: some View {
         ScrollView {
@@ -858,29 +876,11 @@ private struct ProfileIdentitySettingsView: View {
                                 TextField("プロフィール名", text: $profileName)
                                     .textFieldStyle(.roundedBorder)
                                 Button("保存") {
-                                    Task { await model.renameActiveProfile(to: profileName) }
+                                    Task { await model.renameProfile(profile.id, to: profileName) }
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .disabled(profileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
-                        }
-                        .padding(8)
-                    }
-
-                    GroupBox {
-                        HStack(spacing: 18) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("プロフィールを削除")
-                                    .font(.headline)
-                                Text("Cookie、履歴、ランチャー、キャッシュを含むプロフィールのデータを削除します。")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("削除…", role: .destructive) {
-                                confirmProfileDeletion = true
-                            }
-                            .buttonStyle(.bordered)
                         }
                         .padding(8)
                     }
@@ -900,16 +900,6 @@ private struct ProfileIdentitySettingsView: View {
         .onAppear(perform: synchronizeFields)
         .onChange(of: model.activeProfileID) { _, _ in synchronizeFields() }
         .onChange(of: model.activeProfile?.appearance.avatar) { _, _ in synchronizeAvatarColor() }
-        .confirmationDialog(
-            "プロフィールとCookie、履歴、ランチャー、キャッシュを削除しますか？",
-            isPresented: $confirmProfileDeletion,
-            titleVisibility: .visible
-        ) {
-            Button("プロフィールを削除", role: .destructive) {
-                Task { await model.deleteActiveProfile() }
-            }
-            Button("キャンセル", role: .cancel) {}
-        }
     }
 
     private func chooseAvatarImage() {
@@ -946,7 +936,7 @@ private struct ProfileDesignSettingsView: View {
             VStack(alignment: .leading, spacing: 24) {
                 settingsTitle(
                     "デザイン",
-                    description: "プロフィールごとにブラウザのテーマを選択します。"
+                    description: "ブラウザの配色を選択します。"
                 )
 
                 if model.activeProfile != nil {
@@ -963,19 +953,6 @@ private struct ProfileDesignSettingsView: View {
                                         colors: palette.colors
                                     )
                                 }
-                            }
-                        }
-
-                        ThemeChoiceCard(
-                            palette: BrowserThemePalette.blackHole,
-                            isSelected: selectedThemeIdentifier == BrowserThemePalette.blackHole.id,
-                            isCustom: false
-                        ) {
-                            Task {
-                                await model.setActiveProfileTheme(
-                                    identifier: BrowserThemePalette.blackHole.id,
-                                    colors: BrowserThemePalette.blackHole.colors
-                                )
                             }
                         }
 
@@ -1045,7 +1022,7 @@ private struct ProfileDesignSettingsView: View {
     }
 
     private var selectedThemeIdentifier: String {
-        model.activeProfile?.appearance.theme.identifier ?? ProfileThemeAppearance().identifier
+        BrowserThemePalette.theme(for: model.activeProfile).identifier
     }
 
     private var customColorHexes: [String] {
@@ -1399,7 +1376,7 @@ struct BrowserThemeColors {
     let hexColors: [String]
 
     init(profile: BrowserProfile?) {
-        hexColors = BrowserThemePalette.safeColors(profile?.appearance.theme.colors ?? [])
+        hexColors = BrowserThemePalette.safeColors(BrowserThemePalette.theme(for: profile).colors)
     }
 
     var primary: Color { Color(profileHex: hexColors[0]) }
@@ -1413,6 +1390,7 @@ struct BrowserThemePalette: Identifiable {
     let colors: [String]
 
     static let presets: [BrowserThemePalette] = [
+        .init(id: ProfileThemeAppearance().identifier, name: "ガルガンチュア", colors: ProfileThemeAppearance().colors),
         .init(id: "graphite", name: "グラファイト", colors: ["#505154", "#A8C5F4", "#85868A"]),
         .init(id: "blue", name: "ブルー", colors: ["#2D568E", "#AFCBFA", "#7D899E"]),
         .init(id: "slate", name: "スレート", colors: ["#465570", "#B7C6E3", "#858995"]),
@@ -1429,11 +1407,13 @@ struct BrowserThemePalette: Identifiable {
         .init(id: "violet", name: "バイオレット", colors: ["#584188", "#C8AEFA", "#877F96"]),
     ]
 
-    static let blackHole = BrowserThemePalette(
-        id: "black-hole",
-        name: "ブラックホール",
-        colors: ["#030305", "#0A0C10", "#1B2030"]
-    )
+    // The native fallback still reads the three-color profile format.
+    static func theme(for profile: BrowserProfile?) -> ProfileThemeAppearance {
+        guard let theme = profile?.appearance.theme, theme.identifier != "black-hole" else {
+            return ProfileThemeAppearance()
+        }
+        return theme
+    }
 
     static func safeColors(_ colors: [String]) -> [String] {
         guard colors.count == 3 else { return ProfileThemeAppearance().colors }

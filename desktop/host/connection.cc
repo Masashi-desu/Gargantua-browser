@@ -155,7 +155,8 @@ void Connection::Receive(std::string data) {
   if (!message) { Lost(); return; }
   if (!message->HasKey("id")) {
     const auto name = Text(message, "method");
-    if (notify_ && (name == "window.focus" || name == "window.changed")) notify_(name);
+    if (notify_ && (name == "window.focus" || name == "window.changed" ||
+                    name == "window.close" || name == "error.Unavailable")) notify_(name);
     return;
   }
   auto found = pending_.find(Text(message, "id"));

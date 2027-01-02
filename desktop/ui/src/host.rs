@@ -121,6 +121,12 @@ fn publish(app: &AppHandle, mut state: Snapshot) -> Result<()> {
     let profile = profile_change(&m.state, &state);
     let new_profile = profile != ProfileChange::Unchanged;
     let changed = m.state.changed_context(&state);
+    // Ctrl+N can start in the native address field or the embedded browser.
+    // Give the settings webview keyboard focus only when opening the editor.
+    let focus_editor = state.settings["focusEditor"] == true
+        && (m.state.settings["focusEditor"] != true || m.state.selected != state.selected)
+        && state.internal() == Some(Role::Settings)
+        && m.review.is_none();
     let menu_changed = m.state.profile_menu != state.profile_menu;
     if menu_changed || new_profile {
         m.profile_menu = None;
@@ -158,6 +164,9 @@ fn publish(app: &AppHandle, mut state: Snapshot) -> Result<()> {
         window::arrange(app)?
     } else {
         window::title(app);
+    }
+    if focus_editor && let Some(view) = app.get_webview("settings") {
+        let _ = view.set_focus();
     }
     window::refresh(app);
     Ok(())

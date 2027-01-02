@@ -20,7 +20,7 @@ enum Command {
   kDelete, kClear, kOK, kCancel, kPermission, kFullscreen, kQuit, kHome, kRules,
   kChoose, kExitConfirm, kBookmarks, kBookmark, kSync, kRemoteTabs, kSyncCategories, kDeviceFiles, kUp, kSettings,
   kAgents, kAgentProject, kAgentSend, kProviders, kProviderConfirm, kExecutable, kProviderValue,
-  kDesign, kFiles, kNumber = 60, kFirstTab = 100
+  kDesign, kFiles, kProfiles, kNumber = 60, kFirstTab = 100
 };
 struct SettingsSection {
   const char* id;
@@ -34,6 +34,7 @@ constexpr SettingsSection kSettingsSections[] = {
     {"sync", "クラウド同期", kSync}, {"providers", "エージェントハーネス", kProviders},
     {"routing", "URL の振り分け", kRules},
     {"browser", "閲覧エンジン", kSettings}, {"profile", "プロフィール", kProfile},
+    {"profiles", "プロフィールの管理", kProfiles},
     {"design", "デザイン", kDesign}, {"files", "ローカルファイル", kFiles},
     {"sync/tabs", "ほかの端末のタブ", kRemoteTabs, false},
     {"sync/devices", "外部操作（ファイル・エージェント）", kDeviceFiles, false},
@@ -311,7 +312,7 @@ void Window::Status(const std::string& text) {
 void Window::Refresh() {
   if (closing_ || !window_) return;
   auto params = Object();
-  if (ShowingSettings() && Settings().page() == kProfile && !connection->ephemeral)
+  if (ShowingSettings() && Settings().page() == kProfiles && !connection->ephemeral)
     params->SetBool("profileAvatars", true);
   connection->Call("window.state", params, [self = Ref<Window>(this)](Dict state) {
     if (!self->closing_) self->Apply(state);
@@ -346,14 +347,24 @@ void Window::Management::Visit(int command) {
 }
 
 void Window::OpenSettings(int command) {
+  const bool add_profile = command == kNewProfile;
+  if (add_profile) command = kProfiles;
   if (!common_ || closing_ || (command && (connection->ephemeral || !SectionFor(command)))) return;
-  if (command && ShowingSettings()) { VisitSettings(command); return; }
+  if (command && ShowingSettings()) {
+    if (add_profile) {
+      Settings().adding_profile = true;
+      Settings().list_state = nullptr;
+    }
+    VisitSettings(command);
+    return;
+  }
   const auto source = AgentSelected() ? selected_ : "";
-  connection->Call("tab.open", Object(), [self = Ref<Window>(this), command, source](Dict result) {
+  connection->Call("tab.open", Object(), [self = Ref<Window>(this), command, source, add_profile](Dict result) {
     const auto id = Text(result, "id");
     if (self->closing_ || id.empty()) return;
     auto& view = self->settings_tabs_[id];
     view.source_agent = source;
+    view.adding_profile = add_profile;
     view.Visit(command);
     self->Refresh();
   });
@@ -404,7 +415,7 @@ void Window::SettingsStep(bool forward) {
   else if (!forward && Settings().position) --Settings().position;
   else return;
   Update(true);
-  if (Settings().page() == kProfile) Refresh();
+  if (Settings().page() == kProfiles) Refresh();
 }
 
 bool Window::ManagingProviders() const {
@@ -415,6 +426,7 @@ void Window::RenderManagement() {
   if (!common_ || closing_ || connection->ephemeral || !ShowingSettings()) return;
   auto& view = Settings();
   const auto* section = SectionFor(view.page());
+  if (view.page() != kProfiles) view.adding_profile = false;
   if (view.providers && !ManagingProviders()) {
     if (view.providers == provider_editor_.lock()) DismissEdit();
     view.providers->visible_ = false;
@@ -439,8 +451,17 @@ void Window::RenderManagement() {
     }
   } else {
     auto target = section->command == kRules && Current() ? Current()->url : "";
-    if (view.rendered_page == section->command && view.rule_target == target &&
-        view.list_state && view.list_state->IsEqual(state_)) return;
+    if (view.rendered_page == section->command && view.rule_target == target && view.list_state) {
+      // Changes in background tabs must not discard an in-progress name edit.
+      if (section->command == kProfiles) {
+        auto previous = view.list_state->GetList("profiles");
+        auto avatar = view.list_state->GetDictionary("profileAvatar");
+        if (previous && avatar && previous->IsEqual(state_->GetList("profiles")) &&
+            avatar->IsEqual(state_->GetDictionary("profileAvatar"))) return;
+      } else if (view.list_state->IsEqual(state_)) {
+        return;
+      }
+    }
     view.rule_target = target;
     view.list_state = state_;
     view.document = std::make_unique<SettingsDocument>();
@@ -472,25 +493,75 @@ void Window::DescribeManagement(SettingsDocument& doc, int command) {
     doc.Row("名前", {}, {doc.Input("保存", profile_name_, "プロフィール名", [this](const std::string& value) {
       if (!value.empty()) Run("profile.rename", Param("name", value));
     })});
-    doc.Group("profiles", "プロフィールを切り替える", {}, "profile");
-    size_t regular = 0;
+    return;
+  }
+  if (command == kProfiles) {
+    std::vector<Dict> regular, temporary;
     Each(state_->GetList("profiles"), [&](Dict item) {
-      const auto id = Text(item, "id");
-      const bool temporary = item->GetBool("isEphemeral");
-      if (!temporary) ++regular;
-      const bool selected = id == connection->profile;
-      doc.Row(Text(item, "name"), temporary ? "プライベート" : id.substr(0, 8), {
-        doc.Button(selected ? "使用中" : "開く", [this, id] { Run("profile.show", Param("target", id)); }, "action", {}, !selected)
-      }, selected, selected ? state_->GetDictionary("profileAvatar") : item->GetDictionary("avatar"));
+      (item->GetBool("isEphemeral") ? temporary : regular).push_back(item);
     });
-    doc.Row("新しいプロフィール", {}, {doc.Input("作成", {}, "名前", [this](const std::string& name) {
-      if (!name.empty()) Run("profile.create", Param("name", name));
-    })});
-    doc.Row("プライベート閲覧", {}, {doc.Button("プライベートで開く", [this] { Action(kPrivate); })});
-    if (regular > 1) {
-      doc.Row("プロフィールの削除", profile_name_, {doc.Button("削除", [this] {
-        Run("profile.delete", Param("confirmedId", connection->profile));
-      }, "danger", "「" + profile_name_ + "」のすべての閲覧データを削除しますか？")});
+    doc.Group("profiles", "プロフィール一覧",
+              regular.size() == 1 ? "最後のプロフィールは削除できません。" : "", "profile");
+    auto nameInput = [&doc](const std::string& title, const std::string& value, SettingsDocument::Handler save) {
+      auto field = doc.Input(title, value, "プロフィール名", std::move(save));
+      field->SetInt("maxCharacters", 80);
+      return field;
+    };
+    auto engine = [&doc] {
+      return doc.Select("閲覧エンジン", "chromium", {{"chromium", "Chromium"}}, {}, false);
+    };
+    for (const auto& item : regular) {
+      const auto id = Text(item, "id");
+      const auto name = Text(item, "name");
+      const bool active = id == connection->profile;
+      auto rename_profile = nameInput("プロフィール名を変更", name, [this, id, name](const std::string& value) {
+        if (value.empty() || value == name) return;
+        auto params = Param("name", value);
+        params->SetString("target", id);
+        params->SetString("originalName", name);
+        Run("profile.rename", params);
+      });
+      auto open_profile = doc.Button("開く", [this, id] { Run("profile.show", Param("target", id)); }, "action", {}, !active);
+      // Only the supervisor can confirm a deletion requested by another profile.
+      auto remove_profile = doc.Button("削除", [this, id, active] {
+        if (active) Run("profile.delete", Param("confirmedId", id));
+        else Run("profile.requestDeletion", Param("target", id));
+      }, active ? "danger" : "secure", active ? "「" + name + " · " + id.substr(0, 8) +
+          "」とこの端末に保存された閲覧データを削除しますか？ この操作は取り消せません。削除後はプロフィール選択画面に戻ります。" : "",
+          regular.size() > 1);
+      doc.Row(name, id.substr(0, 8), {rename_profile, engine(), open_profile, remove_profile}, active,
+              active ? state_->GetDictionary("profileAvatar") : item->GetDictionary("avatar"));
+    }
+    auto edit = [this](bool adding) {
+      Settings().adding_profile = adding;
+      Settings().list_state = nullptr;
+      Update();
+    };
+    if (Settings().adding_profile) {
+      auto create = nameInput("確定", {}, [this](const std::string& name) {
+        if (name.empty() || !Settings().adding_profile) return;
+        ++Settings().revision;  // Ignore duplicate submissions of the same form.
+        auto params = Param("name", name);
+        params->SetBool("activate", false);
+        connection->Call("profile.create", params, [self = Ref<Window>(this), tab = selected_](Dict) {
+          auto it = self->settings_tabs_.find(tab);
+          if (it == self->settings_tabs_.end()) return;
+          it->second.adding_profile = false;
+          it->second.list_state = nullptr;
+          self->Refresh();
+        });
+      });
+      doc.Row("", {}, {create, engine(), doc.Button("取消", [edit] { edit(false); }, "link")});
+    } else {
+      doc.Row("", {}, {doc.Button("プロフィールを追加", [edit] { edit(true); }, "link")});
+    }
+    doc.Group("privateBrowsing", "プライベート閲覧", {}, "privateBrowsing");
+    doc.Row("", {}, {doc.Button("プライベートで開く", [this] { Action(kPrivate); })});
+    for (const auto& item : temporary) {
+      const auto id = Text(item, "id");
+      doc.Row(Text(item, "name"), {}, {
+        doc.Button("開く", [this, id] { Run("profile.show", Param("target", id)); })
+      });
     }
     return;
   }
@@ -620,6 +691,8 @@ void Window::Apply(Dict state) {
     if (ShowingSettings() && Settings().providers) Settings().providers->visible_ = false;
     DismissEdit();
     selected_ = selected;
+    // The state request was made for the previously selected tab.
+    if (ShowingSettings() && Settings().page() == kProfiles) Refresh();
     auto page = Current();
     Replace(address_, AgentSelected() ? CurrentAgent()->Address() : page ? page->Address() : "");
     Status("");
@@ -824,6 +897,7 @@ void Window::PublishDesktop(bool sync_address) {
     preferences->SetString("title", section->title);
     preferences->SetString("profileLabel", profile_name_);
     preferences->SetString("revision", std::to_string(Settings().revision));
+    if (Settings().adding_profile) preferences->SetBool("focusEditor", true);
     preferences->SetList("groups", Settings().document->Groups());
   }
   if (connection->ephemeral) {
@@ -966,7 +1040,7 @@ void Window::DesktopAction(Dict event) {
     // The settings tab can outlive the conversation that opened it.
     OpenProviderSettings();
   }
-  else if ((kind == "profile" || kind == "newProfile") && !connection->ephemeral) OpenSettings(kProfile);
+  else if (kind == "profile" || kind == "newProfile") OpenSettings(kind == "newProfile" ? kNewProfile : kProfiles);
   else if (kind == "incoming") Status("選択待ちのリンクはありません。");
   else if (kind == "chooseProfile") {
     const auto request = Text(event, "request");
@@ -1099,7 +1173,7 @@ void Window::OnButtonPressed(Ref<CefButton> button) { Action(button->GetID()); }
 void Window::Action(int command) {
   if (!window_ || (closing_ && command != kCancel && command != kOK)) return;
   auto page = Current();
-  if (common_ && !connection->ephemeral && SectionFor(command)) {
+  if (common_ && !connection->ephemeral && (SectionFor(command) || command == kNewProfile)) {
     OpenSettings(command);
     return;
   }

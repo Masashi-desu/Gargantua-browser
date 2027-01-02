@@ -77,6 +77,7 @@ class Window final : public CefWindowDelegate,
     std::unique_ptr<SettingsDocument> document;
     uint64_t revision = 0;
     int rendered_page = 0;
+    bool adding_profile = false;
     Dict list_state;
     std::string rule_target;
     std::shared_ptr<AgentTab> providers;

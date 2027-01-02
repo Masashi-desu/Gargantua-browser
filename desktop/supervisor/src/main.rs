@@ -3,6 +3,7 @@
 mod activation;
 mod cloud;
 mod core;
+mod dialog;
 mod process;
 #[cfg(windows)]
 mod registration;
@@ -38,6 +39,8 @@ struct Supervisor {
     hosts: BTreeMap<Uuid, Host>,
     events: SyncSender<Event>,
     failed: bool,
+    selecting_profile: bool,
+    confirming_deletion: bool,
 }
 
 impl Supervisor {
@@ -68,6 +71,15 @@ impl Supervisor {
         }
     }
     fn handle(&mut self, owner: Uuid, request: Request) -> CoreResult<Value> {
+        if matches!(
+            request.method.as_str(),
+            "profile.delete" | "profile.requestDeletion"
+        ) && (self.confirming_deletion
+            || self.selecting_profile
+            || self.hosts.values().any(|h| h.delete_for.is_some()))
+        {
+            return Err(Fault::stale());
+        }
         let host = self.hosts.get_mut(&owner).ok_or_else(Fault::stale)?;
         if !host.ready {
             return host.hello(&request);
@@ -76,6 +88,33 @@ impl Supervisor {
             return Err(Fault::stale());
         }
         let method = request.method.as_str();
+        if method == "profile.requestDeletion" {
+            request.validate(gargantua_runtime::now_ms())?;
+            let target: Uuid = serde_json::from_value(request.params["target"].clone())?;
+            if host.private || target == owner || request.params.get("profileId").is_some() {
+                return Err(Fault::denied());
+            }
+            let profile = self.browser.profile(target)?;
+            if profile.is_ephemeral {
+                return Err(Fault::denied());
+            }
+            // The requesting host never receives or supplies the consent result.
+            let instance = host.instance;
+            let events = self.events.clone();
+            std::thread::spawn(move || {
+                let name = profile.name;
+                let confirmed = dialog::confirm_deletion(target, &name);
+                let _ = events.send(Event::DeletionConsent {
+                    owner,
+                    instance,
+                    target,
+                    name,
+                    confirmed,
+                });
+            });
+            self.confirming_deletion = true;
+            return Ok(json!({}));
+        }
         if method == "files.showHidden" {
             request.validate(gargantua_runtime::now_ms())?;
             let enabled = request.params["enabled"]
@@ -156,11 +195,56 @@ impl Supervisor {
             }
             Effect::RefreshProfiles => self.refresh_profiles(),
             Effect::Close | Effect::Delete => {
-                host.closing(matches!(reply.effect, Effect::Delete));
+                host.closing(matches!(reply.effect, Effect::Delete).then_some(owner));
                 reply.data = json!({"close":true});
             }
         }
         Ok(reply.data)
+    }
+    fn erase_profile(&mut self, target: Uuid) -> Result<()> {
+        Storage::erase(&self.home, target)?;
+        self.browser.delete(target)?;
+        self.cloud.changed();
+        self.refresh_profiles();
+        Ok(())
+    }
+    fn remove_other(
+        &mut self,
+        owner: Uuid,
+        instance: Uuid,
+        target: Uuid,
+        name: &str,
+    ) -> Result<()> {
+        // Recheck the origin and target after the asynchronous OS prompt.
+        if !self
+            .hosts
+            .get(&owner)
+            .is_some_and(|h| h.instance == instance && !h.closing && !h.private)
+        {
+            return Ok(());
+        }
+        let profile = self.browser.profile(target)?;
+        if target == owner || profile.is_ephemeral || profile.name != name {
+            return Err(Fault::stale().into());
+        }
+        if let Some(host) = self.hosts.get_mut(&target) {
+            if !host.ready || host.closing {
+                return Err(Fault::stale().into());
+            }
+            host.notify("window.close", json!({}));
+            host.closing(Some(owner));
+            return Ok(());
+        }
+        self.erase_profile(target)
+    }
+    fn select_profile(&mut self) -> Result<()> {
+        let choices = dialog::choices(self.browser.profiles()?);
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let _ = events.send(Event::ProfileSelected(dialog::choose_profile(&choices)));
+        });
+        self.selecting_profile = true;
+        Ok(())
     }
     fn event(&mut self, event: Event) {
         let (owner, instance, request) = match event {
@@ -171,6 +255,32 @@ impl Supervisor {
                     .map_err(Into::into)
                     .and_then(|owner| self.show(owner, true));
                 let _ = ack.send(result.is_ok());
+                return;
+            }
+            Event::ProfileSelected(choice) => {
+                self.selecting_profile = false;
+                if let Some(id) = choice
+                    && self.browser.profile(id).is_ok_and(|p| !p.is_ephemeral)
+                    && self.show(id, true).is_err()
+                {
+                    self.failed = true;
+                }
+                return;
+            }
+            Event::DeletionConsent {
+                owner,
+                instance,
+                target,
+                name,
+                confirmed,
+            } => {
+                self.confirming_deletion = false;
+                if confirmed
+                    && self.remove_other(owner, instance, target, &name).is_err()
+                    && let Some(host) = self.hosts.get_mut(&owner)
+                {
+                    host.notify("error.Unavailable", json!({}));
+                }
                 return;
             }
             Event::Request(owner, instance, request) => (owner, instance, Some(request)),
@@ -208,19 +318,24 @@ impl Supervisor {
                 continue;
             };
             self.browser.release_host(owner)?;
-            if host.private || host.delete {
-                // CEF and its helpers release the data directory before cleanup.
-                let deleting = host.delete;
-                if !host.private {
-                    Storage::erase(&self.home, owner)?;
-                }
+            if host.private {
                 drop(host);
                 self.browser.delete(owner)?;
                 self.cloud.changed();
                 self.refresh_profiles();
-                if deleting && self.hosts.is_empty() {
-                    let target = self.browser.first()?;
-                    self.show(target, true)?;
+            } else if let Some(requester) = host.delete_for {
+                // Wait for CEF and its helpers to release the data directory.
+                drop(host);
+                if let Err(error) = self.erase_profile(owner) {
+                    // Returning from the supervisor would close unrelated windows too.
+                    eprintln!("Gargantua profile removal failed: {error}");
+                    if let Some(origin) = self.hosts.get_mut(&requester) {
+                        origin.notify("error.Unavailable", json!({}));
+                    } else {
+                        self.failed = true;
+                    }
+                } else if requester == owner {
+                    self.select_profile()?;
                 }
             } else if !status.success() || !host.ready {
                 eprintln!("Gargantua engine host exited: {status}");
@@ -310,10 +425,12 @@ fn run() -> Result<ExitCode> {
         events,
         hosts: BTreeMap::new(),
         failed: false,
+        selecting_profile: false,
+        confirming_deletion: false,
     };
     let _activation = activation::listen(&service.home, service.events.clone())?;
     service.show(profile, true)?;
-    while !service.hosts.is_empty() {
+    while !service.hosts.is_empty() || service.selecting_profile {
         if let Ok(event) = rx.recv_timeout(Duration::from_millis(100)) {
             service.event(event);
         }

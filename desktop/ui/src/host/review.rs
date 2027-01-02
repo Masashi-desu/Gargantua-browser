@@ -62,6 +62,7 @@ fn settings_sample(screen: Option<&str>) -> Value {
     };
     prefs["sections"] = json!([
         {"id":"profile","title":"プロフィール"},{"id":"design","title":"デザイン"},
+        {"id":"profiles","title":"プロフィールの管理"},
         {"id":"browser","title":"閲覧エンジン"},{"id":"routing","title":"URL の振り分け"},
         {"id":"bookmarks","title":"ブックマーク"},{"id":"activity","title":"履歴"},
         {"id":"files","title":"ローカルファイル"},{"id":"sync","title":"クラウド同期"},

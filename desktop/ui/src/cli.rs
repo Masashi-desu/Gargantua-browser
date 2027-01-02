@@ -40,11 +40,11 @@ fn get(profile: &Profile) -> Result<Value> {
         json!({"revision":revision,"components":roles,"required":required,"files":files,
         "parts":["item","title","favicon","select","close","message","author","text","input","send","stop","entry",
                  "project","conversation","moreConversations","earlierMessages","reviewApproval","providerPicker",
-                 "detail","preview","image","modelPicker","modelFilter","label","accent","surface","currentTheme","pagePicker",
+                 "detail","preview","image","modelPicker","modelFilter","label","accent","surface","themePicker","pagePicker",
                  "avatar","scopePicker","category","destination","group","description","row","info","controls","control","diagram","schema","relation","entity","column"],
         "states":["data-role","data-platform","data-mode","data-loading","data-private",
                   "data-theme","data-appearance","data-palette","aria-pressed","aria-checked",
-                  "data-page","data-scope","data-group","data-control","data-related",
+                  "data-page","data-scope","data-group","data-profile-row","data-control","data-related",
                   "data-tabs-hidden","data-tab-orientation","aria-expanded","data-selected","aria-selected","aria-current","aria-orientation","disabled"]}),
     )
 }

@@ -1,39 +1,9 @@
 use super::*;
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-};
-
 const UI: &str = "同期の確認画面を開けません";
 const ACCOUNT: &str = "OS の資格情報ストアまたは同期キーを確認してください";
 
 fn helper(action: &str, input: &str) -> Result<String> {
-    let exe = std::env::current_exe()
-        .map_err(|_| UI)?
-        .with_file_name(if cfg!(windows) {
-            "gargantua-sync.exe"
-        } else {
-            "gargantua-sync"
-        });
-    if !exe.is_file() || exe.is_symlink() {
-        return Err(UI);
-    }
-    let mut command = Command::new(exe);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW (the helper uses native dialogs)
-    }
-    let mut process = command
-        .arg(action)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| UI)?;
-    let write = writeln!(process.stdin.take().ok_or(UI)?, "{input}");
-    let output = process.wait_with_output().map_err(|_| UI)?;
-    write.map_err(|_| UI)?;
+    let output = crate::dialog::run(action, input).map_err(|_| UI)?;
     match output.status.code() {
         Some(0) => String::from_utf8(output.stdout).map_err(|_| UI),
         Some(1) => Err("キャンセルしました"),

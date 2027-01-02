@@ -466,12 +466,20 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         await engineRegistry.shutdownAll()
     }
 
+    @discardableResult
+    func addProfile(name: String, engineID: RenderingEngineID) async throws -> BrowserProfile {
+        guard let runtime else { throw GargantuaRuntimeError.unavailable("プロフィールを追加できません。") }
+        try requireDashboardEngine(engineID)
+        let profile = try await runtime.createProfile(name: name, preferredEngine: engineID)
+        try await ensureDashboard(for: profile)
+        snapshot = await runtime.snapshot()
+        return profile
+    }
+
     func createProfile(name: String, engineID: RenderingEngineID) async {
         guard let runtime else { return }
         do {
-            try requireDashboardEngine(engineID)
-            let profile = try await runtime.createProfile(name: name, preferredEngine: engineID)
-            try await ensureDashboard(for: profile)
+            let profile = try await addProfile(name: name, engineID: engineID)
             showCreateProfile = false
             try await activateProfile(profile.id)
             if let request = externalRequestAwaitingProfileCreation {
@@ -1636,11 +1644,12 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         catch { alertMessage = error.localizedDescription }
     }
 
-    func renameActiveProfile(to name: String) async {
-        guard let runtime, let original = activeProfile else { return }
-        var profile = original
+    func renameProfile(_ profileID: ProfileID, to name: String) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard let runtime, activeProfile?.isEphemeral == false,
+              let original = profiles.first(where: { $0.id == profileID && !$0.isEphemeral }),
+              !trimmed.isEmpty, trimmed != original.name else { return }
+        var profile = original
         profile.name = trimmed
         profile.updatedAt = Date()
         do { try await runtime.updateProfile(profile, original: original) }
@@ -1758,8 +1767,12 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         }
     }
 
-    func setPreferredEngine(_ engineID: RenderingEngineID) async {
-        guard let runtime, let original = activeProfile else { return }
+    func setPreferredEngine(_ engineID: RenderingEngineID, for profileID: ProfileID? = nil) async {
+        guard let runtime, let target = profileID ?? activeProfileID,
+              let original = profiles.first(where: { $0.id == target }),
+              profileID == nil || (activeProfile?.isEphemeral == false && !original.isEphemeral),
+              original.preferredEngine != engineID,
+              availableEngines.contains(where: { $0.id == engineID }) else { return }
         var profile = original
         profile.preferredEngine = engineID
         profile.updatedAt = Date()
@@ -1809,13 +1822,21 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         return !profile.isEphemeral && profile.browserSettings.extensionsEnabled(for: engineID)
     }
 
-    func deleteActiveProfile() async {
-        guard let runtime, let profileID = activeProfileID else { return }
+    func profileDeletionPrompt(for profile: BrowserProfile) -> String {
+        let name = profile.displayName(in: profiles.filter { !$0.isEphemeral })
+        return "「\(name)」を削除しますか？"
+    }
+
+    func profileDeletionDetails(for profile: BrowserProfile) -> String {
+        let message = "この端末に保存されたプロフィールと閲覧データが削除されます。この操作は取り消せません。"
+        return profile.id == activeProfileID ? message + "\n削除後はプロフィール選択画面に戻ります。" : message
+    }
+
+    func deleteProfile(_ id: ProfileID) async {
+        guard let runtime, activeProfile?.isEphemeral == false,
+              profiles.contains(where: { $0.id == id && !$0.isEphemeral }) else { return }
         do {
-            try await runtime.deleteProfile(profileID)
-            activeProfileID = nil
-            clearSelectedTabInUI()
-            showProfileChooser = true
+            try await runtime.deleteProfile(id)
         } catch { alertMessage = error.localizedDescription }
     }
 
@@ -1934,6 +1955,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                     .joined()
             }.value
             try await runtime.configureWorkspaceEditor(executable: executable, expectedSHA256: digest)
+        } catch WorkspaceError.editorAlreadyRunning {
+            alertMessage = "すべてのワークスペースでエディタを停止してから、実行ファイルを変更してください。"
         } catch {
             alertMessage = error.localizedDescription
         }
@@ -1951,6 +1974,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 endpoint: session.endpoint
             )
             await refreshProfileIntegrations()
+        } catch WorkspaceError.editorNotConfigured {
+            alertMessage = "グローバル設定の「ワークスペースエディタ」で、OpenVSCode Server の実行ファイルを選択してください。"
         } catch {
             alertMessage = error.localizedDescription
         }
@@ -1974,24 +1999,15 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     // MARK: Extension management
 
     func chooseAndInstallExtension(format: ExtensionFormat, identifier: String) async {
-        guard let runtime, let profileID = activeProfileID else { return }
+        guard let runtime, activeProfile?.isEphemeral == false else { return }
         let normalizedID = identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !normalizedID.isEmpty else {
             alertMessage = "拡張機能IDを入力してください（例: org.example.extension）。"
             return
         }
         let id = ExtensionID(rawValue: normalizedID)
-        if let existing = managedExtensions.first(where: { $0.installation.manifest.id == id }) {
-            guard existing.installation.binding(profileID: profileID) == nil else {
-                alertMessage = "この拡張機能は現在のプロフィールに追加済みです。"
-                return
-            }
-            do {
-                _ = try await runtime.installExtension(id, for: profileID)
-                await refreshProfileIntegrations()
-            } catch {
-                alertMessage = error.localizedDescription
-            }
+        guard !managedExtensions.contains(where: { $0.installation.manifest.id == id }) else {
+            alertMessage = "このパッケージは取り込み済みです。使いたいプロフィールの「拡張機能」で追加してください。"
             return
         }
 
@@ -2006,8 +2022,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             _ = try await runtime.installExtension(
                 format: format,
                 id: id,
-                from: packageRoot,
-                for: profileID
+                from: packageRoot
             )
             await refreshProfileIntegrations()
         } catch {
@@ -2772,16 +2787,19 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             try await sharedNetworkCache?.removePartition(profileID.description)
             try await WebKitProfileStorage.removePersistentStore(profileID: profileID.rawValue)
         }
-        if activeProfileID == profileID {
-            activeProfileID = nil
-            clearSelectedTabInUI()
-            showProfileChooser = true
-        }
     }
 
     func profileDeletionDidFinish(_ profileID: ProfileID, succeeded: Bool) async {
         if succeeded, let runtime {
-            let live = Set((await runtime.snapshot()).tabs.map(\.id))
+            let remaining = await runtime.snapshot()
+            if activeProfileID == profileID {
+                activeProfileID = nil
+                clearSelectedTabInUI()
+                showProfileChooser = true
+            }
+            if privateReturnProfileID == profileID { privateReturnProfileID = nil }
+            snapshot = remaining
+            let live = Set(remaining.tabs.map(\.id))
             settingsTabs = settingsTabs.filter { live.contains($0.key) }
             agentTabs = agentTabs.filter { live.contains($0.key) }
             tabOpeners = tabOpeners.filter { live.contains($0.key) }

@@ -35,12 +35,19 @@ pub(super) fn alert(message: impl AsRef<str>) {
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn ask(title: &str, description: &str) -> bool {
-    rfd::MessageDialog::new()
+    let dialog = rfd::MessageDialog::new()
         .set_title(title)
         .set_description(description)
-        .set_buttons(rfd::MessageButtons::OkCancel)
-        .show()
-        == rfd::MessageDialogResult::Ok
+        .set_buttons(rfd::MessageButtons::OkCancel);
+    #[cfg(windows)]
+    let dialog = {
+        use tauri::Manager;
+        let Some(window) = super::APP.get().and_then(|app| app.get_window("gargantua")) else {
+            return false;
+        };
+        dialog.set_parent(&window)
+    };
+    dialog.show() == rfd::MessageDialogResult::Ok
 }
 
 #[cfg(target_os = "linux")]

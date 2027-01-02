@@ -156,8 +156,8 @@ public struct ProfileThemeAppearance: Hashable, Codable, Sendable {
     public var colors: [String]
 
     public init(
-        identifier: String = "graphite",
-        colors: [String] = ["#505154", "#A8C5F4", "#85868A"]
+        identifier: String = "gargantua",
+        colors: [String] = ["#8B441B", "#EFBF94", "#07080B"]
     ) {
         self.identifier = identifier
         self.colors = colors

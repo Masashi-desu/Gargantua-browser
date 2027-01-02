@@ -70,7 +70,7 @@ test('the settings overview documents each host route once in the correct scope 
   const scoped = ['プロフィール', 'グローバル'].flatMap(scope => entries
     .filter(([,id]) => global.has(id) === (scope === 'グローバル'))
     .map(([category,id]) => [scope,category,id]))
-  assert.deepEqual([...global].sort(), ['automation','files','providers','routing','sync'])
+  assert.deepEqual([...global].sort(), ['automation','editor','files','packages','profiles','providers','routing','sync'])
   const verify = (routes, column) => {
     const documented = rows.flatMap(row => {
       const cells = row.split('|')
@@ -96,7 +96,7 @@ test('the CLI, sample and both hosts describe the same editable settings pages',
     assert.ok(cli.includes('"' + part + '"'), 'CLI and MCP part ' + part)
     assert.ok(script.includes("'" + part + "'"), 'renderer part ' + part)
   }
-  for (const key of ['data-page', 'data-scope', 'data-group', 'data-control', 'aria-checked']) {
+  for (const key of ['data-page', 'data-scope', 'data-group', 'data-profile-row', 'data-control', 'aria-checked']) {
     assert.ok(source.includes(key) && cli.includes('"' + key + '"'), key)
   }
   const pageSlots = script.split('const pageSlots = [')[1].split(']')[0]
@@ -120,7 +120,9 @@ test('the standard desktop shell can be customized without choosing a layout', (
   const settings = controller.split('function settings(data) {')[1].split('function review() {')[0]
   assert.doesNotMatch(settings, /arrangement|send\(['"]layout['"]|タブとウ[ィイ]ンドウ/)
   assert.doesNotMatch(source, /「タブとウ[ィイ]ンドウ」/)
-  for (const action of ['編集用フォルダ', 'プレビュー', '読み込む', '書き出す']) {
+  const changes = read(templates + 'settings/layout.html').match(/<section class="designChanges">([\s\S]*?)<\/section>/)[1]
+  assert.deepEqual([...changes.matchAll(/data-ui="(\w+)"/g)].map(m => m[1]), ['designs', 'recovery'])
+  for (const action of ['編集用フォルダ', 'プレビュー', 'デザインを読み込む', '書き出す', '直前のデザインを確認', '標準に戻す']) {
     assert.ok(settings.includes("control('" + action + "'"))
     assert.ok(source.includes('「' + action + '」'))
   }
@@ -175,6 +177,9 @@ test('the three mode choices and both editable palettes match the documented def
   assert.equal(standard.length, 6)
   const dual = source.split('### 表示モードと配色')[1].split('## デザインを変更する')[0]
   assert.deepEqual(colors(dual), standard)
+  const defaults = standard.map(rule => rule.match(/#[\da-f]{6}/)[0]).join(' ')
+  assert.ok(controller.includes("['gargantua','ガルガンチュア','" + defaults + "']"))
+  assert.ok(dual.includes('「テーマ」の初期値は「ガルガンチュア」'))
   for (const theme of ['light', 'dark']) assert.ok(dual.includes(':root[data-theme="' + theme + '"]'))
 })
 

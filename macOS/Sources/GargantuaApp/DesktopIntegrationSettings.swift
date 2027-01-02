@@ -15,9 +15,6 @@ extension DesktopSettings {
                 await model.chooseWorkspace(fullAccess: true)
             }
         ])
-        doc.row("エディタ", controls: [
-            doc.button("実行ファイルを選択…", kind: "secure") { [model] in await model.chooseWorkspaceEditorExecutable() }
-        ])
         doc.group("grants", "許可したフォルダ", "\(model.workspaceGrants.count) 件", icon: "directory")
         for grant in model.workspaceGrants {
             let available = model.workspaceIsAvailable(grant.id)
@@ -45,10 +42,17 @@ extension DesktopSettings {
         }
     }
 
-    func extensions(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
+    func workspaceEditor(_ doc: DesktopSettingsDocument) {
+        doc.group("workspaceEditor", "OpenVSCode Server", "このアプリの起動中、すべてのプロフィールで同じ実行ファイルを使います。", icon: "workspace")
+        doc.row("エディタ", controls: [
+            doc.button("実行ファイルを選択…", kind: "secure") { [model] in await model.chooseWorkspaceEditorExecutable() }
+        ])
+    }
+
+    func packages(_ doc: DesktopSettingsDocument) {
         let formats: [ExtensionFormat] = [.gargantua, .chromium, .webKit]
         let options = formats.map { ($0.rawValue, ExtensionLabels.formatLabel($0)) }
-        doc.group("installation", "拡張機能を追加", "パッケージを検証してからプロフィールに追加します。")
+        doc.group("installation", "パッケージを取り込む", "取り込み後、使いたいプロフィールの「拡張機能」で追加してください。", icon: "extensions")
         doc.row("パッケージ", "例　org.example.extension", controls: [
             doc.form("ディレクトリを選択…", [
                 doc.input("形式", ExtensionFormat.gargantua.rawValue, options: options), doc.input("拡張機能ID")
@@ -57,7 +61,25 @@ extension DesktopSettings {
                 await model.chooseAndInstallExtension(format: format, identifier: fields[1])
             }
         ])
-        if model.managedExtensions.isEmpty { doc.row("インストール済みの拡張機能はありません") }
+        doc.group("packages", "取り込み済みのパッケージ", "アンインストールすると、すべてのプロフィールから削除されます。", icon: "extensions")
+        if model.managedExtensions.isEmpty { doc.row("取り込み済みのパッケージはありません") }
+        for item in model.managedExtensions {
+            let manifest = item.installation.manifest
+            doc.row(manifest.name, "\(manifest.id.rawValue) · \(manifest.version) · \(ExtensionLabels.formatLabel(manifest.format))",
+                    key: manifest.id.rawValue, controls: [
+                doc.button("アンインストール", kind: "danger",
+                           confirm: "すべてのプロフィールから \(manifest.name) を削除しますか？") { [model] in
+                    await model.uninstallExtensionGlobally(manifest.id)
+                }
+            ])
+        }
+    }
+
+    func extensions(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
+        if model.managedExtensions.isEmpty {
+            doc.group("extensions", "拡張機能", icon: "extensions")
+            doc.row("利用できる拡張機能はありません", "グローバル設定の「拡張機能パッケージ」で取り込んでください。")
+        }
         for item in model.managedExtensions {
             let manifest = item.installation.manifest
             let id = manifest.id
@@ -99,10 +121,6 @@ extension DesktopSettings {
                     await model.attachExtension(id)
                 })
             }
-            actions.append(doc.button("アンインストール", kind: "danger",
-                                      confirm: "すべてのプロフィールから \(manifest.name) を削除しますか？") { [model] in
-                await model.uninstallExtensionGlobally(id)
-            })
             doc.row("管理", key: id.rawValue, controls: actions)
         }
     }

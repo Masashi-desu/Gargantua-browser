@@ -114,7 +114,8 @@ struct BrowserProbe {
         do { try await runtime.deleteProfile(profile) }
         catch { throw Failure("Profile cleanup after restart: \(error)") }
         let state = await runtime.snapshot()
-        guard state.profiles.isEmpty && state.tabs.isEmpty && state.history.isEmpty else {
+        guard state.profiles.isEmpty && state.tabs.isEmpty && state.history.isEmpty,
+              model.activeProfileID == nil, model.showProfileChooser else {
             throw Failure("Profile cleanup left browser records")
         }
         print("PASS: Native browser coordinator, local file browsing, cloud opt-in and home exclusions, WebKit, CEF renderer recovery, cancellation, timeout, title changes, source navigation, one-time engine choice, redirect rollback, POST protection, private cleanup and Rust service crash recovery")

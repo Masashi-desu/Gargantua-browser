@@ -267,7 +267,13 @@ impl Browser {
                 state
             }
             "profile.create" => {
-                let target = self.create(text(&p["name"])?, p["isEphemeral"] == true, key)?;
+                let private = p["isEphemeral"] == true;
+                if p["activate"] == false {
+                    allowed(!private && !self.profile(owner)?.is_ephemeral)?;
+                    self.create(text(&p["name"])?, false, key)?;
+                    return Ok(Reply::effect(Effect::RefreshProfiles));
+                }
+                let target = self.create(text(&p["name"])?, private, key)?;
                 return Ok(Reply::effect(Effect::Show(target)));
             }
             "profile.show" => {
@@ -310,7 +316,16 @@ impl Browser {
                         && name.chars().count() <= 80
                         && !name.chars().any(char::is_control),
                 )?;
-                let mut profile = self.profile(owner)?;
+                // A list edit carries the row identity and the original name from
+                // the host. Other rename actions are scoped to the owner.
+                let mut profile = if let Some(target) = p.get("target") {
+                    allowed(!self.profile(owner)?.is_ephemeral)?;
+                    let target = self.profile(id(target)?)?;
+                    allowed(!target.is_ephemeral && p["originalName"] == target.name)?;
+                    target
+                } else {
+                    self.profile(owner)?
+                };
                 profile.name = name.into();
                 profile.updated_at = now_ms() as f64;
                 self.call("profile.update", json!({"value":profile}))?;
@@ -491,6 +506,64 @@ mod tests {
                 idempotency_key: Some(id),
             },
         }
+    }
+
+    #[test]
+    fn list_rename_is_scoped_to_the_selected_regular_profile() {
+        let mut browser = Browser::open(None).unwrap();
+        let owner = browser.first().unwrap();
+        let name = browser.profile(owner).unwrap().name;
+        let other = browser.create(&name, false, Uuid::new_v4()).unwrap();
+        let private = browser.create(&name, true, Uuid::new_v4()).unwrap();
+        let rename = |target, next: &str| {
+            request(
+                "profile.rename",
+                json!({"target":target, "originalName":name, "name":next}),
+            )
+        };
+        assert!(browser.dispatch(owner, rename(other, "  ")).is_err());
+        assert!(
+            browser
+                .dispatch(owner, rename(other, &"a".repeat(81)))
+                .is_err()
+        );
+        assert!(browser.dispatch(private, rename(other, "New")).is_err());
+        assert!(browser.dispatch(owner, rename(private, "New")).is_err());
+        let reply = browser.dispatch(owner, rename(other, "  仕事  ")).unwrap();
+        assert!(matches!(reply.effect, Effect::RefreshProfiles));
+        assert!(browser.dispatch(owner, rename(other, "Stale")).is_err());
+        assert_eq!(browser.profile(other).unwrap().name, "仕事");
+        assert_eq!(browser.profile(owner).unwrap().name, name);
+        assert_eq!(browser.window(other).unwrap()["tabs"], json!([]));
+        browser.dispatch(owner, rename(owner, "自宅")).unwrap();
+        assert_eq!(browser.profile(owner).unwrap().name, "自宅");
+        browser
+            .dispatch(owner, request("profile.rename", json!({"name":"Home"})))
+            .unwrap();
+        assert_eq!(browser.profile(owner).unwrap().name, "Home");
+    }
+
+    #[test]
+    fn adding_to_profile_list_keeps_the_current_window() {
+        let mut browser = Browser::open(None).unwrap();
+        let owner = browser.first().unwrap();
+        let add = |name| request("profile.create", json!({"name":name,"activate":false}));
+        assert!(browser.dispatch(owner, add("  ")).is_err());
+        let reply = browser.dispatch(owner, add("  Lab ")).unwrap();
+        assert!(matches!(reply.effect, Effect::RefreshProfiles));
+        let profiles = browser.profiles().unwrap();
+        assert_eq!(profiles.len(), 2);
+        let added = profiles.iter().find(|p| p.id != owner).unwrap();
+        assert_eq!(added.name, "Lab");
+        assert_eq!(added.preferred_engine, CHROMIUM);
+        assert_eq!(browser.window(added.id).unwrap()["tabs"], json!([]));
+        let private = browser.create("Private", true, Uuid::new_v4()).unwrap();
+        assert!(browser.dispatch(private, add("Denied")).is_err());
+        let legacy = request("profile.create", json!({"name":"Open"}));
+        assert!(matches!(
+            browser.dispatch(owner, legacy).unwrap().effect,
+            Effect::Show(_)
+        ));
     }
 
     #[test]

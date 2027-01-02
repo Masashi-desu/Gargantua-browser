@@ -417,7 +417,7 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
         case "newTab": await model.newTab()
         case "private": await model.newPrivateTab()
         case "profile":
-            if model.activeProfile?.isEphemeral == false { await model.openSettingsTab(page: .profile) }
+            if model.activeProfile?.isEphemeral == false { await model.openSettingsTab(page: .profiles) }
             else { model.showProfileChooser = true }
         case "bookmark":
             if !model.showingTool { await model.toggleBookmark() }

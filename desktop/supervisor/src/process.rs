@@ -20,6 +20,14 @@ pub enum Event {
     Activate(crate::activation::Open, SyncSender<bool>),
     Request(Uuid, Uuid, Request),
     Disconnected(Uuid, Uuid),
+    ProfileSelected(Option<Uuid>),
+    DeletionConsent {
+        owner: Uuid,
+        instance: Uuid,
+        target: Uuid,
+        name: String,
+        confirmed: bool,
+    },
 }
 
 pub struct Host {
@@ -28,7 +36,7 @@ pub struct Host {
     pub owner: Uuid,
     pub private: bool,
     pub ready: bool,
-    pub delete: bool,
+    pub delete_for: Option<Uuid>,
     pub closing: bool,
     pub restart_allowed: bool,
     expires: Option<Instant>,
@@ -86,7 +94,7 @@ impl Host {
             owner,
             private: profile.is_ephemeral,
             ready: false,
-            delete: false,
+            delete_for: None,
             closing: false,
             restart_allowed,
             home: home.to_owned(),
@@ -139,8 +147,8 @@ impl Host {
             self.send(json!({"jsonrpc":"2.0","method":method,"params":args}));
         }
     }
-    pub fn closing(&mut self, delete: bool) {
-        self.delete = delete;
+    pub fn closing(&mut self, delete_for: Option<Uuid>) {
+        self.delete_for = delete_for;
         self.closing = true;
         self.expires = Some(Instant::now() + Duration::from_secs(20));
     }

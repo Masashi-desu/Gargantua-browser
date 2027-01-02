@@ -4,8 +4,11 @@ import GargantuaEngine
 import SwiftUI
 
 struct ProfileChooserView: View {
+    var managingProfiles = false
     @EnvironmentObject private var model: BrowserAppModel
     @State private var creating = false
+    @State private var saving = false
+    @FocusState private var editingName: Bool
     @State private var name = ""
     @State private var engineID: RenderingEngineID = .webkit
     @State private var activatingProfileID: ProfileID?
@@ -15,9 +18,11 @@ struct ProfileChooserView: View {
         ZStack {
             ProfileChooserBackground()
 
-            if creating || model.profiles.isEmpty {
+            if model.profiles.isEmpty || (creating && !managingProfiles) {
                 profileCreationContent
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            } else if managingProfiles {
+                profileManagementContent
             } else {
                 profileSelectionContent
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
@@ -75,6 +80,73 @@ struct ProfileChooserView: View {
                 privateTabButton.padding(.bottom, 40)
             }
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var profileManagementContent: some View {
+        let regular = model.profiles.filter { !$0.isEphemeral }
+        return ScrollView {
+            VStack(spacing: 16) {
+                SettingsSurface {
+                    SettingsSectionHeader(title: "プロフィール一覧", description: "閲覧エンジンの変更は、新しく開くタブに適用されます。", systemImage: "person.2")
+                    ForEach(regular) { profile in
+                        SettingsDivider()
+                        ProfileManagementRow(profile: profile, name: profile.displayName(in: regular)) {
+                            activate(profile.id)
+                        }
+                    }
+                    SettingsDivider()
+                    if creating {
+                        HStack {
+                            Image(systemName: "person").frame(width: 28, height: 28)
+                            TextField("プロフィール名", text: $name)
+                                .focused($editingName)
+                                .onSubmit(saveProfile)
+                                .onAppear { editingName = true }
+                            ProfileEnginePicker(selection: $engineID)
+                            Button("確定", action: saveProfile)
+                                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            Button("取消") { creating = false }
+                                .keyboardShortcut(.cancelAction)
+                        }
+                    } else {
+                        Button {
+                            name = ""
+                            let engines = model.availableEngines
+                            engineID = engines.first(where: { $0.id == model.activeProfile?.preferredEngine })?.id
+                                ?? engines.first?.id ?? .webkit
+                            creating = true
+                        } label: {
+                            Label("プロフィールを追加", systemImage: "plus")
+                        }
+                        .disabled(model.availableEngines.isEmpty)
+                    }
+                }
+                SettingsSurface {
+                    SettingsSectionHeader(title: "プライベート閲覧", description: "通常のプロフィールと分けて閲覧します。", systemImage: "lock.shield") {
+                        privateTabButton
+                    }
+                }
+            }
+            .disabled(activatingProfileID != nil || saving)
+            .frame(maxWidth: 744)
+            .padding(32)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func saveProfile() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard creating, !saving, !trimmed.isEmpty else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await model.addProfile(name: trimmed, engineID: engineID)
+                creating = false
+            } catch {
+                model.alertMessage = error.localizedDescription
+            }
         }
     }
 
@@ -213,6 +285,77 @@ struct ProfileChooserView: View {
     private func profileCardRange(for rowIndex: Int) -> Range<Int> {
         let start = rowIndex * 4
         return start..<min(start + 4, profileCardCount)
+    }
+}
+
+private struct ProfileEnginePicker: View {
+    @EnvironmentObject private var model: BrowserAppModel
+    @Binding var selection: RenderingEngineID
+
+    var body: some View {
+        Picker("閲覧エンジン", selection: $selection) {
+            if !model.availableEngines.contains(where: { $0.id == selection }) {
+                Text("利用できません").tag(selection).disabled(true)
+            }
+            ForEach(model.availableEngines, id: \.id) { engine in
+                Text(engine.displayName).tag(engine.id)
+            }
+        }
+        .labelsHidden()
+        .frame(width: 136)
+    }
+}
+
+private struct ProfileManagementRow: View {
+    @EnvironmentObject private var model: BrowserAppModel
+    let profile: BrowserProfile
+    let name: String
+    let open: () -> Void
+    @State private var confirming = false
+    @State private var editing = false
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack {
+            ProfileAvatarBadge(profile: profile, size: 28)
+            if editing {
+                TextField("プロフィール名", text: $draft)
+                    .focused($focused)
+                    .onAppear { focused = true }
+                    .onSubmit {
+                        let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !value.isEmpty else { return }
+                        editing = false
+                        Task { await model.renameProfile(profile.id, to: value) }
+                    }
+                    .onExitCommand { editing = false }
+                    .onChange(of: focused) { _, active in if !active { editing = false } }
+            } else {
+                Button(name) {
+                    draft = profile.name
+                    editing = true
+                }
+                .buttonStyle(.plain)
+                .help("プロフィール名を変更")
+                Spacer()
+            }
+            ProfileEnginePicker(selection: Binding(
+                get: { profile.preferredEngine },
+                set: { engine in Task { await model.setPreferredEngine(engine, for: profile.id) } }
+            ))
+            Button("開く", action: open).disabled(profile.id == model.activeProfileID)
+            Button("削除", role: .destructive) { confirming = true }
+                .alert(model.profileDeletionPrompt(for: profile), isPresented: $confirming) {
+                    Button("削除", role: .destructive) {
+                        Task { await model.deleteProfile(profile.id) }
+                    }
+                    Button("キャンセル", role: .cancel) {}
+                } message: {
+                    Text(model.profileDeletionDetails(for: profile))
+                }
+        }
+        .onChange(of: profile.name) { _, _ in editing = false }
     }
 }
 

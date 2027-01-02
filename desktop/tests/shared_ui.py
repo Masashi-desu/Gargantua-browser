@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-from smoke import (Site, children, key, navigate, rows, run_another,
+from smoke import (Site, children, enter, key, navigate, rows, run_another,
                    sandboxed_renderer, wait_for, windows, xdo)
 
 
@@ -190,7 +190,7 @@ def exercise(executable: Path, home: Path, url: str):
         wait_for("design settings", lambda: windows().get(window) == overview + " · デザイン")
         time.sleep(0.35)
         for x, name in [(690, "dark"), (946, "light"), (441, "system"), (690, "dark")]:
-            click_control(x, 302)
+            click_control(x, 344)
             wait_for("save " + name, lambda: mode.exists() and mode.read_text().strip() == name)
         assert design("get")["revision"]["current"] == "default"
         click_control(378, 105)
@@ -211,7 +211,7 @@ def exercise(executable: Path, home: Path, url: str):
         # Selecting a scope filters the single column without changing the URL.
         click_control(1031, 105)  # Global
         check_address("gargantua://settings")
-        click_control(707, 320)
+        click_control(707, 434)
         wait_for("file settings", lambda: windows().get(window) == overview + " · ローカルファイル")
         time.sleep(0.4)
         hidden = home / "ShowHiddenFiles"
@@ -226,10 +226,10 @@ def exercise(executable: Path, home: Path, url: str):
         # Returning from files keeps Global selected. Exercise both segments
         # and finish on routing to test forward navigation below.
         for y, title in [
-            (434, "クラウド同期"), (495, "エージェントハーネス"),
+            (206, "プロフィールの管理"), (548, "クラウド同期"), (609, "エージェントハーネス"),
             (206, "プロフィール"), (381, "閲覧エンジン"),
             (495, "ブックマーク"), (556, "お気に入り"), (617, "履歴"),
-            (678, "ダウンロード"), (206, "URL の振り分け")
+            (678, "ダウンロード"), (320, "URL の振り分け")
         ]:
             if title == "プロフィール":
                 click_control(918, 105)
@@ -404,7 +404,8 @@ def exercise(executable: Path, home: Path, url: str):
 
         # A profile action is a settings route. It never opens the legacy host.
         key("ctrl+shift+p")
-        wait_for("profile settings", lambda: "プロフィール" in windows().get(window, ""))
+        wait_for("profile management", lambda: "プロフィールの管理" in windows().get(window, ""))
+        check_address("gargantua://settings/profiles")
         assert list(windows()) == [window]
         key("ctrl+w")
         time.sleep(0.4)
@@ -452,6 +453,18 @@ def exercise(executable: Path, home: Path, url: str):
         wait_for("close private", lambda: private not in windows() and len(children(app.pid)) == 1)
         assert list((home / "Designs").iterdir()) == persistent
         xdo("windowactivate", "--sync", window)
+
+        # The shortcut must focus the inline editor and save without switching.
+        key("ctrl+l")
+        key("ctrl+n")
+        wait_for("profile editor", lambda: "プロフィールの管理" in windows().get(window, ""))
+        time.sleep(0.5)
+        profile_name = url.removeprefix("http://")
+        enter(profile_name)
+        wait_for("added profile", lambda: any(p["name"] == profile_name for p in rows(home, "profiles")))
+        check_address("gargantua://settings/profiles")
+        assert list(windows()) == [window] and children(app.pid) == {host}
+
         xdo("mousemove", "--window", window, str(width - 110), "24", "click", "1")
         wait_for("minimize", lambda: window not in windows())
         xdo("windowmap", window, "windowactivate", "--sync", window)

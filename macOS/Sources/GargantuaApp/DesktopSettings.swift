@@ -15,6 +15,8 @@ final class DesktopSettings {
     let changed: @MainActor () -> Void
     private var page: InternalSettingsPage?
     private var profileID: ProfileID?
+    private enum ProfileEditor { case closed, editing, saving }
+    private var profileEditor = ProfileEditor.closed
     private var avatarImages: [ProfileID: (source: Data, thumbnail: String)] = [:]
     private var task: Task<Void, Never>?
     private var services: DesktopServiceSettings?
@@ -51,6 +53,7 @@ final class DesktopSettings {
         task?.cancel()
         profileID = model.activeProfileID
         page = next
+        profileEditor = .closed
         bookmarkRoot = .bar
         bookmarkFolder = nil
         bookmarkEditor = nil
@@ -79,7 +82,7 @@ final class DesktopSettings {
         case .sync, .providers:
             services?.refresh()
             return
-        case .database, .launcher, .extensions, .workspace:
+        case .database, .launcher, .extensions, .packages, .workspace:
             status = "読み込み中…"
         default: return
         }
@@ -98,7 +101,7 @@ final class DesktopSettings {
                     self?.dashboards = root
                     self?.assets = assets
                     self?.sources = sources
-                case .extensions, .workspace:
+                case .extensions, .packages, .workspace:
                     await model.refreshProfileIntegrations()
                 default: return
                 }
@@ -138,7 +141,8 @@ final class DesktopSettings {
         }
         switch page {
         case .profile: identity(doc, profile)
-        case .design: design(doc, profile)
+        case .profiles: profiles(doc, profile)
+        case .design: break // The common UI owns both the palette and the design files.
         case .browser: browser(doc, profile)
         case .permissions: permissions(doc, profile)
         case .launcher: launcher(doc, profile)
@@ -146,6 +150,8 @@ final class DesktopSettings {
         case .activity: activity(doc, profile)
         case .database: databaseSettings(doc)
         case .workspace: workspace(doc)
+        case .editor: workspaceEditor(doc)
+        case .packages: packages(doc)
         case .extensions: extensions(doc, profile)
         case .files: files(doc)
         case .routing: routing(doc, profile)
@@ -177,7 +183,7 @@ final class DesktopSettings {
     private func identity(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
         doc.group("identity", "プロフィール", icon: "profile")
         doc.row("名前", controls: [doc.text("名前を保存", profile.name) { [model] value in
-            await model.renameActiveProfile(to: value)
+            await model.renameProfile(profile.id, to: value)
         }])
         let avatar = profile.appearance.avatar
         doc.row("アバター", controls: [
@@ -192,70 +198,99 @@ final class DesktopSettings {
                 await model.setActiveProfileAvatarImage(from: url)
             }
         ])
-        doc.group("profiles", "プロフィールを切り替える", icon: "profile")
-        for candidate in model.profiles where !candidate.isEphemeral {
+    }
+
+    private func profiles(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
+        doc.group("profiles", "プロフィール一覧", "閲覧エンジンの変更は、新しく開くタブに適用されます。", icon: "profile")
+        let regular = model.profiles.filter { !$0.isEphemeral }
+        for candidate in regular {
             let active = profile.id == candidate.id
-            doc.row(candidate.displayName(in: model.profiles), key: candidate.id.description, avatar: self.avatar(for: candidate), controls: [
-                doc.button(active ? "使用中" : "開く", enabled: !active) { [model] in
+            doc.row(candidate.displayName(in: regular), key: candidate.id.description,
+                    avatar: self.avatar(for: candidate), controls: [
+                doc.text("プロフィール名を変更", candidate.name, placeholder: "プロフィール名") { [model] value in
+                    await model.renameProfile(candidate.id, to: value)
+                },
+                enginePicker(doc, for: candidate),
+                doc.button("開く", enabled: !active) { [model] in
                     try await model.activateProfile(candidate.id, offerIfUnavailable: true)
+                },
+                doc.button("削除", kind: "secure") { [weak self] in
+                    await self?.confirmDeletion(of: candidate, from: profile.id)
                 }
             ])
         }
         let engines = model.availableEngines
-        let options = engines.map { ($0.id.rawValue, $0.displayName) }
-        let preferred = engines.first(where: { $0.id == profile.preferredEngine }) ?? engines.first
-        if let preferred {
-            doc.row("新しいプロフィール", controls: [
-                doc.form("作成", [doc.input("名前"), doc.input("閲覧エンジン", preferred.id.rawValue, options: options)]) { [model] fields in
+        if profileEditor == .closed {
+            doc.row("", controls: [
+                doc.button("プロフィールを追加", kind: "link", enabled: !engines.isEmpty) { [weak self] in
+                    self?.profileEditor = .editing
+                }
+            ])
+        } else if let preferred = engines.first(where: { $0.id == profile.preferredEngine }) ?? engines.first {
+            let options = engines.map { ($0.id.rawValue, $0.displayName) }
+            let fields = [doc.input("プロフィール名"), doc.input("閲覧エンジン", preferred.id.rawValue, options: options)]
+            doc.row("", controls: [
+                doc.form("確定", fields, enabled: profileEditor == .editing) { [weak self] fields in
                     let name = fields[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !name.isEmpty, let engine = engines.first(where: { $0.id.rawValue == fields[1] }) else { return }
-                    await model.createProfile(name: name, engineID: engine.id)
+                    guard let self, self.profileEditor == .editing, !name.isEmpty,
+                          let engine = engines.first(where: { $0.id.rawValue == fields[1] }) else { return }
+                    self.profileEditor = .saving
+                    self.changed()
+                    do {
+                        try await self.model.addProfile(name: name, engineID: engine.id)
+                        self.profileEditor = .closed
+                    } catch {
+                        self.profileEditor = .editing
+                        throw error
+                    }
+                },
+                doc.button("取消", kind: "link", enabled: profileEditor == .editing) { [weak self] in
+                    self?.profileEditor = .closed
                 }
             ])
         }
-        doc.row("プライベート閲覧", controls: [
+        doc.group("privateBrowsing", "プライベート閲覧", icon: "privateBrowsing")
+        doc.row("", controls: [
             doc.button("プライベートで開く") { [model] in await model.newPrivateTab() }
-        ])
-        doc.group("removeProfile", "プロフィールの削除")
-        doc.row(profile.name, "この端末に保存されたプロフィールのデータが削除されます。", avatar: self.avatar(for: profile), controls: [
-            doc.button("削除", kind: "danger", confirm: "「\(profile.name)」とこの端末のデータを削除しますか？") { [model] in
-                await model.deleteActiveProfile()
-            }
         ])
     }
 
-    private func design(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
-        doc.group("theme", "プロフィールのテーマ", icon: "palette")
-        let palettes = BrowserThemePalette.presets + [.blackHole]
-        let colors = BrowserThemeColors(profile: profile).hexColors
-        let selected = profile.appearance.theme.identifier
-        var options = palettes.map { ($0.id, $0.name) }
-        if !palettes.contains(where: { $0.id == selected }) { options.append((selected, "カスタム")) }
-        doc.row("テーマ", controls: [doc.select("テーマ", selected, options) { [model] id in
-            if let item = palettes.first(where: { $0.id == id }) {
-                await model.setActiveProfileTheme(identifier: item.id, colors: item.colors)
+    // The host owns the sheet and the target. A custom design cannot replace
+    // the warning, confirm a different row, or bypass the confirmation.
+    private func confirmDeletion(of candidate: BrowserProfile, from owner: ProfileID) async {
+        guard let window = DesktopUI.instance?.window, window.attachedSheet == nil,
+              let tab = model.selectedTabID, model.settingsPage == .profiles,
+              model.activeProfileID == owner else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = model.profileDeletionPrompt(for: candidate)
+        alert.informativeText = model.profileDeletionDetails(for: candidate)
+        alert.addButton(withTitle: "キャンセル").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "削除").hasDestructiveAction = true
+        guard await alert.beginSheetModal(for: window) == .alertSecondButtonReturn,
+              model.selectedTabID == tab, model.settingsPage == .profiles, model.activeProfileID == owner,
+              let current = model.profiles.first(where: { $0.id == candidate.id }),
+              model.profileDeletionPrompt(for: current) == alert.messageText else { return }
+        await model.deleteProfile(candidate.id)
+    }
+
+    private func enginePicker(_ doc: DesktopSettingsDocument, for profile: BrowserProfile) -> DesktopSettingsDocument.Control {
+        let engines = model.availableEngines
+        var options = engines.map { ($0.id.rawValue, $0.displayName) }
+        if !engines.contains(where: { $0.id == profile.preferredEngine }) {
+            options.insert((profile.preferredEngine.rawValue, "利用できません"), at: 0)
+        }
+        return doc.select("閲覧エンジン", profile.preferredEngine.rawValue, options, enabled: !engines.isEmpty) { [model] id in
+            if let engine = engines.first(where: { $0.id.rawValue == id }) {
+                await model.setPreferredEngine(engine.id, for: profile.id)
             }
-        }])
-        let inputs = colors.enumerated().map { doc.input("テーマ色 \($0.offset + 1)", $0.element, kind: "color") }
-        doc.row("カスタム", controls: [doc.form("保存", inputs) { [model] in
-            await model.setActiveProfileTheme(identifier: "custom", colors: $0)
-        }])
+        }
     }
 
     private func browser(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
         let engines = model.availableEngines
         doc.group("engine", "新しいタブ", "タブごとに後から閲覧エンジンを切り替えられます。", icon: "browser")
-        var options = engines.map { ($0.id.rawValue, $0.displayName) }
-        if !engines.contains(where: { $0.id == profile.preferredEngine }) {
-            options.insert((profile.preferredEngine.rawValue, "利用できません"), at: 0)
-        }
-        doc.row("既定の閲覧エンジン", controls: [
-            doc.select("閲覧エンジン", profile.preferredEngine.rawValue, options) { [model] id in
-                if let engine = engines.first(where: { $0.id.rawValue == id }) {
-                    await model.setPreferredEngine(engine.id)
-                }
-            }
-        ])
+        doc.row("既定の閲覧エンジン", controls: [enginePicker(doc, for: profile)])
         let webKit = profile.browserSettings.webKit
         let chrome = profile.browserSettings.chrome
         func option(_ key: BrowserAppModel.ProfileBrowserSetting, _ title: String, _ enabled: Bool) {

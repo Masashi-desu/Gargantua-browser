@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -199,9 +200,43 @@ int ShowQR(const std::string& modules) {
       nullptr, QRDialog, reinterpret_cast<LPARAM>(&modules)));
 }
 
-int Confirm(const std::string& message) {
-  return MessageBoxW(nullptr, Wide(message).c_str(), L"Gargantua クラウド同期",
-                     MB_OKCANCEL | MB_ICONINFORMATION | MB_DEFBUTTON2) == IDOK ? 0 : kCancel;
+INT_PTR CALLBACK ProfileDialog(HWND dialog, UINT message, WPARAM param, LPARAM data) {
+  if (message == WM_INITDIALOG) {
+    const auto& names = *reinterpret_cast<const std::vector<std::string>*>(data);
+    for (const auto& name : names) {
+      if (SendDlgItemMessageW(dialog, 302, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(Wide(name).c_str())) < 0) {
+        EndDialog(dialog, kError);
+        return TRUE;
+      }
+    }
+    EnableWindow(GetDlgItem(dialog, IDOK), FALSE);
+    return TRUE;
+  }
+  if (message != WM_COMMAND) return FALSE;
+  if (LOWORD(param) == IDCANCEL) {
+    EndDialog(dialog, kCancel);
+    return TRUE;
+  }
+  const auto selection = SendDlgItemMessageW(dialog, 302, LB_GETCURSEL, 0, 0);
+  if (LOWORD(param) == 302 && HIWORD(param) == LBN_SELCHANGE) {
+    EnableWindow(GetDlgItem(dialog, IDOK), selection != LB_ERR);
+    return TRUE;
+  }
+  if (selection == LB_ERR || (LOWORD(param) != IDOK &&
+      !(LOWORD(param) == 302 && HIWORD(param) == LBN_DBLCLK))) return FALSE;
+  std::cout << selection;
+  EndDialog(dialog, 0);
+  return TRUE;
+}
+
+int ChooseProfile(const std::vector<std::string>& names) {
+  return static_cast<int>(DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(300),
+      nullptr, ProfileDialog, reinterpret_cast<LPARAM>(&names)));
+}
+
+int Confirm(const std::string& message, bool deletion) {
+  return MessageBoxW(nullptr, Wide(message).c_str(), deletion ? L"Gargantua プロフィールの削除" : L"Gargantua クラウド同期",
+                     MB_OKCANCEL | (deletion ? MB_ICONWARNING : MB_ICONINFORMATION) | MB_DEFBUTTON2) == IDOK ? 0 : kCancel;
 }
 #else
 int Credential(const std::string& op, const std::string& account, std::string& key) {
@@ -324,10 +359,34 @@ int ShowQR(std::string& modules) {
   return 0;
 }
 
-int Confirm(const std::string& message) {
+int ChooseProfile(const std::vector<std::string>& names) {
+  auto* dialog = gtk_dialog_new_with_buttons("Gargantua プロフィールの選択", nullptr, GTK_DIALOG_MODAL,
+      "キャンセル", GTK_RESPONSE_CANCEL, "開く", GTK_RESPONSE_ACCEPT, nullptr);
+  auto* body = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+  gtk_container_set_border_width(GTK_CONTAINER(body), 18);
+  auto* label = gtk_label_new("開くプロフィールを選択してください。");
+  auto* choices = gtk_combo_box_text_new();
+  gtk_label_set_mnemonic_widget(GTK_LABEL(label), choices);
+  for (const auto& name : names) gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(choices), name.c_str());
+  gtk_box_pack_start(GTK_BOX(body), label, FALSE, FALSE, 6);
+  gtk_box_pack_start(GTK_BOX(body), choices, FALSE, FALSE, 6);
+  gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT, FALSE);
+  g_signal_connect(choices, "changed", G_CALLBACK(+[](GtkComboBox* box, gpointer data) {
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(data), GTK_RESPONSE_ACCEPT, gtk_combo_box_get_active(box) >= 0);
+  }), dialog);
+  gtk_widget_show_all(dialog);
+  const int response = gtk_dialog_run(GTK_DIALOG(dialog));
+  const int index = gtk_combo_box_get_active(GTK_COMBO_BOX(choices));
+  gtk_widget_destroy(dialog);
+  if (response != GTK_RESPONSE_ACCEPT || index < 0) return kCancel;
+  std::cout << index;
+  return 0;
+}
+
+int Confirm(const std::string& message, bool deletion) {
   auto* dialog = gtk_message_dialog_new(nullptr, GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION,
                                         GTK_BUTTONS_OK_CANCEL, "%s", message.c_str());
-  gtk_window_set_title(GTK_WINDOW(dialog), "Gargantua クラウド同期");
+  gtk_window_set_title(GTK_WINDOW(dialog), deletion ? "Gargantua プロフィールの削除" : "Gargantua クラウド同期");
   gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
   const int response = gtk_dialog_run(GTK_DIALOG(dialog));
   gtk_widget_destroy(dialog);
@@ -356,7 +415,16 @@ int main(int argc, char** argv) {
   if (!gtk_init_check(nullptr, nullptr)) return kError;
 #endif
   if (op == "folder" || op == "share-folder") return ChooseFolder(op == "share-folder");
-  if (op == "confirm" && !data.empty()) return Confirm(data);
+  if (op == "choose-profile") {
+    std::vector<std::string> names;
+    do {
+      if (data.empty() || data.size() > 4096 || data.find('\0') != std::string::npos) return kError;
+      names.push_back(data);
+    } while (std::getline(std::cin, data));
+    return ChooseProfile(names);
+  }
+  if ((op == "confirm" || op == "confirm-profile-deletion") && !data.empty())
+    return Confirm(data, op == "confirm-profile-deletion");
   if (op == "qr" && data.size() == kSide * kSide && data.find_first_not_of("01") == std::string::npos) {
     return ShowQR(data);
   }

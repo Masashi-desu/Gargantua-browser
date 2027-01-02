@@ -167,12 +167,7 @@ fn timestamp(t: f64) -> bool {
 }
 impl Identity {
     pub fn project(p: &Profile) -> Result<Self> {
-        let default = || {
-            decode::<Appearance>(&json!({
-                "theme":{"identifier":"graphite","colors":["#505154","#A8C5F4","#85868A"]},
-                "avatar":{"kind":"color","colorHex":"#3D8B63"}
-            }))
-        };
+        let default = || decode::<Appearance>(&Profile::default_appearance());
         let mut item = Self {
             name: p.name.clone(),
             created_at: p.created_at,

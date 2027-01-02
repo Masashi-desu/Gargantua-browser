@@ -199,12 +199,23 @@ fn writable_mcp_can_stage_all_four_screens_and_cancel_a_requested_review() {
         let current = tool("get", json!({})).unwrap();
         let revision = &current["revision"]["id"];
         assert!(
+            current["parts"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("themePicker"))
+        );
+        assert!(
             current["components"]["settings"]
                 .as_array()
                 .unwrap()
                 .contains(&json!("pageContent"))
         );
-        for key in ["data-page", "data-control", "data-group"] {
+        for key in [
+            "data-page",
+            "data-control",
+            "data-group",
+            "data-profile-row",
+        ] {
             assert!(current["states"].as_array().unwrap().contains(&json!(key)));
         }
         let files = json!({

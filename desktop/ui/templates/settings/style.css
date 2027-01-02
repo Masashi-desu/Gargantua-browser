@@ -92,8 +92,61 @@ section {
 [data-ui="pageSummary"] { margin-top: -10px; }
 [data-ui="pageContent"] { gap: 16px; }
 [data-ui="pageContent"] [data-part="group"] { padding: 20px 24px; }
+[data-profile-row="entry"], [data-profile-row="editor"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 268px;
+}
+[data-group="profiles"] .profileName + [data-part="detail"] { padding-inline-start: 32px; }
+[data-group="profiles"] [data-profile-row]:not([data-profile-row="add"]) [data-part="controls"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 58px 58px;
+  gap: 8px;
+}
+[data-group="profiles"] select { width: 100%; background-color: var(--surface); }
+[data-profile-row] input { background-color: var(--surface); }
+[data-profile-row="add"] button { color: var(--accent); }
+[data-group="profiles"] [data-control="secure"] { color: var(--warning); }
+@media (max-width: 535px) {
+  [data-profile-row="entry"], [data-profile-row="editor"] { grid-template-columns: minmax(0, 1fr); }
+}
+[data-ui="pageContent"] [data-group="privateBrowsing"] {
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+[data-group="privateBrowsing"] h2 { margin-bottom: 0; }
+[data-group="privateBrowsing"] [data-part="row"] { padding-block: 0; }
+[data-group="privateBrowsing"] [data-part="row"] + [data-part="row"] {
+  flex-basis: 100%;
+  padding-top: 12px;
+}
+[data-group="installation"] [data-part="controls"] { flex: 1 1 480px; }
+[data-page]:not([data-page="design"]) .designChanges { display: none; }
+.designChanges [data-ui="designs"] { display: grid; gap: 10px; }
+.designChanges [data-ui="recovery"] {
+  border-top: 1px solid var(--line);
+  margin-top: 6px;
+  padding-top: 10px;
+}
+[data-ui="palette"] [data-part="themePicker"] {
+  background: var(--surface);
+  width: 160px;
+}
+[data-ui="palette"] h3 { margin-top: 6px; }
+[data-ui="palette"] .appearances { margin-top: 0; }
 [data-page="activity"] [data-part="detail"],
 [data-page="bookmarks"] [data-part="detail"] { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 660px) {
+  .designChanges .actions:last-child {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 420px) {
+  .designChanges .actions:last-child { grid-template-columns: 1fr; }
+}
 
 @media (max-width: 600px) {
   [data-ui="pageContent"] [data-part="group"] { padding: 16px; }

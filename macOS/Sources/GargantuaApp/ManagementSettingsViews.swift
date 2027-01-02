@@ -84,7 +84,22 @@ struct WorkspaceSettingsView: View {
                     }
                 }
             }
+        }
+        .task { await model.refreshProfileIntegrations() }
+        .onChange(of: model.activeProfileID) { _, _ in
+            Task { await model.refreshProfileIntegrations() }
+        }
+    }
+}
 
+struct WorkspaceEditorSettingsView: View {
+    @EnvironmentObject private var model: BrowserAppModel
+
+    var body: some View {
+        SettingsPage(
+            title: InternalSettingsPage.editor.title,
+            description: "このアプリの起動中、すべてのプロフィールで同じ実行ファイルを使います。"
+        ) {
             SettingsSurface {
                 SettingsSectionHeader(
                     title: "OpenVSCode Server",
@@ -110,10 +125,6 @@ struct WorkspaceSettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        }
-        .task { await model.refreshProfileIntegrations() }
-        .onChange(of: model.activeProfileID) { _, _ in
-            Task { await model.refreshProfileIntegrations() }
         }
     }
 }
@@ -189,16 +200,15 @@ private struct WorkspaceGrantRow: View {
     }
 }
 
-struct ExtensionSettingsView: View {
+struct ExtensionPackageSettingsView: View {
     @EnvironmentObject private var model: BrowserAppModel
     @State private var format: ExtensionFormat = .gargantua
     @State private var identifier = ""
 
     var body: some View {
         SettingsPage(
-            title: "拡張機能",
-            description: "拡張機能の取り込みと、プロフィールごとの有効化・権限を管理します。",
-            profileScoped: true
+            title: InternalSettingsPage.packages.title,
+            description: "すべてのプロフィールで利用できるパッケージを管理します。"
         ) {
             SettingsSurface {
                 SettingsSectionHeader(
@@ -213,7 +223,6 @@ struct ExtensionSettingsView: View {
                     .init(title: "パッケージ", systemImage: "shippingbox"),
                     .init(title: "Manifest検証", systemImage: "checkmark.shield"),
                     .init(title: "共通管理領域", systemImage: "externaldrive"),
-                    .init(title: "プロフィールへ追加", systemImage: "person.badge.plus"),
                 ])
 
                 HStack(alignment: .bottom, spacing: 10) {
@@ -249,7 +258,7 @@ struct ExtensionSettingsView: View {
                     )
                 }
 
-                Text("manifestの権限は要求として表示され、現在のプロフィールへ自動付与されません。取り込んだパッケージは管理領域へ検証付きでコピーされます。")
+                Text("取り込み後、使いたいプロフィールの「拡張機能」で追加してください。権限は自動で付与されません。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -257,8 +266,66 @@ struct ExtensionSettingsView: View {
 
             SettingsSurface {
                 SettingsSectionHeader(
-                    title: "共通拡張機能マネージャ",
-                    description: "共通パッケージと、このプロフィールの有効化・権限",
+                    title: "取り込み済みのパッケージ",
+                    description: "アンインストールすると、すべてのプロフィールから削除されます。",
+                    systemImage: "puzzlepiece.extension"
+                )
+                if model.managedExtensions.isEmpty {
+                    Text("取り込み済みのパッケージはありません")
+                }
+                ForEach(model.managedExtensions, id: \.installation.manifest.id) { item in
+                    SettingsDivider()
+                    ExtensionPackageRow(item: item)
+                }
+            }
+        }
+        .task { await model.refreshProfileIntegrations() }
+    }
+}
+
+private struct ExtensionPackageRow: View {
+    @EnvironmentObject private var model: BrowserAppModel
+    let item: ManagedExtension
+    @State private var confirmGlobalUninstall = false
+
+    var body: some View {
+        let manifest = item.installation.manifest
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(manifest.name).font(.headline)
+                Text("\(manifest.id.rawValue) · \(manifest.version) · \(ExtensionLabels.formatLabel(manifest.format))")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("アンインストール…", role: .destructive) { confirmGlobalUninstall = true }
+        }
+        .confirmationDialog(
+            "「\(manifest.name)」をすべてのプロフィールから削除しますか？",
+            isPresented: $confirmGlobalUninstall,
+            titleVisibility: .visible
+        ) {
+            Button("完全にアンインストール", role: .destructive) {
+                Task { await model.uninstallExtensionGlobally(manifest.id) }
+            }
+            Button("キャンセル", role: .cancel) {}
+        }
+    }
+}
+
+struct ExtensionSettingsView: View {
+    @EnvironmentObject private var model: BrowserAppModel
+
+    var body: some View {
+        SettingsPage(
+            title: "拡張機能",
+            description: "このプロフィールで使う拡張機能と権限を管理します。",
+            profileScoped: true
+        ) {
+            SettingsSurface {
+                SettingsSectionHeader(
+                    title: "利用できる拡張機能",
+                    description: "使いたい拡張機能をこのプロフィールに追加できます。",
                     systemImage: "puzzlepiece.extension"
                 ) {
                     SettingsTag("\(model.managedExtensions.count) 件")
@@ -269,7 +336,7 @@ struct ExtensionSettingsView: View {
                 if model.managedExtensions.isEmpty {
                     SettingsEmptyState(
                         title: "インストール済みの拡張機能はありません",
-                        description: "パッケージを取り込むと、互換性とプロフィール別権限がここに表示されます。",
+                        description: "グローバル設定の「拡張機能パッケージ」で取り込んでください。",
                         systemImage: "puzzlepiece.extension"
                     )
                 } else {
@@ -295,7 +362,6 @@ private struct ExtensionManagementRow: View {
     let item: ManagedExtension
     let profileID: ProfileID?
     @State private var selectedEngine: RenderingEngineID
-    @State private var confirmGlobalUninstall = false
 
     init(item: ManagedExtension, profileID: ProfileID?) {
         self.item = item
@@ -389,37 +455,13 @@ private struct ExtensionManagementRow: View {
                         ))
                     }
                 }
-                HStack {
-                    Button("プロフィールから削除", role: .destructive) {
-                        Task { await model.removeExtensionFromActiveProfile(manifest.id) }
-                    }
-                    Spacer()
-                    Button("すべてからアンインストール…", role: .destructive) {
-                        confirmGlobalUninstall = true
-                    }
-                }
-            } else {
-                HStack {
-                    Spacer()
-                    Button("すべてからアンインストール…", role: .destructive) {
-                        confirmGlobalUninstall = true
-                    }
+                Button("プロフィールから削除", role: .destructive) {
+                    Task { await model.removeExtensionFromActiveProfile(manifest.id) }
                 }
             }
         }
         .padding(.vertical, 6)
-        .confirmationDialog(
-            "「\(manifest.name)」をすべてのプロフィールから削除しますか？",
-            isPresented: $confirmGlobalUninstall,
-            titleVisibility: .visible
-        ) {
-            Button("完全にアンインストール", role: .destructive) {
-                Task { await model.uninstallExtensionGlobally(manifest.id) }
-            }
-            Button("キャンセル", role: .cancel) {}
-        }
     }
-
 }
 
 enum ExtensionLabels {

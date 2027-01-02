@@ -23,6 +23,7 @@
     agent: 'M12 2q0 10 10 10-10 0-10 10 0-10-10-10Q12 12 12 2ZM19 1v6m-3-3h6',
     directory: 'M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 9h18',
     profile: 'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0',
+    privateBrowsing: 'M7 10V7a5 5 0 0 1 10 0v3M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM12 14v3',
     settings: 'M4 6h8m5 0h3M4 12h2m5 0h9M4 18h8m5 0h3M12 4h5v4h-5zM6 10h5v4H6zM12 16h5v4h-5z',
     browser: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM2 12h20M12 2q-8 10 0 20 8-10 0-20Z',
     send: 'M21 3 3 10l8 3 3 8zM11 13 21 3',
@@ -832,6 +833,27 @@
   const systemDark = matchMedia('(prefers-color-scheme: dark)');
   const appearances = {system:'システム', dark:'ナイトモード', light:'ライトモード'};
 
+  // Each preset uses the same six values as the palette action: accent,
+  // surface and text for light, then dark. Keep the former theme's primary
+  // and secondary colors as accents against readable, tinted neutrals.
+  const paletteThemes = [
+    ['gargantua','ガルガンチュア','#8b441b #faf9f7 #33302f #efbf94 #07080b #dcdbdd'],
+    ['graphite','グラファイト','#505154 #f8f8f9 #303134 #a8c5f4 #101114 #dedfe2'],
+    ['blue','ブルー','#2d568e #f5f8fc #233044 #afcbfa #0c1320 #dce5f4'],
+    ['slate','スレート','#465570 #f6f7fa #2c3444 #b7c6e3 #111620 #dfe4ed'],
+    ['steel','スチール','#435759 #f5f8f8 #293536 #c0d3d5 #101718 #dce5e6'],
+    ['teal','ティール','#00665c #f2f9f8 #203633 #78d5ce #091a19 #d7eae7'],
+    ['forest','フォレスト','#225a1c #f5f9f3 #253720 #a7da96 #0e190d #dcead7'],
+    ['sage','セージ','#475643 #f7f8f4 #30372c #c4d0bb #141912 #e0e7dc'],
+    ['gold','ゴールド','#655600 #fbf9f0 #39341d #e8d36b #1b180b #ede7d1'],
+    ['orange','オレンジ','#894300 #fff7f0 #402d21 #ffb482 #20140d #f2e2d6'],
+    ['sand','サンド','#684b3d #faf7f4 #392f2b #dfc0af #1b1512 #ebe1dc'],
+    ['berry','ベリー','#87344c #fdf5f7 #402732 #f5a9bc #1f1016 #f2dce3'],
+    ['rose','ローズ','#684f53 #fbf6f7 #392e30 #ddbfc5 #1b1316 #ebdfe2'],
+    ['plum','プラム','#713873 #fbf5fb #3b293c #eaa6e8 #1c101d #eddcef'],
+    ['violet','バイオレット','#584188 #f8f6fc #322a42 #c8aefa #161022 #e6dff4'],
+  ];
+
   function syncAppearance() {
     const preference = state.appearance || 'system';
     const theme = preference === 'system' ? (systemDark.matches ? 'dark' : 'light') : preference;
@@ -841,8 +863,6 @@
       for (const choice of root.querySelectorAll('button[data-appearance]')) {
         choice.setAttribute('aria-pressed', String(choice.dataset.appearance === preference));
       }
-      const status = root.querySelector('[data-part="currentTheme"]');
-      if (status) status.textContent = preference === 'system' ? '現在は' + appearances[theme] : '';
     }
   }
 
@@ -851,6 +871,17 @@
   function paletteEditor(data, heading, control) {
     const panel = parts.get('palette');
     if (!panel || panel.childElementCount) return;
+    const header = element('div','themeSelection');
+    const title = heading('palette','テーマ');
+    title.id = 'themeTitle';
+    const picker = part('themePicker',element('select'));
+    picker.setAttribute('aria-labelledby',title.id);
+    for (const [id,name] of paletteThemes) picker.append(new Option(name,id));
+    picker.append(new Option('カスタム','custom'));
+    header.append(title,picker);
+
+    const modeTitle = element('h3','','表示モード');
+    modeTitle.id = 'appearanceTitle';
     const choices = group(Object.entries(appearances).map(([name,title]) => {
       const choice = button(title, name, () => send('appearance',{id:name}), 'secondary');
       choice.dataset.appearance = name;
@@ -858,14 +889,10 @@
     }));
     choices.classList.add('appearances');
     choices.setAttribute('role', 'group');
-    choices.setAttribute('aria-label', '表示モード');
-    const status = part('currentTheme', element('span'));
-    status.setAttribute('role','status');
-    const header = heading('palette','配色');
-    header.append(status);
+    choices.setAttribute('aria-labelledby',modeTitle.id);
+
     const sets = element('div','colorSets');
     const inputs = [];
-    let edited = view.edited || '';
     for (const theme of ['light','dark']) {
       html.dataset.theme = theme;
       const colors = paletteColors();
@@ -880,8 +907,6 @@
         input.type = 'color';
         input.setAttribute('aria-label', appearances[theme] + 'の' + title);
         if (colors[name]) input.value = '#' + colors[name].map(v => v.toString(16).padStart(2,'0')).join('');
-        rememberField(input,theme + name);
-        input.addEventListener('input', () => { view.edited = edited = theme; });
         label.append(input, title);
         inputs.push(input);
         swatches.append(label);
@@ -889,9 +914,38 @@
       set.append(legend,swatches);
       sets.append(set);
     }
+
+    // A draft belongs to one tab and design revision. After apply/import,
+    // identify the preset from the actual CSS, without a second saved preference.
+    const read = () => inputs.map(input => input.value).join(' ');
+    const match = value => paletteThemes.find(([,,colors]) => colors === value)?.[0] || 'custom';
+    const initial = read();
+    if (view.paletteDraft?.version !== state.version || view.paletteDraft?.initial !== initial) {
+      view.paletteDraft = {version:state.version, initial, value:initial, theme:match(initial), edited:''};
+    }
+    const draft = view.paletteDraft;
+    function showColors() {
+      const colors = draft.value.split(' ');
+      inputs.forEach((input,i) => { input.value = colors[i]; });
+      picker.value = draft.theme;
+    }
+    showColors();
+    picker.addEventListener('change', () => {
+      if (draft.theme === 'custom') draft.custom = draft.value;
+      draft.theme = picker.value;
+      draft.value = paletteThemes.find(([id]) => id === picker.value)?.[2] || draft.custom || draft.value;
+      draft.edited = '';
+      showColors();
+    });
+    sets.addEventListener('input', event => {
+      draft.edited = event.target.closest('fieldset').dataset.palette;
+      draft.value = read();
+      draft.theme = match(draft.value);
+      picker.value = draft.theme;
+    });
     const confirm = button('色を確認', '', () => send('palette',
-      {id:edited, value:inputs.map(input => input.value).join(' ')}), 'primary');
-    fill('palette', header, choices, sets, group([confirm,
+      {id:draft.edited, value:draft.value}), 'primary');
+    fill('palette', header, modeTitle, choices, element('h3','','配色'), sets, group([confirm,
       ...(data.hasColors ? [control('配色の上書きを解除','clearPalette','recovery')] : [])]));
     syncAppearance();
   }
@@ -900,7 +954,7 @@
   // never become markup. The host binds each control to the displayed revision.
   const pageSlots = ['pageNavigation','pageTitle','pageSummary','pageFilter','pageContent'];
   const designSlots = ['palette','designs','recovery'];
-  const globalSettings = new Set(['routing','files','sync','providers','automation']);
+  const globalSettings = new Set(['profiles','packages','routing','files','sync','providers','editor','automation']);
   let currentPage;
 
   function scopeOf(page) {
@@ -921,7 +975,7 @@
     for (const slot of ['profile','preferences','sections',...pageSlots]) {
       if (parts.has(slot)) continue;
       const node = build({tag:'div',slot,children:[]});
-      if (slot === 'pageContent') parts.get('recovery').after(node);
+      if (slot === 'pageContent') parts.get('pageFilter').after(node);
       else if (slot === 'profile' && parts.has('preferences')) parts.get('preferences').before(node);
       else parts.get('palette').before(node);
     }
@@ -937,14 +991,16 @@
   // overview and the page switcher, irrespective of host order or language.
   const settingsCategories = [
     ['general','一般',[
-      ['profile','profile','名前・プロフィールの切り替えと作成'],
-      ['design','palette','配色・デザインの編集と復元'],
+      ['profile','profile','名前の変更とプロフィール ID の確認'],
+      ['profiles','profile','切り替え・追加・削除・プライベート閲覧'],
+      ['design','palette','テーマ・表示モード・配色・デザインの変更'],
       ['launcher','launcher','新しいタブの表示と保存場所'],
     ]],
     ['browsing','閲覧と権限',[
       ['browser','browser','Web ページの表示に使うエンジン'],
       ['permissions','permissions','サイトとランチャーに許可する操作'],
-      ['extensions','extensions','拡張機能の追加と管理'],
+      ['extensions','extensions','このプロフィールでの利用と権限'],
+      ['packages','extensions','パッケージの取り込みとアンインストール'],
       ['routing','routing','リンクを開くプロフィールの指定'],
     ]],
     ['data','データとファイル',[
@@ -959,6 +1015,7 @@
       ['sync','sync','端末の接続と同期する項目'],
       ['providers','agent','ハーネスの設定とモデルの選択'],
       ['workspace','workspace','フォルダへのアクセス許可'],
+      ['editor','workspace','OpenVSCode Server の実行ファイル'],
       ['automation','automation','ローカル API・CLI・MCP'],
     ]],
   ];
@@ -1018,7 +1075,7 @@
         links.append(link);
       }
       category.append(element('h2','',title),links);
-      if (id === 'general' && data.warning) category.append(element('p','warning',data.warning));
+      if (data.warning && items.some(item => item.id === 'design')) category.append(element('p','warning',data.warning));
       return category;
     });
     for (const [slot,groups] of [['preferences',categories.slice(0,2)],['sections',categories.slice(2)]]) {
@@ -1064,6 +1121,7 @@
     if (c.kind === 'select') {
       control = element('select');
       control.setAttribute('aria-label',c.title);
+      control.title = c.title;
       for (const item of c.options) {
         const option = new Option(item.title,item.id);
         option.disabled = !!item.disabled;
@@ -1135,6 +1193,144 @@
     return part('control', control);
   }
 
+  function profileNameInput(control, value) {
+    const field = part('control',element('input'));
+    field.type = 'text';
+    field.autocomplete = 'off';
+    field.placeholder = control.inputs?.[0].title || control.placeholder;
+    field.setAttribute('aria-label',field.placeholder);
+    field.required = true;
+    field.disabled = !!control.disabled;
+    field.value = value;
+    function validate() {
+      const text = field.value.trim();
+      const tooLong = control.maxCharacters ? [...text].length > control.maxCharacters
+        : new TextEncoder().encode(text).length > 1024;
+      field.setCustomValidity(!text ? 'プロフィール名を入力してください。' : tooLong ? 'プロフィール名を短くしてください。' : '');
+    }
+    field.addEventListener('input',validate);
+    validate();
+    return field;
+  }
+
+  function editableProfileName(item, control, revision) {
+    const title = element('h3','profileName');
+    const edit = element('button','',item.title);
+    edit.type = 'button';
+    edit.title = control.title;
+    edit.disabled = !!control.disabled;
+    edit.setAttribute('aria-label',item.title + ' の名前を変更');
+    title.append(avatar(item.title,item.avatar),edit);
+
+    // Reuse a draft only for the same host action in the same document.
+    const key = revision + '/' + control.id;
+    function begin(previous) {
+      // The display title may contain an ID that is not part of the name.
+      const field = profileNameInput(control,previous?.value ?? control.value);
+      field.dataset.rename = key;
+      field.title = 'Enter で確定、Esc で取消';
+      edit.hidden = true;
+      title.append(field);
+      field.addEventListener('blur',() => {
+        field.remove();
+        edit.hidden = false;
+      },{once:true});
+      field.addEventListener('keydown',event => {
+        if (!event.isTrusted || event.isComposing || composing || event.keyCode === 229) return;
+        if (event.key !== 'Enter' && event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === 'Enter' && !field.reportValidity()) return;
+        const value = field.value.trim();
+        field.blur();
+        edit.focus({preventScroll:true});
+        if (event.key === 'Enter' && value !== control.value) send('setting',{id:control.id,revision,value});
+      });
+      if (previous) {
+        const {selectionStart,selectionEnd} = previous;
+        queueMicrotask(() => {
+          if (!field.isConnected) return;
+          field.focus({preventScroll:true});
+          field.setSelectionRange(selectionStart,selectionEnd);
+        });
+      } else {
+        field.focus();
+        field.select();
+      }
+    }
+    edit.addEventListener('click',event => {
+      if (event.isTrusted && !suppressClick) begin();
+    });
+    if (document.activeElement?.dataset.rename === key) begin(document.activeElement);
+    return title;
+  }
+
+  // The host owns the editor's lifetime. Keep unsaved values in this settings
+  // tab across snapshot updates, without binding them to shifting row indices.
+  function profileEditor(item, revision) {
+    const create = item.controls.find(c => c.kind === 'form' || c.kind === 'text');
+    const cancel = item.controls.find(c => c.kind === 'link');
+    const engine = create.inputs?.[1] || item.controls.find(c => c.kind === 'select');
+    const previous = root.querySelector('[data-profile-row=editor]');
+    const focused = previous?.contains(document.activeElement) ? document.activeElement : null;
+    const selection = focused?.tagName === 'INPUT' && [focused.selectionStart,focused.selectionEnd];
+    const draft = view.profileDraft ??= {name:'',engine:engine.value};
+    const form = part('row',element('form'));
+    form.dataset.profileRow = 'editor';
+    form.setAttribute('aria-label','新しいプロフィール');
+    const info = part('info',element('label'));
+    const badge = element('span','draftAvatar');
+    badge.append(icon('profile'));
+    const name = profileNameInput(create,draft.name);
+    info.append(badge,name);
+    const picker = part('control',element('select'));
+    picker.dataset.control = 'select';
+    picker.disabled = !!create.disabled || !!engine.disabled;
+    picker.title = engine.title;
+    picker.setAttribute('aria-label',engine.title);
+    for (const option of engine.options) picker.append(new Option(option.title,option.id));
+    picker.value = engine.options.some(o => o.id === draft.engine) ? draft.engine : engine.value;
+    picker.addEventListener('change', () => { draft.engine = picker.value; });
+    const submit = part('control',element('button','primary',create.title));
+    submit.type = 'submit';
+    const dismiss = settingControl(cancel,revision);
+    dismiss.title = '追加をキャンセル（Esc）';
+    const validate = () => {
+      draft.name = name.value;
+      submit.disabled = !!create.disabled || !name.value.trim() || !picker.value;
+    };
+    name.addEventListener('input', validate);
+    validate();
+    form.append(info,part('controls',group([picker,submit,dismiss])));
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!event.isTrusted || composing || submit.disabled) return;
+      submit.disabled = true;
+      // The newly appended row should be visible even after a filtered search.
+      view.fields.delete('filter');
+      const value = name.value.trim();
+      const fields = create.inputs ? {fields:[value,picker.value]} : {value};
+      await send('setting',{id:create.id,revision,...fields});
+      if (form.isConnected) validate();
+    });
+    form.addEventListener('keydown', event => {
+      if (event.isTrusted && event.key === 'Escape' && !event.isComposing && !composing && !cancel.disabled) {
+        event.preventDefault();
+        send('setting',{id:cancel.id,revision});
+      }
+    });
+    if (!previous || focused) queueMicrotask(() => {
+      if (!form.isConnected) return;
+      if (focused?.tagName === 'SELECT') picker.focus();
+      else if (focused?.tagName === 'BUTTON') (focused.type === 'submit' ? submit : dismiss).focus();
+      else {
+        name.focus();
+        if (selection) name.setSelectionRange(...selection);
+      }
+    });
+    return form;
+  }
+
   // Geometry comes from the same read-only schema layout as the host.
   function settingsDiagram(item, revision) {
     const d = item.diagram;
@@ -1201,16 +1397,40 @@
       if (g.title) panel.append(heading(g.icon || 'settings',g.title));
       if (g.detail) panel.append(part('description',element('p','',g.detail)));
       for (const item of g.items || []) {
+        const profileFooter = g.id === 'profiles' && item.controls.some(c => c.kind === 'link');
+        if (profileFooter && item.controls.length > 1) {
+          panel.append(profileEditor(item,prefs.revision));
+          continue;
+        }
+        const rename = g.id === 'profiles' && item.controls.find(c => c.kind === 'text');
         const row = part('row',element('div'));
         if (item.current) row.setAttribute('aria-current','true');
         const info = part('info',element('div'));
-        if (item.title) info.append(part('title',item.avatar
+        if (rename) info.append(part('title',editableProfileName(item,rename,prefs.revision)));
+        else if (item.title) info.append(part('title',item.avatar
           ? profileLabel('h3',item.title,item.avatar) : element('h3','',item.title)));
         if (item.detail) info.append(part('detail',element('p','',item.detail)));
         if (info.childElementCount) row.append(info);
         if (item.diagram) row.append(settingsDiagram(item,prefs.revision));
-        else if (item.controls?.length) row.append(part('controls',group(
-          item.controls.map(control => settingControl(control,prefs.revision)))));
+        else if (item.controls?.length) {
+          const controls = item.controls.filter(c => c !== rename).map(control => settingControl(control,prefs.revision));
+          if (profileFooter) {
+            row.dataset.profileRow = 'add';
+            controls[0].prepend(icon('newTab'));
+            if (view.profileDraft) {
+              view.profileDraft = null;
+              requestAnimationFrame(() => controls[0].focus());
+            }
+          } else if (g.id === 'profiles') {
+            row.dataset.profileRow = 'entry';
+            row.setAttribute('role','group');
+            row.setAttribute('aria-label',[item.title,item.detail].filter(Boolean).join(' '));
+            for (const control of controls) {
+              if (['danger','secure'].includes(control.dataset.control)) control.setAttribute('aria-haspopup','dialog');
+            }
+          }
+          row.append(part('controls',group(controls)));
+        }
         panel.append(row);
       }
       return panel;
@@ -1232,7 +1452,10 @@
       for (const panel of panels) {
         const matches = panel.querySelector('h2')?.textContent.toLocaleLowerCase().includes(term);
         const rows = panel.querySelectorAll('[data-part=row]');
-        for (const row of rows) row.hidden = !!term && !matches && !row.textContent.toLocaleLowerCase().includes(term);
+        for (const row of rows) {
+          if (row.dataset.profileRow === 'add' || row.dataset.profileRow === 'editor') continue;
+          row.hidden = !!term && !matches && !row.textContent.toLocaleLowerCase().includes(term);
+        }
         panel.hidden = !!term && !matches && !Array.from(rows).some(row => !row.hidden);
       }
       missing.hidden = panels.some(panel => !panel.hidden);
@@ -1265,7 +1488,9 @@
     if (view.page !== currentPage) {
       view.page = currentPage;
       view.fields.clear();
-      view.edited = '';
+      view.profileDraft = null;
+      view.paletteDraft = null;
+      parts.get('palette').replaceChildren();
     }
     const changed = previousPage !== currentPage;
     if (changed) parts.get('pageFilter').replaceChildren();
@@ -1302,14 +1527,13 @@
     const control = (label, kind, symbol, primary = false) =>
       button(label, symbol, () => send(kind),primary ? 'primary' : 'secondary');
     paletteEditor(data, heading, control);
-    const design = [heading('designs','デザインの編集'),element('p','','編集用フォルダの HTML と CSS で、タブの配置や各画面の見た目を変更できます。')];
+    const design = [heading('designs','デザインの変更'),element('p','','編集用フォルダの HTML と CSS で、タブの配置や各画面の見た目を変更できます。')];
     if (data.warning) design.push(element('p','warning',data.warning));
     if (data.pending) design.push(group([control('適用待ちの変更を確認','review','designs',true)]));
     design.push(group([control('編集用フォルダ','draft','directory'),control('プレビュー','preview','designs'),
-      control('読み込む','import','import'),control('書き出す','export','export')]));
+      control('デザインを読み込む','import','import'),control('書き出す','export','export')]));
     fill('designs', ...design);
-    fill('recovery',heading('recovery','デザインの復元'),element('p','','表示が崩れたときは、アプリの「デザイン」メニューからも標準に戻せます。'),
-      group([control('直前のデザインを確認','rollback','recovery'),control('標準に戻す','reset','')]));
+    fill('recovery',group([control('直前のデザインを確認','rollback','recovery'),control('標準に戻す','reset','reload')]));
   }
 
   function review() {

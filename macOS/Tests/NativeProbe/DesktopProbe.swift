@@ -2,6 +2,8 @@ import AppKit
 import Foundation
 import GargantuaCore
 import GargantuaEngine
+import GargantuaExtensions
+import GargantuaSync
 import SwiftUI
 import WebKit
 
@@ -35,7 +37,7 @@ struct DesktopProbe {
             DesktopUI.instance?.window?.performClose(nil)
         }
         guard let code = DesktopUI.runIfAvailable(hidden: true), code == 0, result == 0 else { exit(1) }
-        print("PASS: Tauri, AppKit buttons, default and custom HTML/CSS, WebKit, CEF, tab favicons and fallback, role isolation, system/light/dark, launcher, dual palettes, folder tab, agent, inline settings navigation and tab order")
+        print("PASS: Tauri, AppKit buttons, default and custom HTML/CSS, WebKit, CEF, tab favicons and fallback, role isolation, system/light/dark, launcher, dual palettes, folder tab, agent, inline settings navigation, tab order, inline profile creation and renaming, engine choices, profile deletion and selection")
     }
 
     static func wait(_ label: String, _ condition: () async throws -> Bool) async throws {
@@ -190,10 +192,11 @@ struct DesktopProbe {
     static func verifyCustomDesigns(_ settings: WKWebView, in window: NSWindow, root: String) async throws {
         let profile = try await settings.callAsyncJavaScript("""
             const {data} = await window.__TAURI__.core.invoke('present');
-            const design = document.querySelector('[data-ui=designs]');
+            const design = document.querySelector('[data-ui=designs]').closest('section');
             const buttons = Array.from(design.querySelectorAll('button'), b => b.title);
             if ('arrangement' in data || design.querySelector('[aria-pressed]') ||
-                buttons.join() !== '編集用フォルダ,プレビュー,読み込む,書き出す') return null;
+                design.querySelector('h2')?.textContent !== 'デザインの変更' ||
+                buttons.join() !== '編集用フォルダ,プレビュー,デザインを読み込む,書き出す,直前のデザインを確認,標準に戻す') return null;
             return data.profile;
             """, arguments: [:], in: nil, contentWorld: .page)
         guard let id = profile as? String, UUID(uuidString: id) != nil,
@@ -418,7 +421,9 @@ struct DesktopProbe {
             try await settings.evaluateJavaScript("""
                 document.documentElement.dataset.page === 'design' &&
                 ['palette','designs','recovery'].every(id => document.querySelector('[data-ui=' + id + ']')?.clientWidth > 0) &&
-                document.querySelector('[data-group=theme]')?.clientWidth > 0 &&
+                document.querySelector('[data-ui=palette] [data-part=themePicker]')?.clientWidth > 0 &&
+                !document.querySelector('[data-group=theme]') &&
+                document.querySelector('[data-ui=pageContent]').hidden &&
                 document.querySelector('[data-ui=sections]').hidden
                 """) as? Bool == true
         }
@@ -430,12 +435,42 @@ struct DesktopProbe {
         _ = try await launcher?.evaluateJavaScript("document.querySelector('#search-input').value = 'unsubmitted'")
         try await openDesign(settings)
 
-        let initial = try await settings.evaluateJavaScript("""
-            document.documentElement.dataset.appearance === 'system' &&
-            document.querySelectorAll('[data-ui=palette] input[type=color]').length === 6 &&
-            document.querySelector('[data-appearance=system][aria-pressed=true]') !== null
-            """)
-        guard initial as? Bool == true else { throw Failure("System default or color controls missing") }
+        let presets = BrowserThemePalette.presets.map { [$0.id, $0.name, $0.colors[0], $0.colors[1]] }
+        let initial = try await settings.callAsyncJavaScript("""
+            const panel = document.querySelector('[data-ui=palette]');
+            const picker = panel.querySelector('[data-part=themePicker]');
+            const modes = panel.querySelector('[role=group]');
+            const inputs = Array.from(panel.querySelectorAll('input[type=color]'));
+            if (Array.from(panel.querySelectorAll('h2,h3'), h => h.textContent).join() !== 'テーマ,表示モード,配色' ||
+                picker.getBoundingClientRect().bottom > modes.getBoundingClientRect().top ||
+                modes.getBoundingClientRect().bottom > inputs[0].getBoundingClientRect().top ||
+                panel.querySelector('[data-part=currentTheme]') || panel.textContent.includes('現在は')) return false;
+            const values = () => inputs.map(input => input.value).join(' ');
+            const select = id => {
+                picker.value = id;
+                picker.dispatchEvent(new Event('change'));
+            };
+            const original = values();
+            if (document.documentElement.dataset.appearance !== 'system' ||
+                !document.querySelector('[data-appearance=system][aria-pressed=true]') ||
+                picker.value !== 'gargantua' || picker.selectedOptions[0].text !== 'ガルガンチュア' ||
+                picker.options.length !== presets.length + 1 ||
+                original !== '#8b441b #faf9f7 #33302f #efbf94 #07080b #dcdbdd') return false;
+            for (const [id, name, light, dark] of presets) {
+                select(id);
+                if (picker.selectedOptions[0]?.text !== name ||
+                    inputs[0].value !== light.toLowerCase() || inputs[3].value !== dark.toLowerCase()) return false;
+            }
+            inputs[2].value = '#123456';
+            inputs[2].dispatchEvent(new Event('input', {bubbles:true}));
+            if (picker.value !== 'custom') return false;
+            select('blue');
+            select('custom');
+            if (inputs[2].value !== '#123456') return false;
+            select('gargantua');
+            return values() === original;
+            """, arguments: ["presets": presets], in: nil, contentWorld: .page)
+        guard initial as? Bool == true else { throw Failure("System default, palette presets or custom colors") }
         let oldAppearance = NSApp.appearance
         defer { NSApp.appearance = oldAppearance }
         for (mode, systemDark, expected) in [
@@ -518,6 +553,7 @@ struct DesktopProbe {
             try await dark.evaluateJavaScript("""
                 document.documentElement.dataset.page === 'design' &&
                 document.querySelector('[data-ui=palette]')?.clientWidth > 0 &&
+                document.querySelector('[data-part=themePicker]')?.value === 'custom' &&
                 getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#99eedd' &&
                 document.querySelector('[data-palette=light] input')?.value === '#553388' &&
                 document.querySelector('[data-palette=dark] input')?.value === '#99eedd'
@@ -557,7 +593,9 @@ struct DesktopProbe {
             [.profile, .design, .launcher], [.browser, .permissions, .extensions],
             [.bookmarks, .activity, .database], [.workspace]
         ]
-        let global: [[InternalSettingsPage]] = [[.routing], [.files], [.sync, .providers, .automation]]
+        let global: [[InternalSettingsPage]] = [
+            [.profiles], [.packages, .routing], [.files], [.sync, .providers, .editor, .automation]
+        ]
         func isGlobal(_ page: InternalSettingsPage) -> Bool { global.joined().contains(page) }
         guard Set((profile + global).joined()) == Set(InternalSettingsPage.allCases),
               try await invoke(settings, "settings_action", ["kind": "preview"]) != "ok",
@@ -581,6 +619,32 @@ struct DesktopProbe {
                     const {data} = await window.__TAURI__.core.invoke('present');
                     const prefs = data.preferences;
                     const back = document.querySelector('[data-ui=pageNavigation] button');
+                    const groups = prefs.groups.map(g => g.id).filter(id => id !== 'status');
+                    const controls = prefs.groups.flatMap(g => g.items || []).flatMap(i => i.controls || []);
+                    if (page === 'profile' && (groups.join() !== 'identity' ||
+                        controls.some(c => c.kind === 'danger' || c.title === 'プライベートで開く'))) return false;
+                    if (page === 'profiles') {
+                        const list = prefs.groups.find(g => g.id === 'profiles');
+                        const privateCard = prefs.groups.find(g => g.id === 'privateBrowsing');
+                        if (groups.join() !== 'profiles,privateBrowsing' ||
+                            list.title !== 'プロフィール一覧' || privateCard.title !== 'プライベート閲覧' ||
+                            privateCard.items[0].controls[0].title !== 'プライベートで開く' ||
+                            list.items.filter(row => row.controls.some(c => c.title === '開く' && c.disabled)).length !== 1 ||
+                            list.items.at(-1).controls[0].title !== 'プロフィールを追加' ||
+                            list.items.slice(0,-1).some(row => row.controls.map(c => c.title).join() !== 'プロフィール名を変更,閲覧エンジン,開く,削除' ||
+                                row.controls[0].kind !== 'text' || row.controls[1].kind !== 'select' || row.detail ||
+                                row.controls[3].kind !== 'secure' || row.controls[3].disabled)) return false;
+                    }
+                    if (page === 'workspace' && controls.some(c => c.title === '実行ファイルを選択…')) return false;
+                    if (page === 'editor' && (groups.join() !== 'workspaceEditor' ||
+                        !controls.some(c => c.title === '実行ファイルを選択…' && c.kind === 'secure'))) return false;
+                    if (page === 'extensions' && (groups.includes('installation') ||
+                        !controls.some(c => c.title === 'プロフィールに追加') ||
+                        controls.some(c => c.title === 'アンインストール'))) return false;
+                    if (page === 'packages' && (groups.join() !== 'installation,packages' ||
+                        !controls.some(c => c.title === 'アンインストール' && c.confirm) ||
+                        controls.some(c => c.title === 'プロフィールに追加') ||
+                        !controls.some(c => c.kind === 'form'))) return false;
                     return document.documentElement.dataset.page === page && prefs.page === page &&
                       document.querySelector('[data-ui=pageTitle] h1')?.textContent === title &&
                       document.querySelector('[data-ui=sections]').hidden && back?.clientWidth > 0 &&
@@ -589,8 +653,10 @@ struct DesktopProbe {
                       (!!document.querySelector('[data-ui=pageSummary] [data-part=avatar]') === (scope === 'profile' && !!prefs.profileLabel)) &&
                       document.querySelector('[data-ui=palette]').hidden === (page !== 'design') &&
                       Array.from(document.querySelectorAll('[data-part=pagePicker] optgroup option'), o => o.value).join() === options.join() &&
-                      document.querySelector('[data-ui=pageContent] [data-part=group]')?.clientWidth > 0 &&
-                      prefs.groups.some(g => g.items?.length) && !!prefs.revision;
+                      !!prefs.revision && (page === 'design'
+                        ? !prefs.groups.length && document.querySelector('[data-part=themePicker]')?.clientWidth > 0
+                        : document.querySelector('[data-ui=pageContent] [data-part=group]')?.clientWidth > 0 &&
+                          prefs.groups.some(g => g.items?.length));
                     """, arguments: ["page": page.rawValue, "title": page.title, "options": options,
                                      "scope": shared ? "global" : "profile"], in: nil, contentWorld: .page) as? Bool == true
                 else { return false }
@@ -675,15 +741,19 @@ struct DesktopProbe {
         guard try await invoke(shell, "shell_action", ["kind": "profile"]) == "ok" else {
             throw Failure("Cannot open profile settings from controls")
         }
-        try await atPage(.profile)
+        try await atPage(.profiles)
         try await wait("profile controls in the settings tab") {
             try await settings.evaluateJavaScript("""
-                document.querySelector('[data-group=profiles] form select')?.options.length > 0 &&
+                document.querySelector('[data-profile-row=entry] select')?.options.length > 0 &&
+                document.querySelector('[data-profile-row=entry] [data-part=title] button')?.title === 'プロフィール名を変更' &&
+                !document.querySelector('[data-profile-row=entry] [data-part=detail]') &&
+                document.querySelector('[data-profile-row=add] button')?.innerText === 'プロフィールを追加' &&
+                !document.querySelector('[data-profile-row=editor]') &&
                 document.querySelector('[data-group=profiles] [data-part=avatar]')?.textContent === 'D'
                 """) as? Bool == true
         }
         try await pressOverview()
-        try await atHome()
+        try await atHome(after: .profiles)
         for page in InternalSettingsPage.allCases.filter({ $0 != .routing }) + [.routing] {
             guard try await invoke(settings, "settings_action", ["kind": "section", "id": page.rawValue]) == "ok" else {
                 throw Failure("Cannot open \(page)")
@@ -711,7 +781,7 @@ struct DesktopProbe {
                 }
             }
             if page == .bookmarks { try await editBookmark() }
-            if page == .bookmarks || page == .permissions || page == .database || page == .design {
+            if [.bookmarks, .permissions, .database, .design, .profiles, .packages].contains(page) {
                 let size = parent.bounds.size
                 window.setContentSize(NSSize(width: 722, height: 490))
                 try await wait("narrow management view") {
@@ -722,7 +792,7 @@ struct DesktopProbe {
                         """) as? Bool == true
                 }
                 try await pressOverview()
-                try await atHome()
+                try await atHome(after: page)
                 // Model a different AppKit title-bar inset before the next layout.
                 // The shared toolbar must still center and expose all three buttons.
                 for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -823,6 +893,15 @@ struct DesktopProbe {
         guard try await invoke(settings, "shell_action", ["kind": "newTab"]) != "ok" else {
             throw Failure("Settings acquired shell capability")
         }
+        // Exercise package and profile actions with one unassigned package in the probe's isolated home.
+        guard let runtime = model.runtime else { throw Failure("Missing settings runtime") }
+        let package = URL(fileURLWithPath: root).appendingPathComponent("ProbeExtension", isDirectory: true)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: false)
+        try Data("export {};".utf8).write(to: package.appendingPathComponent("main.js"))
+        try await runtime.installExtension(manifest: GargantuaExtensionManifest(
+            id: ExtensionID(rawValue: "org.example.probe"), name: "Probe", version: "1.0.0",
+            format: .gargantua, entryPoint: "main.js", supportedEngines: [.webkit], requestedPermissions: []
+        ), from: package)
         try await verifyManagement(settings, shell: shell, in: window, model: model)
         try await openDesign(settings)
         try await verifyPreview(settings, in: window)
@@ -1049,6 +1128,173 @@ struct DesktopProbe {
             throw Failure("Private settings scope")
         }
         try await wait("private settings closed") { !model.isSettingsTabSelected }
+        try await verifyProfileDeletion(model, window: window)
+    }
+
+    static func verifyProfileEditor(_ model: BrowserAppModel, window: NSWindow, owner: BrowserProfile) async throws {
+        guard let dashboard = model.selectedTabID, let session = model.selectedSession?.sessionID else {
+            throw Failure("Missing profile dashboard session")
+        }
+        await model.openSettingsTab(page: .profiles)
+        let settings = try await view("settings", window)
+        let tab = model.selectedTabID
+        let before = Set(model.profiles.map(\.id))
+        func action(_ title: String, row: String = "", value: String = "", fields: [String] = []) async throws {
+            try await wait("profile list " + title) {
+                try await settings.callAsyncJavaScript("""
+                    const invoke = window.__TAURI__.core.invoke;
+                    const {epoch,data} = await invoke('present');
+                    const prefs = data.preferences;
+                    const item = prefs.groups.find(g => g.id === 'profiles')?.items.find(i => i.title === row);
+                    const c = item?.controls.find(c => c.title === title);
+                    if (!c || c.disabled) return false;
+                    await invoke('settings_action',{action:{kind:'setting',epoch,revision:prefs.revision,id:c.id,value,fields}});
+                    return true;
+                    """, arguments: ["title":title,"row":row,"value":value,"fields":fields],
+                    in: nil, contentWorld: .page) as? Bool == true
+            }
+        }
+        let shell = try await view("shell", window)
+        try await action("プロフィール名を変更", row: owner.name, value: "  作業用  ")
+        try await wait("active profile renamed in header") {
+            try await shell.evaluateJavaScript("document.querySelector('[data-ui=profile] button')?.title === '作業用'") as? Bool == true &&
+                model.activeProfile?.name == "作業用" && model.selectedTabID == tab
+        }
+        try await action("プロフィール名を変更", row: "作業用", value: owner.name)
+        try await action("閲覧エンジン", row: owner.name, value: RenderingEngineID.chromium.rawValue)
+        try await wait("active profile engine updated") { model.activeProfile?.preferredEngine == .chromium }
+        guard model.session(for: dashboard)?.sessionID == session, model.selectedTabID == tab else {
+            throw Failure("Default engine change replaced an existing tab")
+        }
+        for cancel in [true, false] {
+            try await action("プロフィールを追加")
+            try await wait("blank aligned profile editor") {
+                try await settings.evaluateJavaScript("""
+                    (() => {
+                      const form = document.querySelector('[data-profile-row=editor]');
+                      const saved = document.querySelector('[data-profile-row=entry] button:disabled')?.closest('[data-profile-row]');
+                      if (!form || !saved || form.querySelector('input').value || !form.querySelector('[type=submit]').disabled) return false;
+                      const columns = row => [...row.querySelectorAll('[data-part=controls] > *')].map(c => c.getBoundingClientRect().left);
+                      return form.querySelector('select').value === saved.querySelector('select').value &&
+                        columns(form).every((left,i) => Math.abs(left - columns(saved)[i]) < 1);
+                    })()
+                    """) as? Bool == true
+            }
+            if cancel {
+                try await action("取消")
+                try await wait("profile draft canceled") {
+                    try await settings.evaluateJavaScript("!!document.querySelector('[data-profile-row=add]')") as? Bool == true
+                }
+                guard Set(model.profiles.map(\.id)) == before else { throw Failure("Cancellation created a profile") }
+            }
+        }
+        try await action("確定", fields: [owner.name, RenderingEngineID.chromium.rawValue])
+        try await wait("new profile appended in place") {
+            try await settings.evaluateJavaScript("!!document.querySelector('[data-profile-row=add]')") as? Bool == true &&
+                model.profiles.count == before.count + 1
+        }
+        guard let added = model.profiles.last, !before.contains(added.id), added.preferredEngine == .chromium,
+              model.activeProfileID == owner.id, model.selectedTabID == tab, model.settingsPage == .profiles,
+              !model.snapshot.tabs.contains(where: { $0.profileID == added.id }) else {
+            throw Failure("Profile creation switched the active tab or ignored the engine")
+        }
+        let label = added.displayName(in: model.profiles)
+        try await action("プロフィール名を変更", row: label, value: "読書")
+        try await wait("only the selected duplicate renamed") {
+            model.profiles.contains { $0.id == added.id && $0.name == "読書" && $0.preferredEngine == .chromium } &&
+                model.activeProfile?.name == owner.name && model.selectedTabID == tab
+        }
+        try await action("プロフィール名を変更", row: "読書", value: added.name)
+        try await action("閲覧エンジン", row: label, value: RenderingEngineID.webkit.rawValue)
+        try await wait("inactive profile engine updated") {
+            model.profiles.first(where: { $0.id == added.id })?.preferredEngine == .webkit
+        }
+        guard model.activeProfileID == owner.id, model.selectedTabID == tab else { throw Failure("Engine change activated a profile") }
+        try await action("開く", row: label)
+        try await wait("saved engine used on first open") {
+            model.activeProfileID == added.id && model.selectedTab?.engineID == .webkit && model.selectedTab?.loadingState == .complete
+        }
+    }
+
+    static func verifyProfileDeletion(_ model: BrowserAppModel, window: NSWindow) async throws {
+        // Keep the original profile and its tabs to detect accidental automatic switching.
+        guard let survivor = model.profiles.first(where: { !$0.isEphemeral }) else {
+            throw Failure("Missing original profile")
+        }
+        await model.createProfile(name: "Duplicate", engineID: .webkit)
+        try await wait("background profile dashboard") {
+            model.activeProfile?.name == "Duplicate" && model.selectedTab?.loadingState == .complete
+        }
+        guard let other = model.activeProfile else { throw Failure("Missing second profile") }
+        try await verifyProfileEditor(model, window: window, owner: other)
+        await model.openSettingsTab(page: .profiles)
+        let settings = try await view("settings", window)
+        guard let active = model.activeProfile, active.name == other.name, active.id != other.id,
+              let selected = model.selectedTabID else { throw Failure("Missing deletion test profiles") }
+        func descendants(_ root: NSView) -> [NSView] {
+            [root] + root.subviews.flatMap { descendants($0) }
+        }
+        func remove(_ candidate: BrowserProfile, cancel: Bool = false) async throws {
+            let label = candidate.displayName(in: model.profiles.filter { !$0.isEphemeral })
+            try await wait("profile row with open and delete buttons") {
+                try await settings.callAsyncJavaScript("""
+                    const invoke = window.__TAURI__.core.invoke;
+                    const {epoch, data} = await invoke('present');
+                    const prefs = data.preferences;
+                    const group = prefs.groups.find(g => g.id === 'profiles');
+                    const rows = document.querySelectorAll('[data-group=profiles] [data-part=row]');
+                    if (!group || rows.length !== group.items.length) return false;
+                    const index = group.items.findIndex(r => r.title === label);
+                    const buttons = rows[index]?.querySelectorAll('[data-part=controls] button');
+                    if (buttons?.length !== 2 || buttons[0].innerText !== '開く' || buttons[1].innerText !== '削除' ||
+                        buttons[1].getAttribute('aria-haspopup') !== 'dialog' ||
+                        buttons[0].getBoundingClientRect().right > buttons[1].getBoundingClientRect().left) return false;
+                    const action = {kind:'setting', epoch, revision:prefs.revision, id:group.items[index].controls.find(c => c.kind === 'secure').id};
+                    await invoke('settings_action',{action});
+                    return true;
+                    """, arguments: ["label": label], in: nil, contentWorld: .page) as? Bool == true
+            }
+            try await wait("profile deletion sheet") { window.attachedSheet != nil }
+            defer {
+                if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
+            }
+            guard let content = window.attachedSheet?.contentView else { throw Failure("Missing deletion sheet") }
+            let elements = descendants(content)
+            let buttons = elements.compactMap { $0 as? NSButton }
+            let text = elements.compactMap { ($0 as? NSTextField)?.stringValue }.joined()
+            guard text.contains(label), text.contains("閲覧データ"),
+                  text.contains("プロフィール選択画面") == (candidate.id == active.id),
+                  let remove = buttons.first(where: { $0.title == "削除" && $0.hasDestructiveAction }),
+                  let dismiss = buttons.first(where: { $0.title == "キャンセル" }),
+                  model.profiles.contains(where: { $0.id == candidate.id }) else {
+                throw Failure("Missing target or warning on the deletion sheet")
+            }
+            (cancel ? dismiss : remove).performClick(nil)
+            try await wait("profile deletion sheet dismissed") {
+                window.attachedSheet == nil && model.profiles.contains(where: { $0.id == candidate.id }) == cancel
+            }
+        }
+        try await remove(other, cancel: true)
+        try await remove(other)
+        guard model.activeProfileID == active.id, model.selectedTabID == selected,
+              model.settingsNavigation.page == .profiles, !model.showProfileChooser else {
+            throw Failure("Removing another profile changed the active window")
+        }
+        try await remove(active)
+        try await wait("profile chooser after deleting the active profile") {
+            guard let parent = window.contentView,
+                  let host = parent.subviews.first(where: { $0 is NSHostingView<AnyView> }) else { return false }
+            return model.showProfileChooser && model.activeProfileID == nil && model.selectedTabID == nil &&
+                model.settingsTabs[selected] == nil && model.profiles.contains(where: { $0.id == survivor.id }) &&
+                window.attachedSheet == nil && !host.isHidden && host.frame.width == parent.bounds.width &&
+                parent.subviews.compactMap { $0 as? WKWebView }.allSatisfy { $0.isHidden }
+        }
+        try await model.activateProfile(survivor.id, offerIfUnavailable: true)
+        try await wait("selected profile opens from the chooser") {
+            model.activeProfileID == survivor.id && !model.showProfileChooser &&
+                model.selectedTab?.profileID == survivor.id && model.selectedTab?.loadingState == .complete &&
+                window.attachedSheet == nil
+        }
     }
 
     static func sessionIsUnstyled(_ model: BrowserAppModel, id: TabID) async throws -> Bool {

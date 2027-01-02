@@ -26,15 +26,21 @@ pub struct Profile {
     pub is_ephemeral: bool,
     pub created_at: f64,
     pub updated_at: f64,
-    #[serde(default = "appearance")]
+    #[serde(default = "Profile::default_appearance")]
     pub appearance: Value,
     #[serde(default)]
     pub settings: Fields,
     #[serde(flatten)]
     pub other: Fields,
 }
-fn appearance() -> Value {
-    json!({"theme":{"identifier":"graphite","colors":["#505154","#A8C5F4","#85868A"]},"avatar":{"kind":"color","colorHex":"#3D8B63"}})
+
+impl Profile {
+    pub fn default_appearance() -> Value {
+        json!({
+            "theme":{"identifier":"gargantua","colors":["#8B441B","#EFBF94","#07080B"]},
+            "avatar":{"kind":"color","colorHex":"#3D8B63"}
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
