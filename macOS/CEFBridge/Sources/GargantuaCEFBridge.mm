@@ -3,6 +3,7 @@
 
 #include "GargantuaCEFBridge.h"
 #include "GargantuaCEFPlatform.h"
+#include "../../../desktop/host/favicon.h"
 
 #include <algorithm>
 #include <atomic>
@@ -485,6 +486,7 @@ struct GargantuaCEFSession final
   std::string proxy_url;
   std::string proxy_credential;
   std::string current_title;
+  gargantua::FaviconLoader icons;
   bool enables_developer_tools;
   bool java_script_enabled;
   bool images_enabled;
@@ -686,6 +688,7 @@ struct GargantuaCEFSession final
     CEF_REQUIRE_UI_THREAD();
     router->OnBeforeClose(browser_value);
     if (!browser || !browser->IsSame(browser_value)) return;
+    icons.Reset();
     if (platform) platform->Close();
     router->RemoveHandler(this);
     dashboard_callbacks.clear();
@@ -726,6 +729,7 @@ struct GargantuaCEFSession final
                                  int error_code,
                                  const CefString& error_string) override {
     if (platform) platform->InvalidateDocument();
+    icons.Reset();
     router->OnRenderProcessTerminated(browser_value);
     host->Emit(session_id,
                @{ @"type" : @"processTerminated",
@@ -766,6 +770,13 @@ struct GargantuaCEFSession final
     if (!frame->IsMain() || frame->GetURL() == "about:blank") {
       return;
     }
+    if (dashboard_transport_prefix.empty() && images_enabled) {
+      icons.Begin(frame->GetURL(), [this](const std::string& png) {
+        if (!closing && !closed) {
+          host->Emit(session_id, @{ @"type" : @"faviconChanged", @"favicon" : ToNSString(png) });
+        }
+      });
+    }
     host->Emit(session_id,
                @{ @"type" : @"navigationCommitted", @"url" : ToNSString(frame->GetURL()) });
     if (!dashboard_transport_prefix.empty() &&
@@ -797,7 +808,7 @@ struct GargantuaCEFSession final
     }
   }
 
-  void OnLoadEnd(CefRefPtr<CefBrowser>,
+  void OnLoadEnd(CefRefPtr<CefBrowser> source,
                  CefRefPtr<CefFrame> frame,
                  int http_status_code) override {
     if (!frame->IsMain()) {
@@ -811,6 +822,7 @@ struct GargantuaCEFSession final
       });
       return;
     }
+    icons.Finish(source);
     NSString* title = [NSString stringWithUTF8String:current_title.c_str()] ?: @"";
     host->Emit(session_id,
                @{ @"type" : @"navigationFinished",
@@ -827,6 +839,7 @@ struct GargantuaCEFSession final
     if (!frame->IsMain() || error_code == ERR_ABORTED) {
       return;
     }
+    icons.Reset();
     host->Emit(session_id,
                @{ @"type" : @"navigationFailed",
                   @"url" : ToNSString(failed_url),
@@ -841,6 +854,10 @@ struct GargantuaCEFSession final
       host->Emit(session_id,
                  @{ @"type" : @"addressChanged", @"url" : ToNSString(url) });
     }
+  }
+
+  void OnFaviconURLChange(CefRefPtr<CefBrowser> source, const std::vector<CefString>& urls) override {
+    if (!closing && !closed) icons.Update(source, urls);
   }
 
   void OnTitleChange(CefRefPtr<CefBrowser>, const CefString& title) override {
@@ -1062,6 +1079,7 @@ struct GargantuaCEFSession final
       return;
     }
     closing = true;
+    icons.Reset();
     if (platform) platform->Close();
     [pending_commands removeAllObjects];
     dashboard_callbacks.clear();

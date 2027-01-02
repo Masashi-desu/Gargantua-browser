@@ -287,22 +287,22 @@ void AgentTab::DescribeProviders(SettingsDocument& doc) {
   if (!custom.empty()) paths.push_back(SettingLink(doc, "自動検出に戻す", {"auto"}, "secure"));
   doc.Row("実行ファイル", Text(item, "path"), std::move(paths));
   if (!Text(item, "config").empty()) doc.Row("設定フォルダ", Text(item, "config"));
-  if (owner_->agents_ && owner_->agents_->provider_ == provider_) DescribeProjects(doc);
+  if (owner_->SourceAgent() && owner_->SourceAgent()->provider_ == provider_) DescribeProjects(doc);
   if (OpenCode() && !Text(item, "path").empty()) DescribeConnections(doc, item);
 }
 
 void AgentTab::DescribeProjects(SettingsDocument& doc) {
-  auto chat = owner_->agents_;
+  auto chat = owner_->SourceAgent();
   const bool ready = !busy_ && !chat->busy_ && chat->approval_.empty();
   doc.Group("projects", "プロジェクトと会話", chat->error_, "conversation");
   doc.Row("プロジェクトを追加", {}, {
     doc.Input("追加", {}, "フォルダの絶対パス", [this, chat](const std::string& path) {
-      if (path.empty() || owner_->agents_ != chat || chat->busy_) return;
+      if (path.empty() || owner_->SourceAgent() != chat || chat->busy_) return;
       owner_->AskProvider(ProviderName() + " でこのフォルダを使用しますか？\n" + path,
                           [this, chat, path](bool ok) {
-        if (ok && owner_->agents_ == chat) {
+        if (ok && owner_->SourceAgent() == chat) {
           chat->Add(path);
-          owner_->OpenAgents(false, provider_);
+          owner_->Select(chat->id);
         }
       });
     }, false, ready)

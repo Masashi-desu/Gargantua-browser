@@ -51,6 +51,7 @@ void Page::Create(const std::string& initial, Ref<CefRequestContext> context, bo
   };
   settings.javascript = option("javaScriptEnabled");
   settings.image_loading = option("imagesEnabled");
+  images_enabled_ = settings.image_loading != STATE_DISABLED;
   settings.local_storage = option("localStorageEnabled");
   settings.javascript_access_clipboard = STATE_DISABLED;
   settings.javascript_dom_paste = STATE_DISABLED;
@@ -120,6 +121,7 @@ void Page::Close(bool force) {
 }
 
 void Page::DisconnectPage() {
+  icons_.Reset();
   window_ = nullptr;
   view = nullptr;
   browser = nullptr;
@@ -159,7 +161,11 @@ void Page::OnBeforeClose(Ref<CefBrowser> source) {
 }
 
 void Page::Changed() {
-  if (window_ && window_->Active(id)) window_->Update();
+  if (!window_ || closing_) return;
+  if (window_->Active(id)) window_->Update();
+  // A background navigation can clear the old icon without ever receiving
+  // another image. Refresh the tab list without taking over the toolbar.
+  else window_->PublishDesktop();
 }
 
 bool Page::OnBeforePopup(Ref<CefBrowser>, Ref<CefFrame>, int, const CefString& target,
@@ -225,6 +231,14 @@ void Page::OnLoadStart(Ref<CefBrowser> source, Ref<CefFrame> frame, TransitionTy
   Begin();
   url = frame->GetURL().ToString();
   title.clear();
+  favicon.clear();
+  if (images_enabled_) {
+    icons_.Begin(frame->GetURL(), [this](const std::string& png) {
+      if (!window_ || closing_ || favicon == png) return;
+      favicon = png;
+      window_->PublishDesktop();
+    });
+  }
   loading = true;
   auto entry = source->GetHost()->GetVisibleNavigationEntry();
   const bool post = entry && entry->IsValid() && entry->HasPostData();
@@ -254,6 +268,9 @@ void Page::OnLoadingStateChange(Ref<CefBrowser>, bool busy, bool can_back, bool 
   forward = can_forward;
   Changed();
 }
+void Page::OnFaviconURLChange(Ref<CefBrowser> source, const std::vector<CefString>& urls) {
+  if (!closing_ && window_) icons_.Update(source, urls);
+}
 void Page::OnTitleChange(Ref<CefBrowser>, const CefString& text) {
   const auto updated = Title(text);
   if (updated == title || url.empty()) return;
@@ -261,8 +278,9 @@ void Page::OnTitleChange(Ref<CefBrowser>, const CefString& text) {
   if (complete_ && !failed && !loading) Publish("complete");
   Changed();
 }
-void Page::OnLoadEnd(Ref<CefBrowser>, Ref<CefFrame> frame, int) {
+void Page::OnLoadEnd(Ref<CefBrowser> source, Ref<CefFrame> frame, int) {
   if (!frame->IsMain() || failed || !WebURL(frame->GetURL().ToString())) return;
+  icons_.Finish(source);
   url = frame->GetURL().ToString();
   if (browser) {
     auto entry = browser->GetHost()->GetVisibleNavigationEntry();
@@ -280,6 +298,8 @@ void Page::OnLoadError(Ref<CefBrowser>, Ref<CefFrame> frame, ErrorCode error,
     may_replay_ = pending_get_ && pending_url_ == address.ToString();
   }
   url = address.ToString();
+  icons_.Reset();
+  favicon.clear();
   failed = true;
   loading = false;
   title = "ページを開けませんでした";
@@ -289,6 +309,8 @@ void Page::OnLoadError(Ref<CefBrowser>, Ref<CefFrame> frame, ErrorCode error,
 }
 void Page::OnRenderProcessTerminated(Ref<CefBrowser>, TerminationStatus, int, const CefString&) {
   if (closing_ || !window_) return;
+  icons_.Reset();
+  favicon.clear();
   failed = true;
   loading = false;
   Publish("crashed");

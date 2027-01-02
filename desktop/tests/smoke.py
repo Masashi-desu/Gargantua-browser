@@ -279,7 +279,8 @@ def windows_check_own_window(pid: int, home: Path, observed: dict) -> bool:
         # runners. A background refresh must not replace the next input.
         routes = [("", "設定"), ("/bookmarks", "設定 · ブックマーク"),
                   ("/providers", "設定 · エージェントハーネス"),
-                  ("/profile", "設定 · プロフィール"), ("/browser", "設定 · ブラウザ")]
+                  ("/profile", "設定 · プロフィール"), ("/browser", "設定 · 閲覧エンジン"),
+                  ("/design", "設定 · デザイン"), ("/files", "設定 · ローカルファイル")]
         settings = None
 
         def settings_ready():

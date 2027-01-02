@@ -15,7 +15,7 @@ class SettingsDocument {
   void Group(const std::string& id, const std::string& title, const std::string& detail = {},
              const std::string& icon = "settings");
   void Row(const std::string& title, const std::string& detail = {}, std::vector<Dict> controls = {},
-           bool current = false);
+           bool current = false, Dict avatar = nullptr);
   Dict Button(const std::string& title, std::function<void()> run, const std::string& kind = "action",
               const std::string& confirm = {}, bool enabled = true);
   Dict Toggle(const std::string& title, bool active, std::function<void()> run,

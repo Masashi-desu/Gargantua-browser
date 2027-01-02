@@ -38,21 +38,23 @@ struct LocalFileView: View {
                                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                                     } else if let size = row.size {
                                         Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.caption).foregroundStyle(Color(.browserMuted))
                                     }
                                 }
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(Color(.browserText))
                                 .opacity(row.isHidden ? 0.65 : 1)
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .listRowBackground(Color(.browserBackground))
                             .contextMenu {
                                 Button("開く", systemImage: "arrow.right") { store.openLocalItem(row.url) }
                                 actions(row.url, share: !row.isDirectory, version: row.version)
                             }
                         }
                         .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
                     } else {
                         ContentUnavailableView {
                             Label(all.isEmpty ? "このフォルダは空です" : "隠しファイルのみです", systemImage: "folder")
@@ -126,6 +128,7 @@ struct LocalFileView: View {
                 ScrollView {
                     Text(verbatim: text)
                         .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(Color(.browserText))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding()

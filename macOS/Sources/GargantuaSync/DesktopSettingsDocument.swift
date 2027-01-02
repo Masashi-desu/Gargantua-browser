@@ -34,9 +34,12 @@ public final class DesktopSettingsDocument {
         items = []
     }
 
-    public func row(_ title: String, _ detail: String = "", key: String = "", controls: [Control] = []) {
+    public func row(_ title: String, _ detail: String = "", key: String = "",
+                    avatar: [String: String]? = nil, controls: [Control] = []) {
         identities.append(key)
-        items.append(["title": title, "detail": detail, "controls": controls])
+        var item: [String: Any] = ["title": title, "detail": detail, "controls": controls]
+        item["avatar"] = avatar
+        items.append(item)
     }
 
     public func diagram(_ geometry: [String: Any], controls: [Control]) {

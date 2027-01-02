@@ -233,7 +233,12 @@ struct AgentConversation: View {
                         Task { await workspace.send() }
                     } label: {
                         Image(systemName: "arrow.up").font(.body.weight(.semibold))
-                            .foregroundStyle(.white).frame(width: 34, height: 34)
+                            #if os(iOS)
+                            .foregroundStyle(Color(uiColor: .systemBackground))
+                            #else
+                            .foregroundStyle(.white)
+                            #endif
+                            .frame(width: 34, height: 34)
                             .background(workspace.canSend ? Color.accentColor : Color.secondary.opacity(0.4), in: Circle())
                     }
                     .keyboardShortcut(.return, modifiers: .command)

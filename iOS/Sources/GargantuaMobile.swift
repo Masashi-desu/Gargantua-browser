@@ -30,8 +30,8 @@ struct GargantuaMobile: App {
                 }
                 .overlay {
                     if phase != .active, browser.isPrivate {
-                        Color(uiColor: .systemBackground).ignoresSafeArea().overlay {
-                            Label("プライベート", systemImage: "lock.fill")
+                        Color(.browserBackground).ignoresSafeArea().overlay {
+                            Label("プライベート", systemImage: "lock.fill").foregroundStyle(Color(.browserText))
                         }
                     }
                 }
@@ -71,7 +71,8 @@ private struct BrowserRoot: View {
                 }
             } else { ProgressView("Gargantua") }
         }
-        .tint(browser.isPrivate ? Color.purple : Color.accentBlue)
+        .background(Color(.browserBackground))
+        .tint(browser.isPrivate ? Color.purple : Color.accentColor)
         .alert("操作を完了できませんでした", isPresented: Binding(
             get: { browser.ready && browser.message != nil && browser.panel == nil },
             set: { if !$0 { browser.message = nil } }
@@ -140,7 +141,7 @@ struct BrowserPage: View {
             }
         }
         .buttonStyle(.borderless)
-        .background(Color(uiColor: .systemBackground))
+        .background(Color(.browserBackground))
         .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
             guard browser.page === session else { return }
             do { try browser.openFolder(result.get()) }
@@ -170,7 +171,7 @@ struct BrowserPage: View {
                 }
             }
             if let failure = session.failure {
-                Color(uiColor: .systemBackground)
+                Color(.browserBackground)
                 ContentUnavailableView {
                     Label("ページを表示できません", systemImage: "globe")
                 } description: { Text(failure) } actions: {
@@ -205,10 +206,11 @@ struct BrowserPage: View {
                     browser.run { try await browser.submit(text) }
                 }
                 .accessibilityIdentifier("browser.address")
-                .foregroundStyle(!focus && browser.showingFiles && browser.files?.folder.device != nil ? Color.clear : Color.primary)
+                .foregroundStyle(!focus && browser.showingFiles && browser.files?.folder.device != nil ? Color.clear : Color(.browserText))
                 .overlay(alignment: .leading) {
                     if !focus, let files = browser.files, files.folder.device != nil, let title = files.title {
-                        Text(verbatim: title).lineLimit(1).truncationMode(.middle).allowsHitTesting(false)
+                        Text(verbatim: title).foregroundStyle(Color(.browserText))
+                            .lineLimit(1).truncationMode(.middle).allowsHitTesting(false)
                     }
                 }
             if !focus, browser.showingFiles, let route = browser.files?.network {
@@ -226,9 +228,8 @@ struct BrowserPage: View {
         .labelStyle(.iconOnly).font(.body)
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, minHeight: hasPage || regular ? 44 : 54)
-        .background(hasPage || regular ? Color(uiColor: .secondarySystemBackground) : Color(uiColor: .systemBackground),
-                    in: RoundedRectangle(cornerRadius: 17))
-        .overlay(RoundedRectangle(cornerRadius: 17).stroke(focus ? Color.accentBlue : .secondary.opacity(0.15), lineWidth: 1))
+        .background(Color(.browserPanel), in: RoundedRectangle(cornerRadius: 17))
+        .overlay(RoundedRectangle(cornerRadius: 17).stroke(focus ? Color.accentColor : .secondary.opacity(0.15), lineWidth: 1))
         .shadow(color: .black.opacity(hasPage || regular || colorScheme == .dark ? 0 : 0.05), radius: 15, y: 5)
         .accessibilityElement(children: .contain)
     }
@@ -313,8 +314,4 @@ private struct WebContent: UIViewRepresentable {
     let view: WKWebView
     func makeUIView(context: Context) -> WKWebView { view }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
-}
-
-extension Color {
-    static let accentBlue = Color(red: 0.25, green: 0.38, blue: 0.86)
 }

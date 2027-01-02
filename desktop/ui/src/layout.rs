@@ -21,6 +21,8 @@ impl Role {
         match self {
             Self::Shell => &[
                 "tabCollection",
+                "toggleTabs",
+                "openTab",
                 "newTab",
                 "back",
                 "forward",

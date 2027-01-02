@@ -105,6 +105,7 @@ class AgentTab final : public std::enable_shared_from_this<AgentTab> {
   std::vector<Project> projects_;
   std::vector<Message> messages_, history_;
   std::set<std::string> hidden_, collapsed_;
+  std::string draft_;
   std::map<std::string, std::string> drafts_;
   std::map<std::string, Link> links_;
   std::string project_, session_, cursor_, before_, turn_, model_, approval_, description_, error_;

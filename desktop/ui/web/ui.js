@@ -6,12 +6,14 @@
   const root = document.getElementById('app');
   const html = document.documentElement;
   const parts = new Map();
-  const drafts = new Map();
-  let submittedFrom;
-  const folders = new Map();
+  // Each internal role reuses one WebView. Keep only local interaction state
+  // for live tab IDs, never DOM nodes, host actions or previous permissions.
+  const tabViews = new Map();
+  let view;
   let composing = false;
   const icons = {
     newTab: 'M5 12h14M12 5v14',
+    toggleTabs: 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16',
     close: 'M6 6l12 12M18 6L6 18',
     back: 'M20 12H4m7-7-7 7 7 7',
     forward: 'M4 12h16m-7-7 7 7-7 7',
@@ -34,6 +36,17 @@
     export: 'M12 15V2m-5 5 5-5 5 5M4 15v5h16v-5',
     conversation: 'M4 4h16v13h-9l-6 4v-4H4zM8 9h8m-8 4h5',
     recovery: 'M4 4v6h6M4 10a8 8 0 1 1 0 5M12 7v5l4 2',
+    open: 'm9 5 7 7-7 7',
+    launcher: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+    permissions: 'M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8 12l3 3 5-6',
+    extensions: 'M4 4h6a2.5 2.5 0 1 1 5 0h5v6a2.5 2.5 0 1 1 0 5v5h-6a2.5 2.5 0 1 0-5 0H4v-6a2.5 2.5 0 1 0 0-5Z',
+    routing: 'M3 12h4q3 0 5-4t5-3h4m-4-3 4 3-4 3M7 12q3 0 5 4t5 3h4m-4-3 4 3-4 3',
+    bookmarks: 'M5 21V5q0-2 2-2h10q2 0 2 2v16l-7-5z',
+    favorites: 'm12 2 3 6.5 7 1-5 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5-5 7-1Z',
+    database: 'M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
+    sync: 'M7 18a5 5 0 0 1-1-10 7 7 0 0 1 13 2 4 4 0 0 1-1 8ZM12 19v-8m-3 3 3-3 3 3',
+    workspace: 'M3 7h18v13H3zM8 7V4h8v3M3 12q9 4 18 0M12 13v3',
+    automation: 'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4',
   };
   let state;
   let layoutKey;
@@ -67,6 +80,26 @@
     path.setAttribute('d', icons[name] || icons.browser);
     svg.append(path);
     return svg;
+  }
+
+  function avatar(name, appearance) {
+    const initial = Array.from(name?.trim() || '?')[0].toUpperCase();
+    const badge = part('avatar',element('span','',initial));
+    badge.setAttribute('aria-hidden','true');
+    const color = appearance?.colorHex;
+    if (/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(color)) {
+      badge.style.backgroundColor = color;
+      const [r,g,b] = [1,3,5].map(i => parseInt(color.slice(i,i+2),16));
+      if (r*299 + g*587 + b*114 > 150000) badge.style.color = '#151416';
+    }
+    if (appearance?.imageData) drawRaster(badge,appearance.imageData,'avatar');
+    return badge;
+  }
+
+  function profileLabel(tag, name, appearance) {
+    const label = element(tag,'profileName',name);
+    label.prepend(avatar(name,appearance));
+    return label;
   }
 
   function button(title, name, action, style = 'icon') {
@@ -130,7 +163,9 @@
         reversed = (vertical ? dy : dx) < 0;
       }
     }
-    list.setAttribute('aria-orientation', vertical ? 'vertical' : 'horizontal');
+    const orientation = vertical ? 'vertical' : 'horizontal';
+    list.setAttribute('aria-orientation', orientation);
+    html.dataset.tabOrientation = orientation;
     return {vertical,reversed};
   }
 
@@ -141,9 +176,9 @@
       const arrows = vertical ? ['ArrowUp','ArrowDown'] : ['ArrowLeft','ArrowRight'];
       const forward = event.key === arrows[1];
       if (event.altKey) {
-        if (!tab.window || !arrows.includes(event.key)) return;
+        if (!arrows.includes(event.key)) return;
         event.preventDefault();
-        const ids = state.data.tabs.filter(t => t.window === tab.window).map(t => t.id);
+        const ids = state.data.tabs.map(t => t.id);
         const at = ids.indexOf(tab.id);
         const next = forward !== reversed;
         if (at >= 0 && (next ? at < ids.length - 1 : at > 0)) {
@@ -164,12 +199,10 @@
   }
 
   function dragTab(node, tab, list) {
-    if (!tab.window) return;
-    const order = () => state.data.tabs.filter(t => t.window === tab.window).map(t => t.id);
     node.addEventListener('pointerdown', event => {
       if (!event.isTrusted || event.button !== 0) return;
       suppressClick = false;
-      dragging = {x:event.clientX, y:event.clientY, order:order(), id:tab.id, start:state.epoch};
+      dragging = {x:event.clientX, y:event.clientY, order:state.data.tabs.map(t => t.id), id:tab.id, start:state.epoch};
       node.setPointerCapture(event.pointerId);
     });
     node.addEventListener('pointermove', event => {
@@ -213,11 +246,67 @@
     }
   }
 
+  let openTarget;
+  function tabActions(data) {
+    // Older layouts with individual command slots keep their direct actions.
+    const segmented = parts.has('openTab');
+    const targets = [['newTab','ブラウザ'],['agent','エージェント'],['directory','ディレクトリ'],['settings','設定']]
+      .filter(([key]) => parts.has(key) && (key !== 'agent' || data.canAgent));
+    if (parts.has('agent')) parts.get('agent').hidden = !data.canAgent;
+    const choices = new Map();
+    function choose(key) {
+      openTarget = key;
+      for (const [id,control] of choices) control.setAttribute('aria-pressed',String(id === key));
+      const label = targets.find(([id]) => id === key)[1];
+      const open = parts.get('openTab').firstChild;
+      open.title = label + 'を開く';
+      open.setAttribute('aria-description',open.title);
+    }
+    for (const [key,title] of targets) {
+      const label = segmented ? title : ({newTab:'新しいタブ',directory:'フォルダを開く'}[key] || title);
+      const control = button(label,segmented && key === 'newTab' ? 'browser' : key,
+        () => segmented ? choose(key) : send(key));
+      if (!segmented && key === 'newTab') control.append(part('label',element('span','truncate',label)));
+      if (key === 'settings' && data.pending) {
+        control.dataset.pending = '';
+        control.title = '設定（適用待ちのデザインがあります）';
+        control.setAttribute('aria-label',control.title);
+      }
+      fill(key,control);
+      choices.set(key,control);
+    }
+    if (!segmented) return;
+    fill('openTab',button('開く','newTab',() => send(openTarget),'open'));
+    const group = parts.get(targets[0][0]).parentElement;
+    if ([...group.children].every(child => ['newTab','agent','directory','settings'].includes(child.dataset.ui))) {
+      group.setAttribute('role','group');
+      group.setAttribute('aria-label','開く対象');
+    }
+    choose(choices.has(openTarget) ? openTarget : targets[0][0]);
+  }
+
   function shell(data, previous) {
     const list = parts.get('tabCollection');
+    list.id = 'tabs';
     list.setAttribute('role', 'tablist');
     list.setAttribute('aria-label', 'タブ');
-    if (!previous || data.selected !== previous.selected || JSON.stringify(data.tabs) !== JSON.stringify(previous.tabs)) {
+    html.dataset.tabsHidden = String(!!data.tabsHidden);
+    if (parts.has('toggleTabs')) {
+      const slot = parts.get('toggleTabs');
+      if (!slot.firstChild) fill('toggleTabs',button('タブ一覧','toggleTabs',() => send('toggleTabs')));
+      const toggle = slot.firstChild;
+      toggle.title = data.tabsHidden ? 'タブ一覧を表示' : 'タブ一覧を隠す';
+      toggle.setAttribute('aria-label',toggle.title);
+      toggle.setAttribute('aria-expanded',String(!data.tabsHidden));
+      toggle.setAttribute('aria-controls',list.id);
+    }
+    if (!previous || data.canAgent !== previous.canAgent || data.pending !== previous.pending) tabActions(data);
+    const rebuild = !previous || data.selected !== previous.selected || data.tabs.length !== previous.tabs.length ||
+      data.tabs.some(({id,title,kind},i) => {
+        const old = previous.tabs[i];
+        return old.id !== id || old.title !== title || old.kind !== kind;
+      });
+    if (rebuild) {
       if (dragging) { dragging = null; suppressClick = false; }
       const focused = list.contains(document.activeElement) ? document.activeElement : null;
       const focusId = focused?.parentElement.dataset.id;
@@ -245,27 +334,28 @@
       }
       if (data.selected !== previous?.selected) revealedTab = null;
     }
-    for (const [key, label] of [['newTab','新しいタブ'],['back','戻る'],['forward','進む'],
-      ['reload',data.loading ? '停止' : '再読み込み'],['agent','エージェント'],
-      ['directory','フォルダを開く'],['settings','設定']]) {
+    // An icon can arrive while dragging or using the keyboard. Leave the
+    // controls in place and discard a decode if its old fallback was removed.
+    data.tabs.forEach((tab,i) => {
+      if (tab.kind !== 'browser' || (rebuild ? !tab.favicon : tab.favicon === previous.tabs[i].favicon)) return;
+      const select = list.children[i].querySelector('[role=tab]');
+      const fallback = icon('browser');
+      select.firstElementChild.replaceWith(fallback);
+      if (tab.favicon) drawRaster(fallback,tab.favicon,'favicon');
+    });
+    for (const [key, label] of [['back','戻る'],['forward','進む'],['reload',data.loading ? '停止' : '再読み込み']]) {
       const control = button(label, key === 'reload' && data.loading ? 'stop' : key, () => send(key));
-      if (key === 'newTab') control.append(part('label', element('span', 'truncate', label)));
-      if (key === 'settings' && data.pending) {
-        control.dataset.pending = '';
-        control.title = '設定（適用待ちのデザインがあります）';
-        control.setAttribute('aria-label', control.title);
-      }
       if (key === 'back') control.disabled = !data.canBack;
       if (key === 'forward') control.disabled = !data.canForward;
-      if (key === 'agent' && parts.has(key)) parts.get(key).hidden = !data.canAgent;
       fill(key, control);
     }
-    fill('profile', button(data.private ? 'プライベート' : data.profileName || 'プロフィール', 'profile', () => send('profile'), 'profile'));
-    const actions = parts.get('newTab')?.parentElement;
-    if (actions && actions.children.length > 1 && [...actions.children].every(child =>
-      ['newTab','agent','directory','settings'].includes(child.dataset.ui))) {
-      actions.setAttribute('role', 'group');
-      actions.setAttribute('aria-label', 'タブで開く');
+    if (!previous || data.private !== previous.private || data.profileName !== previous.profileName ||
+        data.profileAvatar?.colorHex !== previous.profileAvatar?.colorHex ||
+        data.profileAvatar?.imageData !== previous.profileAvatar?.imageData) {
+      const name = data.private ? 'プライベート' : data.profileName || 'プロフィール';
+      const profile = button(name, '', () => send('profile'), 'profile');
+      profile.prepend(data.private ? icon('profile') : avatar(data.profileName,data.profileAvatar));
+      fill('profile',profile);
     }
     if (parts.has('engine')) {
       const choose = element('select');
@@ -317,6 +407,8 @@
     const review = state.role === 'review';
     const gap = review ? 0 : 36;
     html.dataset.titlebar = separate ? 'separate' : 'unified';
+    // The toggle sits next to the caption buttons, before the draggable space.
+    html.style.setProperty('--window-controls-left', (separate ? 0 : left) + 'px');
     html.style.setProperty('--window-left', (!separate && left ? left + gap : 0) + 'px');
     html.style.setProperty('--window-right', (!separate && right ? right + gap : 0) + 'px');
     html.style.setProperty('--window-title-height', (separate ? height : 0) + 'px');
@@ -435,9 +527,9 @@
     queueMicrotask(() => {
       measurement = null;
       if (state?.role !== 'shell' || innerWidth < 200 || innerHeight < 150) return;
-      const separate = fitFrame();
       const list = parts.get('tabCollection');
       const {vertical} = tabAxis(list);
+      const separate = fitFrame();
       // The final scrollport depends on the title insets, status, new-tab
       // button and orientation. Keep manual scrolling until it changes.
       const reveal = [state.data.selected,vertical,list.clientWidth,list.clientHeight].join('/');
@@ -446,8 +538,9 @@
         list.querySelector('[data-selected="true"]')?.scrollIntoView({block:'nearest', inline:'nearest'});
       }
       const shellRegions = [...parts.keys()].filter(key =>
-        !['address','content','settings','tabCollection'].includes(key));
+        !['address','content','settings','tabCollection','toggleTabs'].includes(key));
       const geometry = {viewport:{x:0, y:0, width:innerWidth, height:innerHeight}, separate,
+        tabsHidden:!!state.data.tabsHidden, tabToggle:parts.has('toggleTabs') ? box('toggleTabs') : null,
         addressColor:rgb(getComputedStyle(parts.get('address')).backgroundColor),
         launcher:state.features.launcherColors
           ? {dark:html.dataset.theme === 'dark', ...paletteColors()} : null,
@@ -555,6 +648,8 @@
     const thread = parts.get('thread');
     thread.setAttribute('role', 'log');
     const sameSession = previous?.session === session;
+    const restoreScroll = !previous && view.session === session && view.threadScroll != null;
+    view.session = session;
     const stick = !sameSession || thread.scrollHeight - thread.scrollTop - thread.clientHeight < 52;
     const added = (data.messages?.length || 0) - (previous?.messages?.length || 0);
     const prepended = sameSession && added > 0 && previous.messages?.length &&
@@ -575,7 +670,8 @@
       });
       fill('thread', ...actions, ...(messages.length ? messages : [empty('agent', 'どんなことを手伝いましょうか',
         data.canSend ? 'メッセージを入力して会話を始めましょう。' : 'エージェントの設定やプロジェクトを確認してください。')]));
-      if (prepended) thread.scrollTop = thread.scrollHeight - offset;
+      if (restoreScroll) thread.scrollTop = view.threadScroll;
+      else if (prepended) thread.scrollTop = thread.scrollHeight - offset;
       else if (stick) thread.scrollTop = thread.scrollHeight;
     }
     fill('activity', element('p', '', data.status || ''));
@@ -587,8 +683,8 @@
       input.placeholder = 'メッセージを入力';
       input.maxLength = 65536;
       input.addEventListener('input', () => {
-        submittedFrom = undefined;
-        drafts.set(state.data.session || '', input.value);
+        view.submittedFrom = undefined;
+        view.drafts.set(state.data.session || '', input.value);
       });
       input.addEventListener('keydown', event => {
         if (event.isTrusted && !event.isComposing && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
@@ -600,28 +696,28 @@
       fill('composer', form);
     }
     const field = form.firstElementChild;
-    if (!previous || previous.session !== session) field.value = drafts.get(session) || '';
+    if (!previous || previous.session !== session) field.value = view.drafts.get(session) || '';
     function sendMessage() {
       const input = parts.get('composer').querySelector('textarea');
       if (!input.value.trim() || !state.data.canSend) return;
-      submittedFrom = state.data.session;
+      view.submittedFrom = state.data.session;
       send('send', {value:input.value});
     }
     // Only a host-confirmed message clears a draft. A denied confirmation,
     // an IPC failure or a provider error leaves the user's input in place.
     const latest = (data.messages || []).filter(item => item.role === 'user').at(-1);
-    if (latest && previous && submittedFrom === previous.session && added > 0 && !prepended) {
+    if (latest && previous && view.submittedFrom === previous.session && added > 0 && !prepended) {
       // The first accepted message gives a new conversation its permanent ID.
       const origin = previous.session;
-      const sent = drafts.get(origin);
+      const sent = view.drafts.get(origin);
       if ((origin === session || origin === data.draftSession) && sent && latest.text.trim() === sent.trim()) {
-        submittedFrom = undefined;
-        drafts.delete(origin);
+        view.submittedFrom = undefined;
+        view.drafts.delete(origin);
         if (origin === session && field.value === sent) field.value = '';
       }
     }
     // History may contain identical text even when the user did not submit it.
-    if (!sameSession) submittedFrom = undefined;
+    if (!sameSession) view.submittedFrom = undefined;
     form.querySelector('button')?.remove();
     const submit = data.canStop ? button('停止','stop',() => send('stop'),'secondary') : button('送信','send',sendMessage,'primary');
     submit.disabled = !data.canStop && !data.canSend;
@@ -630,23 +726,33 @@
 
   // Decode only raster bytes. A local document never becomes an iframe,
   // image URL, HTML fragment, or a navigation of the trusted webview.
-  async function drawRaster(node, data) {
+  async function drawRaster(node, data, kind = 'preview') {
     try {
+      if (kind !== 'preview' && (!data.startsWith('iVBORw0KGgo') ||
+          data.length > (kind === 'favicon' ? 44000 : 2000000))) return;
       const binary = atob(data);
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < bytes.length; ++i) bytes[i] = binary.charCodeAt(i);
       if (!/^(?:\x89PNG|\xff\xd8\xff|GIF8|BM|RIFF....WEBP|....ftypavi[fs])/s.test(binary)) return;
+      if (kind === 'favicon') {
+        const header = new DataView(bytes.buffer);
+        if (header.getUint32(16) > 128 || header.getUint32(20) > 128) return;
+      }
       const image = await createImageBitmap(new Blob([bytes]));
       try {
         if (!node.isConnected || !image.width || !image.height) return;
-        const scale = Math.min(1, 4096 / Math.max(image.width,image.height));
-        const canvas = part('image',element('canvas'));
-        canvas.setAttribute('role','img');
-        canvas.setAttribute('aria-label','画像のプレビュー');
+        const scale = Math.min(1, (kind === 'preview' ? 4096 : 64) / Math.max(image.width,image.height));
+        const canvas = part(kind === 'favicon' ? 'favicon' : 'image',element('canvas'));
+        if (kind === 'favicon') canvas.setAttribute('aria-hidden','true');
+        if (kind === 'preview') {
+          canvas.setAttribute('role','img');
+          canvas.setAttribute('aria-label','画像のプレビュー');
+        }
         canvas.width = Math.max(1,Math.round(image.width * scale));
         canvas.height = Math.max(1,Math.round(image.height * scale));
         canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);
-        node.replaceChildren(canvas);
+        if (kind === 'favicon') node.replaceWith(canvas);
+        else node.replaceChildren(canvas);
       } finally { image.close(); }
     } catch { /* Keep the host's plain text fallback for malformed images. */ }
   }
@@ -710,10 +816,10 @@
     }
     // Different tabs can have the same folder revision. Save only local,
     // transient interaction state, scoped to the tab and the current listing.
-    const saved = folders.get(data.tab);
-    const current = saved && saved.revision === data.revision ? saved : {revision:data.revision, text:'', scroll:0};
-    folders.set(data.tab, current);
-    if (folders.size > 64) folders.delete(folders.keys().next().value);
+    if (!view.listing || view.listing.revision !== data.revision) {
+      view.listing = {revision:data.revision, text:'', scroll:0};
+    }
+    const current = view.listing;
     filter.value = current.text;
     filter.addEventListener('input', () => { current.text = filter.value; display(); });
     list.onscroll = () => { current.scroll = list.scrollTop; };
@@ -759,7 +865,7 @@
     header.append(status);
     const sets = element('div','colorSets');
     const inputs = [];
-    let edited = '';
+    let edited = view.edited || '';
     for (const theme of ['light','dark']) {
       html.dataset.theme = theme;
       const colors = paletteColors();
@@ -774,7 +880,8 @@
         input.type = 'color';
         input.setAttribute('aria-label', appearances[theme] + 'の' + title);
         if (colors[name]) input.value = '#' + colors[name].map(v => v.toString(16).padStart(2,'0')).join('');
-        input.addEventListener('input', () => { edited = theme; });
+        rememberField(input,theme + name);
+        input.addEventListener('input', () => { view.edited = edited = theme; });
         label.append(input, title);
         inputs.push(input);
         swatches.append(label);
@@ -792,30 +899,145 @@
   // A single renderer for all host-provided settings. Text and option labels
   // never become markup. The host binds each control to the displayed revision.
   const pageSlots = ['pageNavigation','pageTitle','pageSummary','pageFilter','pageContent'];
-  const pageScroll = new Map();
+  const designSlots = ['palette','designs','recovery'];
+  const globalSettings = new Set(['routing','files','sync','providers','automation']);
   let currentPage;
+
+  function scopeOf(page) {
+    // Nested routes such as sync/devices belong to the same scope as their parent.
+    return globalSettings.has(page.split('/')[0]) ? 'global' : 'profile';
+  }
+
+  function selectScope(scope) {
+    if (view.settingsScope !== scope) view.pageScroll.delete('overview');
+    view.settingsScope = scope;
+    html.dataset.scope = scope;
+  }
+
   function settingsLayout(page) {
-    if (currentPage != null) pageScroll.set(currentPage, root.scrollTop);
-    // Profiles exported before detail slots existed still have a designs slot.
-    for (const slot of pageSlots) {
+    if (currentPage != null) view.pageScroll.set(currentPage, root.scrollTop);
+    selectScope(page ? scopeOf(page) : view.settingsScope);
+    // Even a minimal legacy design must offer a way into and out of each page.
+    for (const slot of ['profile','preferences','sections',...pageSlots]) {
       if (parts.has(slot)) continue;
       const node = build({tag:'div',slot,children:[]});
-      parts.get('designs').parentElement.append(node);
+      if (slot === 'pageContent') parts.get('recovery').after(node);
+      else if (slot === 'profile' && parts.has('preferences')) parts.get('preferences').before(node);
+      else parts.get('palette').before(node);
     }
     for (const [name, node] of parts) {
-      node.hidden = pageSlots.includes(name) !== !!page;
+      node.hidden = designSlots.includes(name) ? page !== 'design' : pageSlots.includes(name) !== !!page;
       if (!page && pageSlots.includes(name)) node.replaceChildren();
     }
     html.dataset.page = page || 'overview';
     currentPage = page || 'overview';
   }
 
+  // The host decides which routes exist. Use the same categories for the
+  // overview and the page switcher, irrespective of host order or language.
+  const settingsCategories = [
+    ['general','一般',[
+      ['profile','profile','名前・プロフィールの切り替えと作成'],
+      ['design','palette','配色・デザインの編集と復元'],
+      ['launcher','launcher','新しいタブの表示と保存場所'],
+    ]],
+    ['browsing','閲覧と権限',[
+      ['browser','browser','Web ページの表示に使うエンジン'],
+      ['permissions','permissions','サイトとランチャーに許可する操作'],
+      ['extensions','extensions','拡張機能の追加と管理'],
+      ['routing','routing','リンクを開くプロフィールの指定'],
+    ]],
+    ['data','データとファイル',[
+      ['bookmarks','bookmarks','保存したページとフォルダ'],
+      ['favorites','favorites','よく使うページ'],
+      ['activity','recovery','閲覧したページの記録'],
+      ['downloads','import','ダウンロードしたファイル'],
+      ['files','directory','隠しファイルの表示'],
+      ['database','database','テーブルの定義とリレーション'],
+    ]],
+    ['connections','同期と連携',[
+      ['sync','sync','端末の接続と同期する項目'],
+      ['providers','agent','ハーネスの設定とモデルの選択'],
+      ['workspace','workspace','フォルダへのアクセス許可'],
+      ['automation','automation','ローカル API・CLI・MCP'],
+    ]],
+  ];
+
+  function settingsMenu(prefs) {
+    const available = new Map((prefs.sections || []).map(item => [item.id,item.title]));
+    return settingsCategories.map(([id,title,entries]) => ({
+      id, title, items:entries.filter(([key]) => available.has(key) && scopeOf(key) === view.settingsScope)
+        .map(([id,symbol,detail]) => ({id,title:available.get(id),symbol,detail})),
+    }));
+  }
+
+  function settingsOverview(data, prefs) {
+    const picker = part('scopePicker',element('div'));
+    picker.setAttribute('role','radiogroup');
+    picker.setAttribute('aria-label','設定の対象');
+    for (const [scope,title] of [['profile',data.profileName || 'プロフィール'],['global','グローバル']]) {
+      const label = element('label');
+      label.title = title;
+      const input = element('input');
+      input.type = 'radio';
+      input.name = 'settingsScope';
+      input.value = scope;
+      input.checked = scope === view.settingsScope;
+      input.addEventListener('change', event => {
+        if (!event.isTrusted || !input.checked) return;
+        selectScope(scope);
+        settingsDestinations(data,prefs);
+        root.scrollTop = 0;
+      });
+      const segment = element('span');
+      segment.append(scope === 'profile' ? avatar(data.profileName,data.profileAvatar) : icon('browser'),
+        part('label',element('span','truncate',title)));
+      label.append(input,segment);
+      picker.append(label);
+    }
+    fill('profile',element('h1','','設定'),picker);
+    settingsDestinations(data,prefs);
+    fill('about','Gargantua');
+  }
+
+  function settingsDestinations(data, prefs) {
+    const categories = settingsMenu(prefs).map(({id,title,items}) => {
+      if (!items.length) return null;
+      const category = part('category',element('div'));
+      category.dataset.group = id;
+      const links = element('nav');
+      links.setAttribute('aria-label',title);
+      for (const item of items) {
+        const link = part('destination',button(item.title,item.symbol,() => send('section',{id:item.id}),'destination'));
+        link.value = item.id;
+        const pending = item.id === 'design' && data.pending;
+        const detail = pending ? '適用待ちの変更があります' : item.detail;
+        link.setAttribute('aria-description',detail);
+        link.lastChild.append(part('detail',element('span',pending ? 'warning' : '',detail)));
+        link.append(icon('open'));
+        links.append(link);
+      }
+      category.append(element('h2','',title),links);
+      if (id === 'general' && data.warning) category.append(element('p','warning',data.warning));
+      return category;
+    });
+    for (const [slot,groups] of [['preferences',categories.slice(0,2)],['sections',categories.slice(2)]]) {
+      fill(slot,...groups.filter(Boolean));
+      parts.get(slot).hidden = !parts.get(slot).childElementCount;
+    }
+  }
+
   function settingsPicker(prefs) {
     const picker = part('pagePicker',element('select'));
     picker.setAttribute('aria-label','ほかの設定');
     picker.append(new Option('ほかの設定',''));
-    for (const item of [...(prefs.page ? prefs.sections || [] : []),...(prefs.more || [])]) {
-      if (item.id !== prefs.page) picker.append(new Option(item.title,item.id));
+    for (const {title,items} of settingsMenu(prefs)) {
+      const options = element('optgroup');
+      options.label = title;
+      for (const item of items) {
+        if (item.id !== prefs.page) options.append(new Option(item.title,item.id));
+      }
+      if (options.childElementCount) picker.append(options);
     }
     picker.hidden = picker.options.length < 2;
     picker.addEventListener('change', event => {
@@ -824,6 +1046,16 @@
       if (id && event.isTrusted) send('section',{id});
     });
     return picker;
+  }
+
+  // Restore unsaved edits only while the host still offers the same field.
+  function rememberField(field, key) {
+    const fields = view.fields;
+    const initial = field.value;
+    const saved = fields.get(key);
+    if (saved?.initial === initial) field.value = saved.value;
+    else fields.delete(key);
+    field.addEventListener('input', () => fields.set(key, {initial, value:field.value}));
   }
 
   function settingControl(c, revision) {
@@ -845,7 +1077,7 @@
       });
     } else if (c.kind === 'form') {
       control = element('form');
-      const fields = c.inputs.map(item => {
+      const fields = c.inputs.map((item,index) => {
         const label = element('label','',item.title);
         const input = element(item.kind === 'select' ? 'select' : 'input');
         if (item.kind === 'select') {
@@ -856,6 +1088,7 @@
           input.maxLength = 4096;
         }
         input.value = item.value || '';
+        rememberField(input,JSON.stringify([c.id,index,item.title]));
         input.required = !!item.required;
         input.disabled = !!c.disabled;
         label.append(input);
@@ -879,6 +1112,7 @@
       field.autocomplete = 'off';
       field.maxLength = c.kind === 'multiline' ? 8192 : c.kind === 'search' ? 512 : 4096;
       field.value = c.value || '';
+      rememberField(field,JSON.stringify([c.id,c.title]));
       field.disabled = !!c.disabled;
       const submit = element('button', 'secondary', c.title);
       submit.type = 'submit';
@@ -941,13 +1175,26 @@
     return viewport;
   }
 
-  function settingsPage(prefs, heading) {
+  function settingsPage(prefs, heading, data) {
     const navigation = button('設定に戻る','back',() => send('overview'),'return');
     fill('pageNavigation',navigation,settingsPicker(prefs));
     fill('pageTitle',element('h1','',prefs.title));
-    fill('pageSummary',element('p','',prefs.summary));
-    parts.get('pageSummary').hidden = !prefs.summary;
+    const name = view.settingsScope === 'profile' && prefs.profileLabel;
+    const summary = prefs.summary || (view.settingsScope === 'global' ? 'グローバル' : '');
+    fill('pageSummary',name ? profileLabel('p',name,data.profileAvatar) : element('p','',summary));
+    parts.get('pageSummary').hidden = !name && !summary;
+    if (prefs.page === 'profile') {
+      const id = element('p','','プロフィール ID　');
+      id.append(element('span','copyable',data.profile));
+      parts.get('pageSummary').append(id);
+      parts.get('pageSummary').hidden = false;
+    }
     const groups = prefs.groups || [];
+    if (prefs.page === 'design' && !groups.length) {
+      parts.get('pageContent').hidden = true;
+      parts.get('pageFilter').hidden = true;
+      return;
+    }
     const panels = groups.map(g => {
       const panel = part('group',element('section'));
       panel.dataset.group = g.id;
@@ -957,7 +1204,8 @@
         const row = part('row',element('div'));
         if (item.current) row.setAttribute('aria-current','true');
         const info = part('info',element('div'));
-        if (item.title) info.append(part('title',element('h3','',item.title)));
+        if (item.title) info.append(part('title',item.avatar
+          ? profileLabel('h3',item.title,item.avatar) : element('h3','',item.title)));
         if (item.detail) info.append(part('detail',element('p','',item.detail)));
         if (info.childElementCount) row.append(info);
         if (item.diagram) row.append(settingsDiagram(item,prefs.revision));
@@ -990,7 +1238,7 @@
       missing.hidden = panels.some(panel => !panel.hidden);
     }
     filter.addEventListener('input',apply);
-    if (!filterSlot.hidden) filter.value = filterSlot.firstChild?.value || '';
+    if (!filterSlot.hidden) rememberField(filter,'filter');
     fill('pageFilter',filter);
     apply();
   }
@@ -1011,16 +1259,23 @@
   function settings(data) {
     const prefs = data.preferences || {};
     const page = data.private ? 'files' : prefs.page;
-    const changed = currentPage !== (page || 'overview');
+    const previousPage = currentPage;
+    const focused = root.contains(document.activeElement);
     settingsLayout(page);
-    if (changed) parts.get('pageFilter')?.replaceChildren();
+    if (view.page !== currentPage) {
+      view.page = currentPage;
+      view.fields.clear();
+      view.edited = '';
+    }
+    const changed = previousPage !== currentPage;
+    if (changed) parts.get('pageFilter').replaceChildren();
     const heading = (symbol,label) => {
       const h = element('h2');
       h.append(icon(symbol),label);
       return h;
     };
     if (data.private) {
-      fill('pageNavigation',button('設定を閉じる','back',() => send('close',{id:'settings'}),'return'));
+      fill('pageNavigation',button('設定を閉じる','back',() => send('close',{id:data.tab}),'return'));
       fill('pageTitle',element('h1','','ローカルファイル'));
       fill('pageSummary',element('p','','プライベート閲覧ではファイルの表示だけを変更できます。'));
       parts.get('pageFilter').hidden = true;
@@ -1030,36 +1285,36 @@
       fill('pageContent',files);
       return;
     }
-    if (page) {
-      settingsPage(prefs, heading);
-      root.scrollTop = pageScroll.get(currentPage) || 0;
-      return;
+    if (!page) settingsOverview(data, prefs);
+    else {
+      settingsPage(prefs, heading, data);
+      if (page === 'design') designSettings(data,heading);
     }
+    root.scrollTop = view.pageScroll.get(currentPage) || 0;
+    if (changed && focused) {
+      const target = page ? parts.get('pageNavigation').querySelector('button') :
+        Array.from(root.querySelectorAll('[data-part=destination]')).find(b => b.value === previousPage);
+      target?.focus({preventScroll:true});
+    }
+  }
+
+  function designSettings(data, heading) {
     const control = (label, kind, symbol, primary = false) =>
       button(label, symbol, () => send(kind),primary ? 'primary' : 'secondary');
-    fill('profile',element('h1', '', '設定'),element('p','',data.profileName),
-      element('span','copyable',data.profile));
     paletteEditor(data, heading, control);
-    const design = [heading('designs','デザイン'),element('p','','タブの配置や各画面の見た目は、編集用フォルダのHTMLとCSSで変更できます。')];
+    const design = [heading('designs','デザインの編集'),element('p','','編集用フォルダの HTML と CSS で、タブの配置や各画面の見た目を変更できます。')];
     if (data.warning) design.push(element('p','warning',data.warning));
     if (data.pending) design.push(group([control('適用待ちの変更を確認','review','designs',true)]));
     design.push(group([control('編集用フォルダ','draft','directory'),control('プレビュー','preview','designs'),
       control('読み込む','import','import'),control('書き出す','export','export')]));
     fill('designs', ...design);
-    fill('preferences',heading('settings','ブラウザ'),hiddenFiles(prefs),group([control('詳細設定','advanced','settings')]));
-    const sections = (data.preferences?.sections || []).map(({id,title}) =>
-      button(title, '', () => send('section', {id}), 'secondary'));
-    if (parts.has('sections')) parts.get('sections').hidden = !sections.length && !prefs.more?.length;
-    fill('sections',heading('designs','管理'), group([...sections,settingsPicker(prefs)]));
     fill('recovery',heading('recovery','デザインの復元'),element('p','','表示が崩れたときは、アプリの「デザイン」メニューからも標準に戻せます。'),
       group([control('直前のデザインを確認','rollback','recovery'),control('標準に戻す','reset','')]));
-    fill('about', 'Gargantua');
-    root.scrollTop = pageScroll.get(currentPage) || 0;
   }
 
   function review() {
     const select = kind => invoke('review_action', {kind,token:state.token}).catch(refresh);
-    const buttons = [['shell','外枠'],['agent','エージェント'],['directory','フォルダ'],['settings','設定'],['settingsPage','管理']].map(([id,title]) => {
+    const buttons = [['shell','外枠'],['agent','エージェント'],['directory','フォルダ'],['settings','設定'],['settingsDesign','デザイン'],['settingsPage','ブックマーク']].map(([id,title]) => {
       const b = button(title, '', () => select(id), 'screen');
       b.setAttribute('aria-current',String(state.screen === id));
       return b;
@@ -1074,10 +1329,25 @@
   }
 
   const observer = new ResizeObserver(queueMeasurement);
+  function selectView(data) {
+    if (currentPage != null) view.pageScroll.set(currentPage,root.scrollTop);
+    if (parts.has('thread')) view.threadScroll = parts.get('thread').scrollTop;
+    const live = new Set(data.openViews);
+    for (const id of tabViews.keys()) if (!live.has(id)) tabViews.delete(id);
+    delete data.openViews;
+    view = tabViews.get(data.view);
+    if (!view) {
+      view = {drafts:new Map(), pageScroll:new Map(), settingsScope:'profile', fields:new Map()};
+      if (data.view) tabViews.set(data.view,view);
+    }
+  }
+
   async function refresh() {
     const request = ++renderId;
     const next = await invoke('present').catch(() => null);
-    if (!next || request !== renderId || composing) return;
+    if (!next || request !== renderId) return;
+    if (composing && state?.data?.view === next.data?.view) return;
+    composing = false;
     const previous = state;
     state = next;
     html.dataset.role = next.role;
@@ -1091,20 +1361,24 @@
       caption.host.remove();
       caption = null;
     }
+    if (next.role !== 'shell') selectView(next.data);
     html.dataset.mode = next.data.mode || next.role;
     html.dataset.private = String(!!next.data.private);
     html.dataset.loading = String(!!next.data.loading);
     html.toggleAttribute('data-sample',next.sample);
     root.inert = next.sample;
-    const key = JSON.stringify([next.role,next.version,next.css,next.palette,next.layout,next.data.profile]);
+    const key = JSON.stringify([next.role,next.version,next.css,next.palette,next.layout,next.data.profile,next.data.view]);
     const mounted = key === layoutKey;
     if (!mounted) {
       layoutKey = key;
       observer.disconnect();
       parts.clear();
-      pageScroll.clear();
       currentPage = null;
+      openTarget = null;
+      delete html.dataset.tabsHidden;
+      delete html.dataset.tabOrientation;
       delete html.dataset.page;
+      delete html.dataset.scope;
       lastBounds = null;
       document.getElementById('theme').textContent = next.css;
       document.getElementById('palette').textContent = next.palette;

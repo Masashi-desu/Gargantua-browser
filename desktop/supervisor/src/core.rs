@@ -24,6 +24,22 @@ fn text(v: &Value) -> Result<&str> {
         .filter(|s| !s.is_empty() && !s.contains('\0'))
         .ok_or_else(|| Fault::invalid("Missing field."))
 }
+
+// Only the display color and the currently selected PNG belong in the common UI.
+fn profile_avatar(appearance: &Value, remaining: &mut usize) -> Value {
+    let avatar = &appearance["avatar"];
+    let mut badge = json!({"colorHex":avatar["colorHex"].as_str().unwrap_or("#3D8B63")});
+    if avatar["kind"] == "image"
+        && let Some(image) = avatar["imageData"].as_str()
+        && image.len() <= 2_000_000
+        && image.len() <= *remaining
+        && image.starts_with("iVBORw0KGgo")
+    {
+        *remaining -= image.len();
+        badge["imageData"] = json!(image);
+    }
+    badge
+}
 fn allowed(condition: bool) -> Result<()> {
     if condition {
         Ok(())
@@ -228,7 +244,28 @@ impl Browser {
             allowed(engine == CHROMIUM)?;
         }
         let result = match method {
-            "window.state" => self.window(owner)?,
+            "window.state" => {
+                let mut state = self.window(owner)?;
+                if state["profile"]["isEphemeral"] == false {
+                    // Leave room in the bounded UI snapshot for tabs and file previews.
+                    let mut remaining = 6 * 1024 * 1024;
+                    state["profileAvatar"] =
+                        profile_avatar(&state["profile"]["appearance"], &mut remaining);
+                    if p["profileAvatars"] == true {
+                        let profiles = self.profiles()?;
+                        for row in state["profiles"].as_array_mut().ok_or_else(Fault::stale)? {
+                            let target = id(&row["id"])?;
+                            if let Some(person) = profiles
+                                .iter()
+                                .find(|p| p.id == target && !p.is_ephemeral && p.id != owner)
+                            {
+                                row["avatar"] = profile_avatar(&person.appearance, &mut remaining);
+                            }
+                        }
+                    }
+                }
+                state
+            }
             "profile.create" => {
                 let target = self.create(text(&p["name"])?, p["isEphemeral"] == true, key)?;
                 return Ok(Reply::effect(Effect::Show(target)));
@@ -454,6 +491,42 @@ mod tests {
                 idempotency_key: Some(id),
             },
         }
+    }
+
+    #[test]
+    fn profile_switcher_avatars_are_scoped_to_regular_windows() {
+        let mut browser = Browser::open(None).unwrap();
+        let owner = browser.first().unwrap();
+        let other = browser.create("Lab", false, Uuid::new_v4()).unwrap();
+        let private = browser.create("Private", true, Uuid::new_v4()).unwrap();
+        let mut state = |id, list| {
+            browser
+                .dispatch(id, request("window.state", json!({"profileAvatars":list})))
+                .unwrap()
+                .data
+        };
+        let ordinary = state(owner, false);
+        assert_eq!(ordinary["profileAvatar"]["colorHex"], "#3D8B63");
+        assert!(
+            ordinary["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p.get("avatar").is_none())
+        );
+        let chooser = state(owner, true);
+        for row in chooser["profiles"].as_array().unwrap() {
+            assert_eq!(row["avatar"].is_object(), row["id"] == json!(other));
+        }
+        let hidden = state(private, true);
+        assert!(hidden.get("profileAvatar").is_none());
+        assert!(
+            hidden["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p.get("avatar").is_none())
+        );
     }
 
     #[test]

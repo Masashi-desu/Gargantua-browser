@@ -12,3 +12,5 @@ html[data-role="shell"] .collection {
 }
 html[data-role="shell"] [data-ui="tabCollection"] { flex-direction: row; }
 html[data-role="shell"] .navigation { padding: 0 10px; }
+html[data-role="shell"] .tabTools > div { margin-inline-start: 0; }
+html[data-role="shell"] .tools > div:last-child { margin-inline-end: 0; }

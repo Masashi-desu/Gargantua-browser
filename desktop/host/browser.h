@@ -1,5 +1,6 @@
 #pragma once
 #include "window.h"
+#include "favicon.h"
 #include "include/cef_client.h"
 #include "include/views/cef_browser_view_delegate.h"
 
@@ -36,7 +37,7 @@ class Page final : public CefClient, public CefBrowserViewDelegate, public CefLi
   Ref<CefBrowserView> view;
   Ref<CefBrowser> browser;
   const std::string id;
-  std::string url, title, deferred;
+  std::string url, title, deferred, favicon;
   LocalFiles files;
   const std::string& Address() const {
     if (files.active()) return files.paths[files.position - 1];
@@ -71,6 +72,7 @@ class Page final : public CefClient, public CefBrowserViewDelegate, public CefLi
                         cef_window_open_disposition_t disposition, bool gesture) override;
   void OnRenderProcessTerminated(Ref<CefBrowser>, TerminationStatus, int, const CefString&) override;
   void OnAddressChange(Ref<CefBrowser>, Ref<CefFrame> frame, const CefString& address) override;
+  void OnFaviconURLChange(Ref<CefBrowser>, const std::vector<CefString>& urls) override;
   void OnTitleChange(Ref<CefBrowser>, const CefString& text) override;
   void OnFullscreenModeChange(Ref<CefBrowser>, bool fullscreen) override;
   void OnLoadingStateChange(Ref<CefBrowser>, bool loading, bool can_back, bool can_forward) override;
@@ -96,6 +98,8 @@ class Page final : public CefClient, public CefBrowserViewDelegate, public CefLi
     double last = 0;
   };
   std::map<uint32_t,Download> downloads_;
+  FaviconLoader icons_;
+  bool images_enabled_ = true;
   Ref<Window> window_;
   Dict binding_;
   std::string navigation_, pending_url_;

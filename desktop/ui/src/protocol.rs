@@ -13,12 +13,26 @@ pub(crate) struct Tab {
     pub window: String,
     pub title: String,
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favicon: Option<String>,
+    // A tab can leave an internal screen and later open it again under the
+    // same tab ID. Do not revive the old screen's unsaved state in that case.
+    #[serde(skip)]
+    pub view: Uuid,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub(crate) struct Choice {
     pub id: String,
     pub title: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProfileAvatar {
+    pub color_hex: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_data: Option<String>,
 }
 
 /// These labels and the request ID stay in the protected native menu. No
@@ -35,6 +49,7 @@ pub(crate) struct ProfileMenu {
 pub(crate) struct Snapshot {
     pub profile: String,
     pub profile_name: String,
+    pub profile_avatar: Option<ProfileAvatar>,
     pub profile_menu: Option<ProfileMenu>,
     pub private: bool,
     pub mode: String,
@@ -57,6 +72,64 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn track_views(&mut self, previous: &Self) {
+        let views: std::collections::HashMap<_, _> = previous
+            .tabs
+            .iter()
+            .map(|tab| ((&tab.id, &tab.kind), tab.view))
+            .collect();
+        for tab in &mut self.tabs {
+            if matches!(tab.kind.as_str(), "agent" | "settings" | "directory") {
+                tab.view = views
+                    .get(&(&tab.id, &tab.kind))
+                    .copied()
+                    .unwrap_or_else(Uuid::new_v4);
+            }
+        }
+    }
+
+    /// Validate the entire displayed order, then forward the owning window's order.
+    pub fn tab_move(&self, a: &Action) -> Option<Action> {
+        if !self.tabs.iter().map(|t| &t.id).eq(&a.order) {
+            return None;
+        }
+        let from = self.tabs.iter().position(|t| t.id == a.id)?;
+        let tab = &self.tabs[from];
+        let mut tabs = self.tabs.clone();
+        tabs.remove(from);
+        let to = if a.before.is_empty() {
+            tabs.len()
+        } else {
+            tabs.iter().position(|t| t.id == a.before)?
+        };
+        let crossed = &tabs[from.min(to)..from.max(to)];
+        if tab.window.is_empty() || crossed.iter().any(|t| t.window != tab.window) {
+            return None;
+        }
+        Some(Action {
+            kind: "reorder".into(),
+            id: a.id.clone(),
+            before: tabs[to..]
+                .iter()
+                .find(|t| t.window == tab.window)
+                .map(|t| t.id.clone())
+                .unwrap_or_default(),
+            order: self
+                .tabs
+                .iter()
+                .filter(|t| t.window == tab.window)
+                .map(|t| t.id.clone())
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    fn selected_settings(&self) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| tab.id == self.selected && tab.kind == "settings")
+    }
+
     pub fn profile_id(&self) -> Option<Uuid> {
         if self.private {
             return None;
@@ -71,7 +144,7 @@ impl Snapshot {
             "settings" if self.profile_id().is_some() => Some(Role::Settings),
             "settings"
                 if self.private
-                    && self.selected == "settings"
+                    && self.selected_settings()
                     && self.settings["localOnly"] == true =>
             {
                 Some(Role::Settings)
@@ -85,9 +158,10 @@ impl Snapshot {
     }
 
     pub fn data(&self, role: Role) -> Value {
+        let avatar = self.profile_avatar.as_ref().filter(|_| !self.private);
         match role {
             Role::Shell => json!({"tabs":self.tabs,"selected":self.selected,"mode":self.mode,
-                "profileName":self.profile_name,"private":self.private,"canBack":self.can_back,
+                "profileName":self.profile_name,"profileAvatar":avatar,"private":self.private,"canBack":self.can_back,
                 "canForward":self.can_forward,"loading":self.loading,"engine":self.engine,"switching":self.switching,
                 "engines":self.engines,"canAgent":self.can_agent && self.profile_id().is_some(),
                 "status":self.status,"home":self.home}),
@@ -95,7 +169,7 @@ impl Snapshot {
                 json!({"private":true,"preferences":{"showHidden":self.settings["showHidden"] == true}})
             }
             Role::Settings => {
-                json!({"profileName":self.profile_name,"profile":self.profile,"preferences":self.settings})
+                json!({"profileName":self.profile_name,"profileAvatar":avatar,"profile":self.profile,"preferences":self.settings})
             }
             Role::Directory => {
                 let mut directory = self.directory.clone();
@@ -123,7 +197,7 @@ impl Snapshot {
     fn setting(&self, a: &Action) -> Option<(&Value, &Value, &Value)> {
         if self.private
             || self.internal() != Some(Role::Settings)
-            || self.selected != "settings"
+            || !self.selected_settings()
             || self.settings["page"].as_str()?.is_empty()
             || a.revision.is_empty()
             || self.settings["revision"] != a.revision
@@ -290,17 +364,8 @@ impl Snapshot {
         };
         let ok = match (source, a.kind.as_str()) {
             (Role::Shell, "select" | "close") => tab.is_some(),
-            (Role::Shell, "reorder") => tab.is_some_and(|tab| {
-                if tab.window.is_empty() {
-                    return false;
-                }
-                let expected = self
-                    .tabs
-                    .iter()
-                    .filter(|t| t.window == tab.window)
-                    .map(|t| &t.id);
-                expected.eq(a.order.iter()) && (a.before.is_empty() || a.order.contains(&a.before))
-            }),
+            (Role::Shell, "reorder") => self.tab_move(a).is_some(),
+            (Role::Shell, "toggleTabs") => true,
             (Role::Shell, "back") => self.can_back,
             (Role::Shell, "forward") => self.can_forward,
             (Role::Shell, "cancelSwitch") => {
@@ -345,15 +410,14 @@ impl Snapshot {
             (Role::Directory, "crumb" | "crumbMenu") => has(&self.directory["crumbs"]),
             (Role::Directory, "parent") => self.directory["canParent"] == true,
             (Role::Settings, kind) if self.private => {
-                kind == "toggleHidden" || (kind == "close" && a.id == "settings")
+                kind == "toggleHidden" || (kind == "close" && a.id == self.selected)
             }
             (Role::Settings, "setting") => self.setting(a).is_some(),
             (Role::Settings, "section") => {
-                self.settings["page"] != a.id
-                    && (has(&self.settings["sections"]) || has(&self.settings["more"]))
+                self.settings["page"] != a.id && has(&self.settings["sections"])
             }
             (Role::Settings, "overview") => self.settings["page"].is_string(),
-            (Role::Settings, _) if self.settings["page"].is_string() => false,
+            (Role::Settings, _) if self.settings["page"] != "design" => false,
             (Role::Settings, "appearance") => crate::Appearance::parse(&a.id).is_ok(),
             (Role::Settings, "palette") => {
                 matches!(a.id.as_str(), "" | "light" | "dark")
@@ -361,8 +425,8 @@ impl Snapshot {
             }
             (
                 Role::Settings,
-                "advanced" | "toggleHidden" | "clearPalette" | "reset" | "draft" | "preview"
-                | "rollback" | "import" | "export" | "review",
+                "clearPalette" | "reset" | "draft" | "preview" | "rollback" | "import" | "export"
+                | "review",
             ) => true,
             _ => false,
         };
@@ -425,7 +489,7 @@ impl Action {
         }
         if matches!(
             self.kind.as_str(),
-            "setting" | "section" | "advanced" | "overview" | "toggleHidden"
+            "setting" | "section" | "overview" | "toggleHidden"
         ) {
             event["page"] = s.settings["page"].clone();
         }
@@ -509,6 +573,9 @@ pub(crate) struct Geometry {
     pub address: BoxRect,
     pub tabs: BoxRect,
     pub settings: BoxRect,
+    #[serde(default)]
+    pub tabs_hidden: bool,
+    pub tab_toggle: Option<BoxRect>,
 }
 
 impl Geometry {
@@ -535,12 +602,23 @@ impl Geometry {
         if (v.width - width).abs() > 2.0 || (v.height - height).abs() > 2.0 {
             return false;
         }
-        let boxes = [
-            (&self.content, 240., 140.),
-            (&self.address, 112., 24.),
-            (&self.tabs, 48., 22.),
-            (&self.settings, 20., 20.),
-        ];
+        let mut boxes = vec![(&self.content, 240., 140.), (&self.address, 112., 24.)];
+        if let Some(toggle) = &self.tab_toggle {
+            if self.controls.iter().any(|r| r.overlaps(toggle)) {
+                return false;
+            }
+            boxes.push((toggle, 20., 20.));
+        }
+        if self.tabs_hidden {
+            if self.tab_toggle.is_none() || self.tabs.width != 0. || self.tabs.height != 0. {
+                return false;
+            }
+        } else {
+            boxes.push((&self.tabs, 48., 22.));
+        }
+        if !self.tabs_hidden || self.settings.width != 0. || self.settings.height != 0. {
+            boxes.push((&self.settings, 20., 20.));
+        }
         let clear = |rect: &BoxRect| {
             rect.y >= frame.height - 0.5
                 || (!self.separate
@@ -572,10 +650,26 @@ mod tests {
         .unwrap()
     }
     #[test]
+    fn favicon_is_optional_and_confined_to_the_shell() {
+        let mut s = snapshot();
+        s.tabs[0].favicon = Some("icon-png".into());
+        let shell = s.data(Role::Shell);
+        assert_eq!(shell["tabs"][0]["favicon"], "icon-png");
+        assert!(shell["tabs"][1].get("favicon").is_none());
+        for role in [Role::Settings, Role::Agent, Role::Directory] {
+            assert!(!s.data(role).to_string().contains("icon-png"));
+        }
+        let mut next = s.clone();
+        next.tabs[0].favicon = None;
+        assert!(!s.changed_context(&next));
+    }
+
+    #[test]
     fn settings_forms_validate_every_field_and_stay_in_the_active_view() {
         let mut s = snapshot();
         s.mode = "settings".into();
-        s.selected = "settings".into();
+        s.selected = "a".into();
+        s.tabs[0].kind = "settings".into();
         s.settings = json!({"page":"profile","revision":"draft","groups":[{
             "items":[{"title":"profile-only", "controls":[
                 {"kind":"form","id":"edit","inputs":[
@@ -636,7 +730,8 @@ mod tests {
     #[test]
     fn management_stays_in_settings_and_rejects_stale_controls() {
         let mut state = snapshot();
-        state.selected = "settings".into();
+        state.selected = "a".into();
+        state.tabs[0].kind = "settings".into();
         state.mode = "settings".into();
         state.settings = json!({"sections":[{"id":"bookmarks"}]});
         let mut action = Action {
@@ -688,6 +783,23 @@ mod tests {
         assert!(page.changed_context(&next));
         page.private = true;
         assert!(page.authorize(Role::Shell, &action).is_err());
+    }
+
+    #[test]
+    fn only_regular_shell_and_settings_receive_the_active_avatar() {
+        let mut state = snapshot();
+        let avatar = json!({"colorHex":"#123456","imageData":"profile-picture"});
+        state.profile_avatar = Some(serde_json::from_value(avatar.clone()).unwrap());
+        for role in [Role::Shell, Role::Settings] {
+            assert_eq!(state.data(role)["profileAvatar"], avatar);
+        }
+        for role in [Role::Agent, Role::Directory] {
+            assert!(state.data(role).get("profileAvatar").is_none());
+        }
+        state.private = true;
+        for role in [Role::Shell, Role::Settings] {
+            assert!(state.data(role)["profileAvatar"].is_null());
+        }
     }
 
     #[test]
@@ -872,20 +984,69 @@ mod tests {
         let mut a = Action {
             kind: "reorder".into(),
             id: "a".into(),
-            order: vec!["a".into(), "b".into()],
+            before: "c".into(),
+            order: vec!["a".into(), "b".into(), "c".into()],
             ..Default::default()
         };
         assert!(s.authorize(Role::Shell, &a).is_ok());
-        a.before = "c".into();
+        let native = s.tab_move(&a).unwrap();
+        assert!(native.before.is_empty());
+        assert_eq!(native.order, ["a", "b"]);
+        a.before.clear();
         assert!(s.authorize(Role::Shell, &a).is_err());
-        a.order.push("c".into());
+        a.before = "b".into();
+        a.order.pop();
         assert!(s.authorize(Role::Shell, &a).is_err());
     }
 
     #[test]
-    fn appearance_and_colors_are_strictly_scoped_to_normal_settings() {
+    fn internal_view_lasts_until_the_tab_changes_kind() {
+        let mut s = snapshot();
+        s.tabs[0].kind = "agent".into();
+        s.tabs[1].kind = "agent".into();
+        s.track_views(&Snapshot::default());
+        assert_ne!(s.tabs[0].view, s.tabs[1].view);
+        let mut next = s.clone();
+        next.tabs.swap(0, 1);
+        next.tabs[0].kind = "browser".into();
+        next.track_views(&s);
+        assert_eq!(next.tabs[1].view, s.tabs[0].view);
+        let mut reopened = s.clone();
+        reopened.track_views(&next);
+        assert_ne!(reopened.tabs[1].view, s.tabs[1].view);
+    }
+
+    #[test]
+    fn same_kind_tabs_keep_distinct_targets_and_order() {
+        for kind in ["settings", "agent"] {
+            let mut s = snapshot();
+            s.tabs[0].kind = kind.into();
+            s.tabs[1].kind = kind.into();
+            s.selected = "a".into();
+            s.mode = kind.into();
+            let mut next = s.clone();
+            next.selected = "b".into();
+            assert!(s.changed_context(&next));
+            let action = Action {
+                kind: "reorder".into(),
+                id: "b".into(),
+                before: "a".into(),
+                order: vec!["a".into(), "b".into(), "c".into()],
+                ..Default::default()
+            };
+            let native = s.tab_move(&action).unwrap();
+            assert_eq!(native.order, ["a", "b"]);
+            assert_eq!(native.before, "a");
+            s.tabs.swap(0, 1);
+            assert!(s.tab_move(&action).is_none());
+        }
+    }
+
+    #[test]
+    fn appearance_and_colors_are_strictly_scoped_to_the_design_page() {
         let mut state = snapshot();
         state.mode = "settings".into();
+        state.settings = json!({"page":"design"});
         let mut action = Action {
             kind: "appearance".into(),
             ..Action::default()
@@ -907,6 +1068,14 @@ mod tests {
             invalid.push_str(suffix);
             assert!(!crate::palette::valid_colors(&invalid));
         }
+        for page in [Value::Null, json!("browser"), json!("files")] {
+            state.settings["page"] = page;
+            assert!(state.authorize(Role::Settings, &action).is_err());
+            action.kind = "appearance".into();
+            assert!(state.authorize(Role::Settings, &action).is_err());
+            action.kind = "palette".into();
+        }
+        state.settings["page"] = json!("design");
         state.private = true;
         assert!(state.authorize(Role::Settings, &action).is_err());
         action.kind = "appearance".into();
@@ -918,7 +1087,8 @@ mod tests {
         let mut s = snapshot();
         s.private = true;
         s.mode = "settings".into();
-        s.selected = "settings".into();
+        s.selected = "a".into();
+        s.tabs[0].kind = "settings".into();
         assert_eq!(s.internal(), None);
         s.settings = json!({"localOnly":true,"showHidden":true,"sections":[{"id":"browser"}]});
         assert_eq!(s.internal(), Some(Role::Settings));
@@ -938,12 +1108,7 @@ mod tests {
         ] {
             let a = Action {
                 kind: kind.into(),
-                id: if kind == "close" {
-                    "settings"
-                } else {
-                    "browser"
-                }
-                .into(),
+                id: if kind == "close" { "a" } else { "browser" }.into(),
                 ..Default::default()
             };
             assert_eq!(
@@ -959,6 +1124,7 @@ mod tests {
     fn settings_only_previews_designs_from_files_not_layout_ids() {
         let mut state = snapshot();
         state.mode = "settings".into();
+        state.settings = json!({"page":"design"});
         let mut action = Action {
             kind: "layout".into(),
             ..Action::default()
@@ -968,10 +1134,22 @@ mod tests {
             assert!(state.authorize(Role::Settings, &action).is_err());
             assert!(state.authorize(Role::Shell, &action).is_err());
         }
-        for kind in ["draft", "preview", "import", "export", "reset", "rollback"] {
+        for kind in [
+            "draft",
+            "preview",
+            "import",
+            "export",
+            "reset",
+            "rollback",
+            "clearPalette",
+            "review",
+        ] {
             action.kind = kind.into();
             assert!(state.authorize(Role::Settings, &action).is_ok());
             assert!(state.authorize(Role::Shell, &action).is_err());
+            state.settings = json!({});
+            assert!(state.authorize(Role::Settings, &action).is_err());
+            state.settings = json!({"page":"design"});
         }
     }
 
@@ -1012,8 +1190,8 @@ mod tests {
     fn native_address_uses_a_readable_foreground_for_the_theme() {
         let mut g = Geometry::default();
         for (rgb, dark) in [
-            ([242, 244, 244], false),
-            ([22, 36, 47], true),
+            ([250, 249, 247], false),
+            ([7, 8, 11], true),
             ([0, 255, 0], false),
             ([0, 0, 255], true),
         ] {
@@ -1044,6 +1222,16 @@ mod tests {
             height: 0.,
         };
         assert!(g.valid(1000., 700., empty));
+        let mut collapsed = g.clone();
+        collapsed.tabs = BoxRect::default();
+        collapsed.settings = BoxRect::default();
+        assert!(!collapsed.valid(1000., 700., empty));
+        collapsed.tabs_hidden = true;
+        assert!(!collapsed.valid(1000., 700., empty));
+        collapsed.tab_toggle = Some(rect(12., 48., 32., 32.));
+        assert!(collapsed.valid(1000., 700., empty));
+        collapsed.tab_toggle = Some(rect(100., 48., 32., 32.));
+        assert!(!collapsed.valid(1000., 700., empty));
         let mac = WindowControls {
             left: 80.,
             right: 0.,

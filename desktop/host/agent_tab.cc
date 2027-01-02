@@ -74,14 +74,20 @@ void AgentTab::DropView() {
 
 void AgentTab::Show(bool visible) {
   if (view && view->IsValid()) view->SetVisible(visible);
+  if (visible_ && !visible) {
+    draft_ = owner_->prompt_->GetText().ToString();
+    owner_->composer_->SetVisible(false);
+  }
   const bool entered = !visible_ && visible;
+  if (entered) ReplaceText(owner_->prompt_, draft_);
   visible_ = visible;
   UpdateControls();
   if (entered && started_ && !busy_) Reload();
 }
 
 void AgentTab::UpdateControls() {
-  owner_->composer_->SetVisible(visible_ && !settings_ && !project_.empty());
+  if (!visible_ || inline_editor_) return;
+  owner_->composer_->SetVisible(!settings_ && !project_.empty());
   const auto hint = ProviderName() + " にメッセージを送る";
   owner_->prompt_->SetPlaceholderText(hint);
   owner_->prompt_->SetAccessibleName(hint);
@@ -215,7 +221,7 @@ void AgentTab::DesktopAction(Dict event) {
     } else if (kind == "stop" && state->GetBool("canStop")) Submit(true);
   } else if (kind == "newConversation") {
     if (!project_.empty()) { Choose(project_, {}); Display(); }
-    else owner_->SettingsAddress("gargantua://settings/providers");
+    else owner_->OpenProviderSettings();
   } else if (kind == "conversation") {
     for (const auto& project : projects_) {
       if (hidden_.contains(project.id)) continue;
@@ -444,10 +450,12 @@ void AgentTab::ListProjects(bool more) {
 void AgentTab::Choose(const std::string& project, const std::string& session) {
   ++generation_;
   const auto key = session_.empty() ? project_ : session_;
-  if (!key.empty()) drafts_[provider_ + "/" + key] = owner_->prompt_->GetText().ToString();
+  if (visible_) draft_ = owner_->prompt_->GetText().ToString();
+  if (!key.empty()) drafts_[provider_ + "/" + key] = draft_;
   project_ = project;
   session_ = session;
-  ReplaceText(owner_->prompt_, drafts_[provider_ + "/" + (session.empty() ? project : session)]);
+  draft_ = drafts_[provider_ + "/" + (session.empty() ? project : session)];
+  if (visible_) ReplaceText(owner_->prompt_, draft_);
   messages_.clear();
   history_.clear();
   before_.clear();
@@ -500,7 +508,8 @@ void AgentTab::Receive(Dict result, bool earlier) {
       } else it->running = !turn_.empty();
     }
     if (!pending_text_.empty()) {
-      if (owner_->prompt_->GetText().ToString() == pending_text_) ReplaceText(owner_->prompt_, "");
+      if (draft_ == pending_text_) draft_.clear();
+      if (visible_ && owner_->prompt_->GetText().ToString() == pending_text_) ReplaceText(owner_->prompt_, "");
       drafts_.erase(provider_ + "/" + project_);
       pending_text_.clear();
       selected_model_.clear();
@@ -645,8 +654,8 @@ void AgentTab::Follow(const Link& link) {
 
 void AgentTab::Display() {
   if (inline_editor_) {
-    if (!visible_ || owner_->management_.providers.get() != this) return;
-    auto& management = owner_->management_;
+    if (!visible_ || !owner_->ManagingProviders() || owner_->Settings().providers.get() != this) return;
+    auto& management = owner_->Settings();
     auto doc = std::make_unique<SettingsDocument>();
     DescribeProviders(*doc);
     ++management.revision;
@@ -655,7 +664,7 @@ void AgentTab::Display() {
     return;
   }
   if (owner_->common_) {
-    if (owner_->ManagingProviders() && owner_->management_.providers) owner_->management_.providers->Display();
+    if (owner_->ManagingProviders() && owner_->Settings().providers) owner_->Settings().providers->Display();
     UpdateControls();
     return;
   }

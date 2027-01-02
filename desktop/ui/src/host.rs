@@ -30,6 +30,7 @@ static APP: OnceLock<AppHandle> = OnceLock::new();
 struct Model {
     state: Snapshot,
     epoch: u64,
+    tabs_hidden: bool,
     profile: Option<Profile>,
     revision: String,
     design: Design,
@@ -111,8 +112,9 @@ fn profile_change(current: &Snapshot, next: &Snapshot) -> ProfileChange {
     }
 }
 
-fn publish(app: &AppHandle, state: Snapshot) -> Result<()> {
+fn publish(app: &AppHandle, mut state: Snapshot) -> Result<()> {
     let mut m = model(app);
+    state.track_views(&m.state);
     if m.state == state {
         return Ok(());
     }
@@ -163,6 +165,7 @@ fn publish(app: &AppHandle, state: Snapshot) -> Result<()> {
 
 impl Model {
     fn reload(&mut self) {
+        self.tabs_hidden = false;
         self.revision = "default".into();
         self.design = Design::default();
         self.appearance = self
@@ -212,18 +215,14 @@ fn present(view: Webview) -> Result<Value> {
         if !sample {
             return Ok(
                 json!({"role":"review","epoch":m.epoch,"name":m.state.profile_name,
-                "screen":if r.settings_page { json!("settingsPage") } else { json!(r.role) },"valid":r.valid,"token":r.preview.token,"appearance":r.appearance,
+                "screen":r.settings_page.unwrap_or(r.role.name()),"valid":r.valid,"token":r.preview.token,"appearance":r.appearance,
                 "platform":std::env::consts::OS,"features":view_features(false,m.state.private),"windowControls":m.state.window_controls}),
             );
         }
         (
             r.role,
             &r.design,
-            if r.settings_page {
-                review::settings_page()
-            } else {
-                review::sample(r.role, &m.state.engines, m.state.can_agent)
-            },
+            review::sample(r.role, &m.state.engines, m.state.can_agent, r.settings_page),
             r.appearance,
         )
     } else {
@@ -232,8 +231,22 @@ fn present(view: Webview) -> Result<Value> {
             return Err("この画面は非表示です".into());
         }
         let mut data = m.state.data(role);
+        if role == Role::Shell {
+            data["tabsHidden"] = json!(m.tabs_hidden);
+        }
         if matches!(role, Role::Settings | Role::Shell) {
             data["pending"] = json!(m.pending.is_some());
+        }
+        if role != Role::Shell {
+            // Keep the identifiers of other kinds and their content private.
+            let views = m.state.tabs.iter().filter(|tab| tab.kind == role.name());
+            let current = views
+                .clone()
+                .find(|tab| tab.id == m.state.selected)
+                .ok_or("タブが変更されました")?;
+            data["tab"] = json!(current.id);
+            data["view"] = json!(current.view);
+            data["openViews"] = json!(views.map(|tab| tab.view).collect::<Vec<_>>());
         }
         if role == Role::Settings && !m.state.private {
             data["hasColors"] = json!(crate::palette::has_colors(&m.design));
@@ -285,7 +298,18 @@ async fn measure(view: Webview, epoch: u64, geometry: Geometry) -> Result<()> {
         if m.review.is_some() || m.state.native() {
             return;
         }
+        if geometry.tabs_hidden != m.tabs_hidden {
+            return;
+        }
         if !valid {
+            if m.tabs_hidden {
+                // A custom layout must keep the restore control reachable.
+                m.tabs_hidden = false;
+                m.epoch += 1;
+                drop(m);
+                window::refresh_one(&app, "shell");
+                return;
+            }
             if m.design == Design::default() {
                 return;
             }
@@ -319,7 +343,27 @@ fn dispatch(app: &AppHandle, role: Role, a: Action) -> Result<()> {
     if role == Role::Directory && matches!(a.kind.as_str(), "entryMenu" | "crumbMenu") {
         return file_menu::show(app, a);
     }
-    let m = model(app);
+    let mut m = model(app);
+    if role == Role::Shell && a.kind == "toggleTabs" {
+        if m.layout
+            .as_ref()
+            .and_then(|g| g.tab_toggle.as_ref())
+            .is_none()
+        {
+            return Err("タブ一覧の切り替えボタンがありません".into());
+        }
+        m.tabs_hidden = !m.tabs_hidden;
+        drop(m);
+        window::refresh_one(app, "shell");
+        return Ok(());
+    }
+    if role == Role::Shell && a.kind == "reorder" {
+        let action = m.state.tab_move(&a).ok_or("タブの順序が変わりました")?;
+        let event = action.event(&m.state);
+        drop(m);
+        perform(app, event);
+        return Ok(());
+    }
     if role == Role::Shell
         && a.kind == "profile"
         && m.state.private
@@ -340,7 +384,7 @@ fn dispatch(app: &AppHandle, role: Role, a: Action) -> Result<()> {
     if role == Role::Settings
         && !matches!(
             a.kind.as_str(),
-            "advanced" | "toggleHidden" | "section" | "overview" | "setting" | "close"
+            "toggleHidden" | "section" | "overview" | "setting" | "close"
         )
     {
         return review::edit(app, &a);

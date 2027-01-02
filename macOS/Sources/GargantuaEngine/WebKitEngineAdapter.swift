@@ -136,6 +136,9 @@ public final class WebKitEngineSession: NSObject, RenderingEngineSession, MacEng
     public let engineID: RenderingEngineID = .webkit
     public let configuration: EngineSessionConfiguration
     public var eventHandler: EngineEventHandler?
+    public fileprivate(set) var faviconBase64: String? {
+        didSet { if oldValue != faviconBase64 { eventHandler?(.faviconChanged) } }
+    }
     public var nativeView: NSView? { isClosed ? nil : webView }
     public weak var dashboardAPIHandler: (any DashboardAPIHandling)?
     public var isDashboardAPIEnabled = false
@@ -214,6 +217,9 @@ public final class WebKitEngineSession: NSObject, RenderingEngineSession, MacEng
         )
         super.init()
         dashboardBridge?.session = self
+        if configuration.dashboard == nil, configuration.contentPreferences.imagesEnabled {
+            webConfiguration.userContentController.add(WebKitFavicon(self), contentWorld: WebKitFavicon.world, name: "favicon")
+        }
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsLinkPreview = configuration.contentPreferences.linkPreviewsEnabled
@@ -357,6 +363,7 @@ public final class WebKitEngineSession: NSObject, RenderingEngineSession, MacEng
         progressObservation?.invalidate()
         titleObservation = nil
         progressObservation = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "favicon", contentWorld: WebKitFavicon.world)
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.stopLoading()
@@ -779,7 +786,13 @@ extension WebKitEngineSession: WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         if let url = webView.url { context.url = logicalURL(for: url) }
         navigationContexts[key] = context
         activeNavigation = context
+        faviconBase64 = nil
         eventHandler?(.navigationCommitted(context))
+        if configuration.dashboard == nil, configuration.contentPreferences.imagesEnabled,
+           ["http", "https"].contains(context.url.scheme?.lowercased()) {
+            webView.callAsyncJavaScript(WebKitFavicon.script, arguments: ["generation": String(navigationGeneration)],
+                                        in: nil, in: WebKitFavicon.world, completionHandler: nil)
+        }
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -825,6 +838,7 @@ extension WebKitEngineSession: WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        faviconBase64 = nil
         navigationGeneration &+= 1
         permissionHandler?.mediaCapturePermissionContextDidChange(
             sessionID: sessionID,
@@ -845,6 +859,7 @@ extension WebKitEngineSession: WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
         var updated = context
         if let url = webView.url { updated?.url = logicalURL(for: url) }
+        faviconBase64 = nil
         eventHandler?(.navigationFailed(updated, message: error.localizedDescription))
     }
 
@@ -977,4 +992,76 @@ private final class WebKitDashboardBridge: NSObject, WKScriptMessageHandlerWithR
         case let .object(value): value.mapValues(foundationValue)
         }
     }
+}
+
+/// Resolve relative icon URLs in the document's own network context. The website
+/// cannot access the handler or replace the image/canvas APIs in this world.
+@MainActor
+private final class WebKitFavicon: NSObject, WKScriptMessageHandler {
+    static let world = WKContentWorld.world(name: "Gargantua.Favicon")
+    weak var session: WebKitEngineSession?
+
+    init(_ session: WebKitEngineSession) { self.session = session }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let session, message.frameInfo.isMainFrame, message.webView === session.nativeView,
+              let data = message.body as? [String: String], data["generation"] == String(session.navigationGeneration),
+              let png = data["png"], png.utf8.count <= 44_000, png.isEmpty || png.hasPrefix("iVBORw0KGgo") else { return }
+        session.faviconBase64 = png.isEmpty ? nil : png
+    }
+
+    static let script = #"""
+    if (!['http:', 'https:'].includes(location.protocol)) return;
+    globalThis.stopIcons?.();
+    let observer, timer, current, serial = 0;
+    async function update() {
+      const icons = Array.from(document.querySelectorAll('link[rel~="icon" i][href]'))
+        .filter(link => !link.media || matchMedia(link.media).matches)
+        .map(link => link.href)
+        .filter(url => url.length <= 131072 && /^(?:https?:|data:image\/)/i.test(url))
+        .slice(0, 4);
+      icons.push(new URL('/favicon.ico', location.origin).href);
+      const key = JSON.stringify(icons);
+      if (key === current) return;
+      current = key;
+      const request = ++serial;
+      let png = '';
+      for (const url of new Set(icons)) {
+        if (request !== serial) return;
+        try {
+          const image = new Image();
+          image.crossOrigin = 'anonymous';
+          image.referrerPolicy = 'no-referrer';
+          image.src = url;
+          await image.decode();
+          if (request !== serial) return;
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 32;
+          const scale = 32 / Math.max(image.naturalWidth, image.naturalHeight);
+          const w = image.naturalWidth * scale, h = image.naturalHeight * scale;
+          canvas.getContext('2d').drawImage(image, (32-w)/2, (32-h)/2, w, h);
+          png = canvas.toDataURL('image/png').split(',')[1];
+          if (png) break;
+        } catch { /* Try the next declared icon or the site's default. */ }
+      }
+      if (request === serial) webkit.messageHandlers.favicon.postMessage({generation, png});
+    }
+    function start() {
+      update();
+      if (!document.head) return;
+      observer = new MutationObserver(() => {
+        clearTimeout(timer);
+        timer = setTimeout(update, 100);
+      });
+      observer.observe(document.head, {childList:true, subtree:true, attributeFilter:['href','rel','media']});
+    }
+    globalThis.stopIcons = () => {
+      ++serial;
+      observer?.disconnect();
+      clearTimeout(timer);
+      document.removeEventListener('DOMContentLoaded', start);
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once:true});
+    else start();
+    """#
 }

@@ -3,23 +3,30 @@
 use super::*;
 use crate::protocol::Choice;
 use crate::store::Preview;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 pub(super) struct Review {
     pub preview: Preview,
     pub design: Design,
     pub role: Role,
-    pub settings_page: bool,
+    pub settings_page: Option<&'static str>,
     pub appearance: Appearance,
     pub valid: Option<bool>,
 }
 
 // Only the host's available controls affect this example. Never copy the
 // actual page, profile, directory or conversation into a preview.
-pub(super) fn sample(role: Role, engines: &[Choice], agent: bool) -> Value {
+pub(super) fn sample(
+    role: Role,
+    engines: &[Choice],
+    agent: bool,
+    settings_page: Option<&str>,
+) -> Value {
     match role {
         Role::Shell => {
-            json!({"profileName":"サンプル","mode":"browser","selected":"1","canAgent":agent,
-            "tabs":[{"id":"1","title":"Gargantua","kind":"browser"},
+            let icon = STANDARD.encode(include_bytes!("../../../assets/titlebar.png"));
+            json!({"profileName":"サンプル","profileAvatar":{"colorHex":"#3D8B63"},"mode":"browser","selected":"1","canAgent":agent,
+            "tabs":[{"id":"1","title":"Gargantua","kind":"browser","favicon":icon},
             {"id":"2","title":"エージェント","kind":"agent"},{"id":"3","title":"資料","kind":"directory"},
             {"id":"4","title":"設定","kind":"settings"}],"engine":engines.first().map(|e| &e.id),"engines":engines})
         }
@@ -35,21 +42,32 @@ pub(super) fn sample(role: Role, engines: &[Choice], agent: bool) -> Value {
         Role::Directory => json!({"crumbs":[{"id":"1","name":"ホーム"},{"id":"2","name":"資料"}],
             "canParent":true,"title":"資料","summary":"3項目","items":[{"id":"1","name":"写真","folder":true},
             {"id":"2","name":"しおり.pdf","detail":"1.6 MB"},{"id":"3","name":"メモ.txt","detail":"241 B"}]}),
-        Role::Settings => {
-            json!({"profileName":"サンプル","profile":"サンプルプロフィール","preferences":{"showHidden":false,"sections":[{"id":"bookmarks","title":"ブックマーク"},{"id":"activity","title":"履歴"},{"id":"sync","title":"クラウド同期"}]}})
-        }
+        Role::Settings => settings_sample(settings_page),
     }
 }
 
-pub(super) fn settings_page() -> Value {
-    json!({"profileName":"サンプル","profile":"サンプルプロフィール","preferences":{
-        "page":"bookmarks","title":"ブックマーク","summary":"サンプルプロフィール",
-        "sections":[{"id":"bookmarks","title":"ブックマーク"},{"id":"activity","title":"履歴"}],
+fn settings_sample(screen: Option<&str>) -> Value {
+    let mut prefs = match screen {
+        Some("settingsDesign") => {
+            json!({"page":"design","title":"デザイン","profileLabel":"サンプル"})
+        }
+        Some("settingsPage") => json!({
+        "page":"bookmarks","title":"ブックマーク","profileLabel":"サンプル",
         "groups":[{"id":"bookmarks","title":"ブックマークバー","items":[
             {"title":"Gargantua","detail":"https://example.org/","controls":[{"title":"開く","kind":"link"}]},
             {"title":"旅行のしおり","detail":"https://example.com/","controls":[{"title":"編集","kind":"action"}]}]},
             {"id":"folders","title":"フォルダ","items":[{"title":"資料","detail":"3 項目"}]}]
-    }})
+        }),
+        _ => json!({}),
+    };
+    prefs["sections"] = json!([
+        {"id":"profile","title":"プロフィール"},{"id":"design","title":"デザイン"},
+        {"id":"browser","title":"閲覧エンジン"},{"id":"routing","title":"URL の振り分け"},
+        {"id":"bookmarks","title":"ブックマーク"},{"id":"activity","title":"履歴"},
+        {"id":"files","title":"ローカルファイル"},{"id":"sync","title":"クラウド同期"},
+        {"id":"providers","title":"エージェントハーネス"}
+    ]);
+    json!({"profileName":"サンプル","profileAvatar":{"colorHex":"#3D8B63"},"profile":"サンプルプロフィール","preferences":prefs})
 }
 
 fn open_draft(path: PathBuf) -> Result<()> {
@@ -85,7 +103,7 @@ fn show(
         preview: p,
         design,
         role: Role::Shell,
-        settings_page: false,
+        settings_page: None,
         appearance: appearance.unwrap_or(m.appearance),
         valid: None,
     });
@@ -198,11 +216,10 @@ pub(super) fn action(app: &AppHandle, kind: &str, token: &str) -> Result<()> {
         if let Ok(appearance) = Appearance::parse(kind) {
             review.appearance = appearance;
         } else {
-            review.settings_page = kind == "settingsPage";
-            review.role = if review.settings_page {
-                Role::Settings
-            } else {
-                Role::parse(kind)?
+            (review.role, review.settings_page) = match kind {
+                "settingsDesign" => (Role::Settings, Some("settingsDesign")),
+                "settingsPage" => (Role::Settings, Some("settingsPage")),
+                _ => (Role::parse(kind)?, None),
             };
         }
         if review.role == Role::Shell {
@@ -284,7 +301,7 @@ mod tests {
             title: title.into(),
         };
         let chromium = [choice("org.gargantua.engine.chromium", "Chromium")];
-        let one = sample(Role::Shell, &chromium, false);
+        let one = sample(Role::Shell, &chromium, false, None);
         assert_eq!(one["engines"], json!(chromium));
         assert_eq!(one["engine"], chromium[0].id);
         assert_eq!(one["canAgent"], false);
@@ -292,6 +309,9 @@ mod tests {
             choice("org.gargantua.engine.webkit", "WebKit"),
             chromium[0].clone(),
         ];
-        assert_eq!(sample(Role::Shell, &both, true)["engines"], json!(both));
+        assert_eq!(
+            sample(Role::Shell, &both, true, None)["engines"],
+            json!(both)
+        );
     }
 }

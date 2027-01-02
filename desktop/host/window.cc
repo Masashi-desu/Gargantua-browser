@@ -20,7 +20,7 @@ enum Command {
   kDelete, kClear, kOK, kCancel, kPermission, kFullscreen, kQuit, kHome, kRules,
   kChoose, kExitConfirm, kBookmarks, kBookmark, kSync, kRemoteTabs, kSyncCategories, kDeviceFiles, kUp, kSettings,
   kAgents, kAgentProject, kAgentSend, kProviders, kProviderConfirm, kExecutable, kProviderValue,
-  kNumber = 60, kFirstTab = 100
+  kDesign, kFiles, kNumber = 60, kFirstTab = 100
 };
 struct SettingsSection {
   const char* id;
@@ -33,7 +33,8 @@ constexpr SettingsSection kSettingsSections[] = {
     {"activity", "履歴", kHistory}, {"downloads", "ダウンロード", kDownloads},
     {"sync", "クラウド同期", kSync}, {"providers", "エージェントハーネス", kProviders},
     {"routing", "URL の振り分け", kRules},
-    {"browser", "ブラウザ", kSettings, false}, {"profile", "プロフィール", kProfile, false},
+    {"browser", "閲覧エンジン", kSettings}, {"profile", "プロフィール", kProfile},
+    {"design", "デザイン", kDesign}, {"files", "ローカルファイル", kFiles},
     {"sync/tabs", "ほかの端末のタブ", kRemoteTabs, false},
     {"sync/devices", "外部操作（ファイル・エージェント）", kDeviceFiles, false},
     {"sync/categories", "同期する項目", kSyncCategories, false}};
@@ -309,7 +310,10 @@ void Window::Status(const std::string& text) {
 }
 void Window::Refresh() {
   if (closing_ || !window_) return;
-  connection->Call("window.state", Object(), [self = Ref<Window>(this)](Dict state) {
+  auto params = Object();
+  if (ShowingSettings() && Settings().page() == kProfile && !connection->ephemeral)
+    params->SetBool("profileAvatars", true);
+  connection->Call("window.state", params, [self = Ref<Window>(this)](Dict state) {
     if (!self->closing_) self->Apply(state);
   });
 }
@@ -330,19 +334,49 @@ void Window::ActivateFallback() {
   window_->Activate();
 }
 
-void Window::OpenSettings(int command) {
-  if (!common_ || (connection->ephemeral && command) || closing_) return;
+void Window::Management::Visit(int command) {
   if (!command) {
-    management_.position = 0;
-  } else if (command != management_.page()) {
-    if (!SectionFor(command)) return;
-    auto& path = management_.history;
-    path.resize(management_.position);
-    path.push_back(command);
-    if (path.size() > 64) path.erase(path.begin());
-    management_.position = path.size();
+    position = 0;
+  } else if (command != page()) {
+    history.resize(position);
+    history.push_back(command);
+    if (history.size() > 64) history.erase(history.begin());
+    position = history.size();
   }
-  showing_settings_ = settings_open_ = true;
+}
+
+void Window::OpenSettings(int command) {
+  if (!common_ || closing_ || (command && (connection->ephemeral || !SectionFor(command)))) return;
+  if (command && ShowingSettings()) { VisitSettings(command); return; }
+  const auto source = AgentSelected() ? selected_ : "";
+  connection->Call("tab.open", Object(), [self = Ref<Window>(this), command, source](Dict result) {
+    const auto id = Text(result, "id");
+    if (self->closing_ || id.empty()) return;
+    auto& view = self->settings_tabs_[id];
+    view.source_agent = source;
+    view.Visit(command);
+    self->Refresh();
+  });
+}
+
+void Window::OpenProviderSettings() {
+  OpenSettings(kProviders);
+}
+
+void Window::LeaveLocal(Ref<Page> page) {
+  if (!page) return;
+  RemoveLocalView(page);
+  page->files.paths.clear();
+  page->files.position = 0;
+}
+
+void Window::VisitSettings(int command) {
+  if (!common_ || selected_.empty() || closing_ || (command && connection->ephemeral)) return;
+  if (!ShowingSettings()) {
+    LeaveLocal(Current());
+    DropAgent(selected_);
+  }
+  settings_tabs_[selected_].Visit(command);
   Update(true);
   Refresh();
 }
@@ -350,13 +384,13 @@ void Window::OpenSettings(int command) {
 bool Window::SettingsAddress(const std::string& address) {
   if (!common_ || !address.starts_with("gargantua://settings")) return false;
   const std::string root = "gargantua://settings";
-  if (address == root || address == root + "/") OpenSettings();
+  if (address == root || address == root + "/") VisitSettings(0);
   else if (connection->ephemeral) Status("通常のプロフィールで開いてください。");
   else {
     for (const auto& section : kSettingsSections) {
       const auto url = root + "/" + section.id;
       if (address == url || address == url + "/") {
-        OpenSettings(section.command);
+        VisitSettings(section.command);
         return true;
       }
     }
@@ -366,26 +400,27 @@ bool Window::SettingsAddress(const std::string& address) {
 }
 
 void Window::SettingsStep(bool forward) {
-  if (forward && management_.position < management_.history.size()) ++management_.position;
-  else if (!forward && management_.position) --management_.position;
+  if (forward && Settings().position < Settings().history.size()) ++Settings().position;
+  else if (!forward && Settings().position) --Settings().position;
   else return;
   Update(true);
+  if (Settings().page() == kProfile) Refresh();
 }
 
 bool Window::ManagingProviders() const {
-  return showing_settings_ && management_.page() == kProviders && !closing_;
+  return ShowingSettings() && Settings().page() == kProviders && !closing_;
 }
 
 void Window::RenderManagement() {
-  auto& view = management_;
-  if (!common_ || closing_ || connection->ephemeral) return;
+  if (!common_ || closing_ || connection->ephemeral || !ShowingSettings()) return;
+  auto& view = Settings();
   const auto* section = SectionFor(view.page());
   if (view.providers && !ManagingProviders()) {
     if (view.providers == provider_editor_.lock()) DismissEdit();
     view.providers->visible_ = false;
     if (!section || section->command != kProviders) view.providers.reset();
   }
-  if (!section || !showing_settings_) {
+  if (!section) {
     view.rendered_page = 0;
     view.list_state = nullptr;
     view.document.reset();
@@ -396,7 +431,7 @@ void Window::RenderManagement() {
       view.list_state = nullptr;
       // Editing harness settings does not allocate an agent tab or bind a session.
       view.providers = std::make_shared<AgentTab>(this);
-      if (agents_) view.providers->provider_ = agents_->provider_;
+      if (auto source = SourceAgent()) view.providers->provider_ = source->provider_;
       view.providers->Start();
     } else if (!view.providers->visible_) {
       view.providers->visible_ = true;
@@ -416,10 +451,14 @@ void Window::RenderManagement() {
 }
 
 void Window::DescribeManagement(SettingsDocument& doc, int command) {
+  if (command == kDesign) return;  // The shared UI supplies the design controls.
   if (command == kSettings) {
-    doc.Group("engine", "閲覧エンジン", {}, "browser");
+    doc.Group("engine", "新しいタブ", {}, "browser");
     doc.Row("Chromium", "Web ページの表示に使用します。");
-    doc.Group("directory", "ローカルファイル", {}, "directory");
+    return;
+  }
+  if (command == kFiles) {
+    doc.Group("directory", "フォルダの表示", "すべてのプロフィールに適用されます。", "directory");
     const bool hidden = state_->GetBool("showHiddenFiles");
     doc.Row("隠しファイル", {}, {doc.Toggle("隠しファイルを表示", hidden, [this, hidden] {
       auto p = Object();
@@ -433,14 +472,6 @@ void Window::DescribeManagement(SettingsDocument& doc, int command) {
     doc.Row("名前", {}, {doc.Input("保存", profile_name_, "プロフィール名", [this](const std::string& value) {
       if (!value.empty()) Run("profile.rename", Param("name", value));
     })});
-    const bool active = state_->GetBool("defaultExternal");
-    doc.Row("外部リンク", "オフにすると開くたびにプロフィールを選べます。", {
-      doc.Toggle("このプロフィールで開く", active, [this, active] {
-        auto p = Object();
-        p->SetBool("enabled", !active);
-        Run("profile.default", p);
-      })
-    });
     doc.Group("profiles", "プロフィールを切り替える", {}, "profile");
     size_t regular = 0;
     Each(state_->GetList("profiles"), [&](Dict item) {
@@ -450,7 +481,7 @@ void Window::DescribeManagement(SettingsDocument& doc, int command) {
       const bool selected = id == connection->profile;
       doc.Row(Text(item, "name"), temporary ? "プライベート" : id.substr(0, 8), {
         doc.Button(selected ? "使用中" : "開く", [this, id] { Run("profile.show", Param("target", id)); }, "action", {}, !selected)
-      });
+      }, selected, selected ? state_->GetDictionary("profileAvatar") : item->GetDictionary("avatar"));
     });
     doc.Row("新しいプロフィール", {}, {doc.Input("作成", {}, "名前", [this](const std::string& name) {
       if (!name.empty()) Run("profile.create", Param("name", name));
@@ -495,33 +526,35 @@ bool Window::CanPrompt(const std::string& id) const {
 bool Window::Active(const std::string& id) const {
   // Background documents cannot prompt, open popups or take over the toolbar.
   auto page = Current();
-  return !closing_ && !showing_settings_ && selected_ == id && (!page || (!page->files.active() && !AgentSelected()));
+  return !closing_ && !ShowingSettings() && selected_ == id && (!page || (!page->files.active() && !AgentSelected()));
 }
 
 bool Window::AgentSelected() const {
-  return agents_ && agents_->id == selected_;
+  return agent_tabs_.contains(selected_);
+}
+
+std::shared_ptr<AgentTab> Window::CurrentAgent() const {
+  auto it = agent_tabs_.find(selected_);
+  return it == agent_tabs_.end() ? nullptr : it->second;
+}
+
+std::shared_ptr<AgentTab> Window::SourceAgent() const {
+  if (!ShowingSettings()) return nullptr;
+  auto it = agent_tabs_.find(Settings().source_agent);
+  return it == agent_tabs_.end() ? nullptr : it->second;
 }
 
 void Window::OpenAgents(bool settings, std::string provider) {
-  if (connection->ephemeral || closing_ || agent_opening_) return;
-  if (agents_) {
-    agents_->Mode(settings);
-    if (!provider.empty()) agents_->SwitchProvider(provider);
-    showing_settings_ = false;
-    if (!AgentSelected()) Select(agents_->id);
-    else Update(true);
-    return;
-  }
-  agent_opening_ = true;
+  if (connection->ephemeral || closing_) return;
   connection->Call("harness.open", Object(), [self = Ref<Window>(this), settings, provider](Dict result) {
-    self->agent_opening_ = false;
     const auto id = Text(result, "id");
     if (self->closing_ || id.empty()) return;
-    self->agents_ = std::make_shared<AgentTab>(self.get(), id, settings);
-    if (!provider.empty()) self->agents_->provider_ = provider;
+    auto& agent = self->agent_tabs_[id];
+    agent = std::make_shared<AgentTab>(self.get(), id, settings);
+    if (!provider.empty()) agent->provider_ = provider;
     if (self->common_) {
       // Only the fallback transcript needs a separate static CEF context.
-      self->agents_->Start();
+      agent->Start();
       self->Refresh();
       return;
     }
@@ -529,19 +562,29 @@ void Window::OpenAgents(bool settings, std::string provider) {
       self->agent_context_ = StaticContext(Text(result, "cache"), [self](Ref<CefRequestContext>) {
         if (self->closing_) return;
         self->agent_ready_ = true;
-        if (self->agents_) self->agents_->Start();
+        for (auto& entry : self->agent_tabs_) entry.second->Start();
       });
     }
-    if (self->agent_ready_) self->agents_->Start();
+    if (self->agent_ready_) agent->Start();
     if (!self->agent_context_) self->Status("エージェント画面を開けません。");
     self->Refresh();
   });
 }
 
 void Window::DropAgent(const std::string& id) {
-  if (!agents_ || id != agents_->id) return;
-  agents_->DropView();
-  agents_.reset();
+  auto node = agent_tabs_.extract(id);
+  if (node.empty()) return;
+  node.mapped()->Show(false);
+  node.mapped()->DropView();
+  for (auto& [tab, view] : settings_tabs_) {
+    if (view.source_agent != id) continue;
+    view.source_agent.clear();
+    if (view.providers) {
+      view.document.reset();
+      if (tab == selected_) view.providers->Display();
+    }
+  }
+  if (selected_ != id) return;
   Replace(prompt_, "");
   composer_->SetVisible(false);
 }
@@ -573,11 +616,12 @@ void Window::Apply(Dict state) {
   const auto selected = Text(windows->GetDictionary(windows->GetSize() - 1), "selectedTabID");
   const bool changed = selected != selected_;
   if (changed) {
-    showing_settings_ = false;
+    if (auto agent = CurrentAgent()) agent->Show(false);
+    if (ShowingSettings() && Settings().providers) Settings().providers->visible_ = false;
     DismissEdit();
     selected_ = selected;
     auto page = Current();
-    Replace(address_, AgentSelected() ? agents_->Address() : page ? page->Address() : "");
+    Replace(address_, AgentSelected() ? CurrentAgent()->Address() : page ? page->Address() : "");
     Status("");
   }
   strip_->RemoveAllChildViews();
@@ -597,7 +641,7 @@ void Window::Apply(Dict state) {
     auto title = Text(tab, "title");
     if (title.empty()) title = Text(tab, "url");
     if (auto p = pages_.find(id); p != pages_.end() && p->second->files.active()) title = p->second->files.title;
-    if (agents_ && agents_->id == id) title = agents_->Title();
+    if (auto it = agent_tabs_.find(id); it != agent_tabs_.end()) title = it->second->Title();
     auto command = kFirstTab + static_cast<int>(index);
     tab_indices_[command] = id;
     auto item = Button(command, Short(title, 18), title.empty() ? "新しいタブ" : title);
@@ -629,7 +673,7 @@ void Window::Apply(Dict state) {
 
 void Window::Attach(Dict tab, Dict binding) {
   const auto id = Text(tab, "id");
-  if (pages_.contains(id) || !Active(id)) return;
+  if (pages_.contains(id) || id != selected_ || closing_) return;
   if (Text(binding, "profileId") != connection->profile || Text(binding, "tabId") != id) return;
   auto url = Text(tab, "url");
   Ref<Page> page = new Page(this, binding->Copy(false));
@@ -648,13 +692,13 @@ void Window::Attach(Dict tab, Dict binding) {
   if (auto folder = pending_folders_.extract(id); !folder.empty()) {
     const auto& [path, cache] = folder.mapped();
     VisitLocal(path, cache);
-  } else if (url.empty() && !AgentSelected()) FocusAddress();
+  } else if (url.empty() && !AgentSelected() && !ShowingSettings()) FocusAddress();
 }
 void Window::ShowContent() {
   auto page = Current();
   const bool local = page && page->files.active();
   const bool agent = AgentSelected();
-  if (agents_) agents_->Show(agent && !showing_settings_);
+  if (auto chat = CurrentAgent()) chat->Show(true);
   bool at_home = !agent && (!page || (!local && page->url.empty() && !page->loading));
   home_->SetVisible(at_home && !custom_home_);
   if (custom_home_ && custom_home_->IsValid()) custom_home_->SetVisible(at_home);
@@ -669,9 +713,9 @@ void Window::Update(bool sync_address) {
   auto page = Current();
   if (!window_ || closing_ || !page) return;
   const bool agent = AgentSelected();
-  const auto display = agent ? agents_->Address() : page->Address();
+  const auto display = agent ? CurrentAgent()->Address() : page->Address();
   const bool local = page->files.active();
-  const auto title = agent ? agents_->Title() : local ? page->files.title : (page->title.empty() ? display : page->title);
+  const auto title = agent ? CurrentAgent()->Title() : local ? page->files.title : (page->title.empty() ? display : page->title);
   window_->SetTitle(Short(title, 85) + "  ·  " + profile_name_ + "  —  Gargantua");
   if ((sync_address || !address_->HasFocus()) && address_->GetText().ToString() != display) Replace(address_, display);
   back_->SetVisible(!agent);
@@ -741,6 +785,8 @@ void Window::PublishDesktop(bool sync_address) {
   auto snapshot = Object();
   snapshot->SetString("profile", connection->profile);
   snapshot->SetString("profileName", profile_name_);
+  if (auto avatar = state_->GetDictionary("profileAvatar"); avatar && !connection->ephemeral)
+    snapshot->SetDictionary("profileAvatar", avatar->Copy(false));
   snapshot->SetBool("private", connection->ephemeral);
   auto status = status_->IsVisible() ? status_->GetText().ToString() : "";
   if (auto menu = ProfileMenu()) {
@@ -748,9 +794,9 @@ void Window::PublishDesktop(bool sync_address) {
     snapshot->SetDictionary("profileMenu", menu);
   }
   snapshot->SetString("status", status);
-  snapshot->SetString("selected", showing_settings_ ? "settings" : selected_);
-  const auto* section = SectionFor(management_.page());
-  const std::string mode = showing_settings_ ? "settings" :
+  snapshot->SetString("selected", selected_);
+  const auto* section = ShowingSettings() ? SectionFor(Settings().page()) : nullptr;
+  const std::string mode = ShowingSettings() ? "settings" :
                            agent ? "agent" : local ? "directory" : "browser";
   snapshot->SetString("mode", mode);
   const bool home = mode == "browser" && page->url.empty() && !page->loading;
@@ -758,8 +804,8 @@ void Window::PublishDesktop(bool sync_address) {
   snapshot->SetBool("home", home && !approved_home);
   snapshot->SetBool("pageFullscreen", mode == "browser" && !home && page->browser &&
                     page->browser->IsValid() && page->browser->GetHost()->IsFullscreen());
-  snapshot->SetBool("canBack", showing_settings_ ? management_.position > 0 : !agent && (local || page->back));
-  snapshot->SetBool("canForward", showing_settings_ ? management_.position < management_.history.size() :
+  snapshot->SetBool("canBack", ShowingSettings() ? Settings().position > 0 : !agent && (local || page->back));
+  snapshot->SetBool("canForward", ShowingSettings() ? Settings().position < Settings().history.size() :
                     !agent && (page->files.forward() || (!local && page->forward)));
   snapshot->SetBool("loading", mode == "browser" && page->loading);
   snapshot->SetBool("canAgent", !connection->ephemeral);
@@ -773,27 +819,26 @@ void Window::PublishDesktop(bool sync_address) {
   }
   snapshot->SetList("engines", engines);
   auto preferences = Object();
-  if (showing_settings_ && section && management_.document) {
+  if (ShowingSettings() && section && Settings().document) {
     preferences->SetString("page", section->id);
     preferences->SetString("title", section->title);
-    preferences->SetString("summary", profile_name_);
-    preferences->SetString("revision", std::to_string(management_.revision));
-    preferences->SetList("groups", management_.document->Groups());
+    preferences->SetString("profileLabel", profile_name_);
+    preferences->SetString("revision", std::to_string(Settings().revision));
+    preferences->SetList("groups", Settings().document->Groups());
   }
-  preferences->SetBool("showHidden", state_->GetBool("showHiddenFiles"));
-  if (connection->ephemeral) preferences->SetBool("localOnly", true);
+  if (connection->ephemeral) {
+    preferences->SetBool("localOnly", true);
+    preferences->SetBool("showHidden", state_->GetBool("showHiddenFiles"));
+  }
   auto sections = CefListValue::Create();
-  auto more = CefListValue::Create();
   for (const auto& destination : kSettingsSections) {
     if (connection->ephemeral) break;
-    if (!destination.listed && destination.command != kSettings && destination.command != kProfile) continue;
+    if (!destination.listed) continue;
     auto item = Param("id", destination.id);
     item->SetString("title", destination.title);
-    auto list = destination.listed ? sections : more;
-    list->SetDictionary(list->GetSize(), item);
+    sections->SetDictionary(sections->GetSize(), item);
   }
   preferences->SetList("sections", sections);
-  preferences->SetList("more", more);
   snapshot->SetDictionary("settings", preferences);
   auto tabs = CefListValue::Create();
   Each(state_->GetList("tabs"), [&](Dict record) {
@@ -803,27 +848,29 @@ void Window::PublishDesktop(bool sync_address) {
     auto title = Text(record, "title");
     if (title.empty()) title = Text(record, "url");
     std::string kind = "browser";
-    if (agents_ && agents_->id == id) {
+    if (auto entry = settings_tabs_.find(id); entry != settings_tabs_.end()) {
+      const auto* current = SectionFor(entry->second.page());
+      kind = "settings";
+      title = current ? std::string("設定 · ") + current->title : "設定";
+    } else if (auto it = agent_tabs_.find(id); it != agent_tabs_.end()) {
       kind = "agent";
-      title = agents_->Title();
+      title = it->second->Title();
     } else if (auto p = pages_.find(id); p != pages_.end()) {
       if (p->second->files.active()) {
         kind = "directory";
         title = p->second->files.title;
-      } else if (!p->second->title.empty()) title = p->second->title;
+      } else {
+        if (!p->second->title.empty()) title = p->second->title;
+        else if (!p->second->url.empty()) title = p->second->url;
+        if (!p->second->favicon.empty()) tab->SetString("favicon", p->second->favicon);
+      }
     }
     tab->SetString("title", Short(title, 512));
     tab->SetString("kind", kind);
     tabs->SetDictionary(tabs->GetSize(), tab);
   });
-  if (settings_open_) {
-    auto tab = Param("id", "settings");
-    tab->SetString("title", section ? std::string("設定 · ") + section->title : "設定");
-    tab->SetString("kind", "settings");
-    tabs->SetDictionary(tabs->GetSize(), tab);
-  }
   snapshot->SetList("tabs", tabs);
-  if (mode == "agent") snapshot->SetDictionary("agent", agents_->Desktop());
+  if (mode == "agent") snapshot->SetDictionary("agent", CurrentAgent()->Desktop());
   if (mode == "directory") {
     auto& files = page->files;
     auto directory = files.desktop ? files.desktop->Copy(false) : Param("summary", "読み込み中…");
@@ -833,8 +880,8 @@ void Window::PublishDesktop(bool sync_address) {
     directory->SetBool("openOnDoubleClick", false);
     snapshot->SetDictionary("directory", directory);
   }
-  std::string display = showing_settings_ ? "gargantua://settings" : agent ? agents_->Address() : page->Address();
-  if (showing_settings_ && section) display += std::string("/") + section->id;
+  std::string display = ShowingSettings() ? "gargantua://settings" : agent ? CurrentAgent()->Address() : page->Address();
+  if (ShowingSettings() && section) display += std::string("/") + section->id;
   common_->Address(display, sync_address);
   if (approved_home) common_->Show(home_slot_, desktop_home_);
   else common_->Show(selected_, mode == "browser" && !home ? page->browser : nullptr);
@@ -851,23 +898,23 @@ void Window::DesktopAction(Dict event) {
   }
   const auto id = Text(event, "id");
   if (kind != "nativeAddress" && (Text(event, "profile") != connection->profile ||
-      Text(event, "selected") != (showing_settings_ ? "settings" : selected_))) return;
+      Text(event, "selected") != selected_)) return;
   auto page = Current();
   if (!page || !state_) return;
-  if (kind == "setting" || kind == "section" || kind == "overview" || kind == "advanced" || kind == "toggleHidden") {
-    const auto* current = SectionFor(management_.page());
-    if (!showing_settings_ || (connection->ephemeral && kind != "toggleHidden") || Text(event, "page") != (current ? current->id : "")) return;
+  if (kind == "setting" || kind == "section" || kind == "overview" || kind == "toggleHidden") {
+    if (!ShowingSettings()) return;
+    const auto* current = SectionFor(Settings().page());
+    if ((connection->ephemeral && kind != "toggleHidden") || Text(event, "page") != (current ? current->id : "")) return;
     if (kind == "setting") {
-      if (!current || !management_.document || Text(event, "revision") != std::to_string(management_.revision)) return;
-      if (auto run = management_.document->Resolve(id)) run(Text(event, "value"));
+      if (!current || !Settings().document || Text(event, "revision") != std::to_string(Settings().revision)) return;
+      if (auto run = Settings().document->Resolve(id)) run(Text(event, "value"));
       return;
     }
-    if (kind == "overview") { OpenSettings(); return; }
-    if (kind == "advanced" && !current) { OpenSettings(kSettings); return; }
+    if (kind == "overview") { VisitSettings(0); return; }
     if (kind == "section") {
       for (const auto& section : kSettingsSections) {
-        if (id == section.id && (section.listed || section.command == kSettings || section.command == kProfile)) {
-          OpenSettings(section.command);
+        if (id == section.id && section.listed) {
+          VisitSettings(section.command);
           return;
         }
       }
@@ -875,18 +922,12 @@ void Window::DesktopAction(Dict event) {
     }
     if (current || kind != "toggleHidden") return;
   }
-  if (kind == "settings" || (kind == "select" && id == "settings")) {
-    if (kind == "settings" || settings_open_) OpenSettings(kind == "settings" ? 0 : management_.page());
+  if (kind == "settings") {
+    OpenSettings();
   } else if (kind == "close") {
-    if (id == "settings") {
-      settings_open_ = showing_settings_ = false;
-      ClearManagement();
-      Update(true);
-    } else CloseTab(id);
+    CloseTab(id);
   } else if (kind == "select") {
-    showing_settings_ = false;
-    if (id == selected_) Update(true);
-    else Select(id);
+    Select(id);
   } else if (kind == "reorder") {
     const auto order = event->GetList("order");
     if (!order) return;
@@ -910,22 +951,20 @@ void Window::DesktopAction(Dict event) {
     const auto value = Text(event, "value");
     if (value.empty()) return;
     if (SettingsAddress(value)) return;
-    if (showing_settings_) { showing_settings_ = false; Update(true); }
     Replace(address_, value);
     Submit();
   } else if (kind == "address") common_->FocusAddress();
   else if (kind == "newTab") OpenTab();
   else if (kind == "private") Action(kPrivate);
-  else if ((kind == "bookmark" || kind == "favorite") && !showing_settings_ && !AgentSelected())
+  else if ((kind == "bookmark" || kind == "favorite") && !ShowingSettings() && !AgentSelected())
     Action(kind == "favorite" ? kStar : kBookmark);
   else if ((kind == "sync" || kind == "activity" || kind == "downloads") && !connection->ephemeral) {
     OpenSettings(kind == "sync" ? kSync : kind == "activity" ? kHistory : kDownloads);
   }
-  else if (kind == "manageAgent" && !connection->ephemeral && !showing_settings_ && AgentSelected()) {
-    if (Text(event, "session") != agents_->DesktopKey(agents_->project_, agents_->session_)) return;
+  else if (kind == "manageAgent" && !connection->ephemeral && !ShowingSettings() && AgentSelected()) {
+    if (Text(event, "session") != CurrentAgent()->DesktopKey(CurrentAgent()->project_, CurrentAgent()->session_)) return;
     // The settings tab can outlive the conversation that opened it.
-    if (auto editor = management_.providers) editor->SwitchProvider(agents_->provider_);
-    OpenSettings(kProviders);
+    OpenProviderSettings();
   }
   else if ((kind == "profile" || kind == "newProfile") && !connection->ephemeral) OpenSettings(kProfile);
   else if (kind == "incoming") Status("選択待ちのリンクはありません。");
@@ -940,26 +979,24 @@ void Window::DesktopAction(Dict event) {
     auto params = Param("target", id);
     if (!request.empty()) params->SetString("id", request);
     Run(request.empty() ? "profile.show" : "route.choose", params);
-  } else if (showing_settings_ && (kind == "back" || kind == "forward")) {
+  } else if (ShowingSettings() && (kind == "back" || kind == "forward")) {
     SettingsStep(kind == "forward");
-  } else if (showing_settings_ && kind == "reload") {
-    if (management_.providers) management_.providers->Reload();
+  } else if (ShowingSettings() && kind == "reload") {
+    if (Settings().providers) Settings().providers->Reload();
     Refresh();
-  } else if (kind == "toggleHidden" && showing_settings_) {
+  } else if (kind == "toggleHidden" && ShowingSettings()) {
     auto prefs = Object();
     prefs->SetBool("enabled", !state_->GetBool("showHiddenFiles"));
     Run("files.showHidden", prefs);
   } else if (kind == "agent" && !connection->ephemeral) {
-    showing_settings_ = false;
     OpenAgents();
-    Update(true);
-  } else if (!showing_settings_) {
+  } else if (!ShowingSettings()) {
     if (kind == "leaveFullscreen" && page->browser && page->browser->IsValid())
       page->browser->GetHost()->ExitFullscreen(true);
     else if (kind == "back") Action(kBack);
     else if (kind == "forward") Action(kForward);
     else if (kind == "reload") Action(kReload);
-    else if (AgentSelected()) agents_->DesktopAction(event);
+    else if (AgentSelected()) CurrentAgent()->DesktopAction(event);
     else if (page->files.active()) {
       auto& files = page->files;
       if (kind == "parent") Action(kUp);
@@ -985,11 +1022,18 @@ void Window::Submit() {
   if (SettingsAddress(text)) return;
   const bool providers = text == "gargantua://settings/providers" || text == "gargantua://settings/providers/";
   if (providers || text == "gargantua://agents" || text == "gargantua://agents/") {
-    Replace(address_, AgentSelected() ? agents_->Address() : page->Address());
+    Replace(address_, AgentSelected() ? CurrentAgent()->Address() : page->Address());
     if (connection->ephemeral) Status("通常のプロフィールで開いてください。");
-    else {
-      OpenAgents(providers);
-    }
+    else if (common_) {
+      DropSettings(selected_);
+      if (!AgentSelected()) {
+        LeaveLocal(page);
+        auto& agent = agent_tabs_[selected_];
+        agent = std::make_shared<AgentTab>(this, selected_, false);
+        agent->Start();
+      }
+      Update(true);
+    } else OpenAgents(providers);
     return;
   }
   if (text.starts_with("gargantua://agents") || text.starts_with("gargantua://settings/providers")) {
@@ -1001,21 +1045,22 @@ void Window::Submit() {
         if (self->closing_ || page != self->Current()) return;
         const auto path = Text(result, "localPath");
         if (!path.empty()) {
+          self->DropSettings(page->id);
           self->DropAgent(page->id);
           self->VisitLocal(path, Text(result, "cache"));
           return;
         }
         const auto url = Text(result, "url");
         if (url.empty()) {
-          Replace(self->address_, self->AgentSelected() ? self->agents_->Address() : page->Address());
+          Replace(self->address_, self->AgentSelected() ? self->CurrentAgent()->Address() : page->Address());
           if (result->GetBool("pending")) self->Refresh();
           return;
         }
+        self->DropSettings(page->id);
         self->DropAgent(page->id);
-        self->RemoveLocalView(page);
-        page->files.paths.clear();
-        page->files.position = 0;
+        self->LeaveLocal(page);
         page->Load(url);
+        self->Update(true);
         if (page->view && page->view->IsValid()) page->view->RequestFocus();
         self->address_->SetText(url);
         if (self->common_) self->common_->Address(url, true);
@@ -1026,7 +1071,7 @@ bool Window::OnKeyboardEvent(Ref<CefTextfield> field, const CefKeyboardInputEven
   if (event.type != CEF_KEY_EVENT_RAWKEYDOWN && event.type != CEF_KEY_EVENT_KEYDOWN) return false;
   if (event.windows_key_code == 13) {
     if (field->IsSame(prompt_)) {
-      if (AgentSelected()) agents_->Submit(false);
+      if (AgentSelected()) CurrentAgent()->Submit(false);
     } else if (field->IsSame(address_)) Submit();
     else if (editing_) SubmitEdit();
     return true;
@@ -1036,8 +1081,8 @@ bool Window::OnKeyboardEvent(Ref<CefTextfield> field, const CefKeyboardInputEven
     Status("");
     auto page = Current();
     if (page) {
-      Replace(address_, AgentSelected() ? agents_->Address() : page->Address());
-      if (AgentSelected() && agents_->view) agents_->view->RequestFocus();
+      Replace(address_, AgentSelected() ? CurrentAgent()->Address() : page->Address());
+      if (AgentSelected() && CurrentAgent()->view) CurrentAgent()->view->RequestFocus();
       else if (page->files.view) page->files.view->RequestFocus();
       else if (page->view && !page->files.active()) page->view->RequestFocus();
     }
@@ -1073,7 +1118,7 @@ void Window::Action(int command) {
     case kAddress: FocusAddress(); break;
     case kAgents: OpenAgents(); break;
     case kProviders: OpenAgents(true); break;
-    case kAgentSend: if (AgentSelected()) agents_->Submit(true); break;
+    case kAgentSend: if (AgentSelected()) CurrentAgent()->Submit(true); break;
     case kUp:
       if (page && page->files.active() && !page->files.parent.empty()) VisitLocal(page->files.parent);
       break;
@@ -1094,7 +1139,7 @@ void Window::Action(int command) {
       break;
     case kReload:
       Status("");
-      if (AgentSelected()) agents_->Reload();
+      if (AgentSelected()) CurrentAgent()->Reload();
       else if (page && page->files.active()) ShowLocal(page);
       else if (page) page->Reload();
       break;
@@ -1158,14 +1203,18 @@ void Window::CloseTab(const std::string& id) {
   pending_folders_.erase(id);
   auto found = pages_.find(id);
   if (found != pages_.end()) found->second->Close();
-  else Run("tab.close", Param("tabId", id));
+  else {
+    DropSettings(id);
+    DropAgent(id);
+    Run("tab.close", Param("tabId", id));
+  }
 }
 
 void Window::Ask(const std::string& prompt, const std::string& value, int action) {
   DismissEdit();
   if (common_) return;  // Shared forms and protected prompts never show the fallback window.
   if (action == kProviderValue || action == kExecutable) {
-    auto editor = agents_;
+    auto editor = CurrentAgent();
     if (!editor || !editor->visible_) return;
     provider_editor_ = editor;
   }
@@ -1210,10 +1259,10 @@ void Window::Permission(const std::string& prompt, std::function<void(bool)> ans
   }, 30000);
 }
 void Window::AskProvider(const std::string& question, std::function<void(bool)> answer) {
-  if (!editing_ && ManagingProviders() && management_.providers) {
-    auto editor = management_.providers;
+  if (!editing_ && ManagingProviders() && Settings().providers) {
+    auto editor = Settings().providers;
     bool granted = CommonUI::Confirm(question);
-    answer(granted && ManagingProviders() && editor == management_.providers);
+    answer(granted && ManagingProviders() && editor == Settings().providers);
     return;
   }
   if (editing_ || !AgentSelected() || !window_ || !window_->IsActive()) return;
@@ -1243,7 +1292,7 @@ void Window::SubmitEdit() {
       break;
     case kAgentProject:
       if (text.empty()) { input_->RequestFocus(); return; }
-      if (AgentSelected()) agents_->Add(text);
+      if (AgentSelected()) CurrentAgent()->Add(text);
       break;
     case kNewProfile:
     case kRename:
@@ -1475,6 +1524,14 @@ std::vector<Window::SettingsItem> Window::ManagementItems(int command, bool embe
       add(Short(Text(item, "suggestedFilename")) + "   ·   " + title);
     }
   } else if (command == kRules) {
+    if (embedded) {
+      const bool active = state_->GetBool("defaultExternal");
+      add("外部リンクをこのプロフィールで開く", [this, active] {
+        auto p = Object();
+        p->SetBool("enabled", !active);
+        Run("profile.default", p);
+      }, "オフにすると開くたびにプロフィールを選べます。", Role::Toggle, active);
+    }
     auto page = Current();
     if (page && !page->files.active() && !AgentSelected() && WebURL(page->url)) {
       add("このホストを現在のプロフィールで開く", [this, url = page->url] {
@@ -1588,7 +1645,7 @@ void Window::Menu(int command) {
       auto name = Text(item, "title");
       if (name.empty()) name = Text(item, "url");
       if (auto p = pages_.find(id); p != pages_.end() && p->second->files.active()) name = p->second->files.title;
-      if (agents_ && agents_->id == id) name = agents_->Title();
+      if (auto it = agent_tabs_.find(id); it != agent_tabs_.end()) name = it->second->Title();
       add((id == selected_ ? "✓  " : "    ") + Short(name), [this, id] { Select(id); });
     });
     menu_->AddSeparator();
@@ -1648,7 +1705,7 @@ bool Window::CanClose(Ref<CefWindow>) {
     return false;
   }
   if (pages_.empty()) {
-    ClearManagement();
+    settings_tabs_.clear();
     closing_ = true;
     SyncHome(nullptr);
     return home_children_ == 0;
@@ -1696,6 +1753,7 @@ void Window::ConfirmExit(std::function<void(bool)> answer) {
 void Window::RemoveView(const std::string& id) {
   auto it = pages_.find(id);
   if (it == pages_.end()) return;
+  DropSettings(id);
   DropAgent(id);
   RemoveLocalView(it->second);
   if (common_) common_->Release(id);
@@ -1706,6 +1764,7 @@ void Window::RemoveView(const std::string& id) {
 void Window::Closed(const std::string& id) {
   auto it = pages_.find(id);
   if (it == pages_.end()) return;
+  DropSettings(id);
   DropAgent(id);
   RemoveLocalView(it->second);
   auto view = it->second->view;
@@ -1735,7 +1794,8 @@ void Window::OnWindowDestroyed(Ref<CefWindow>) {
   desktop_home_ = nullptr;
   home_context_ = nullptr;
   files_context_ = nullptr;
-  agents_.reset();
+  agent_tabs_.clear();
+  settings_tabs_.clear();
   agent_context_ = nullptr;
   prompt_ = nullptr;
   send_ = nullptr;

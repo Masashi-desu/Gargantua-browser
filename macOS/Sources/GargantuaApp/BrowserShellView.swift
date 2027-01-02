@@ -6,8 +6,8 @@ import GargantuaSync
 import SwiftUI
 
 private enum BrowserContentIdentity: Hashable {
-    case settings
-    case agents(ProfileID)
+    case settings(TabID)
+    case agents(TabID)
     case tab(TabID)
     case profileRequired
     case loading
@@ -180,47 +180,36 @@ struct BrowserShellView: View {
             HStack(alignment: .bottom, spacing: 0) {
                 HStack(alignment: .bottom, spacing: BrowserChromeStyle.tabSpacing) {
                     ForEach(model.activeTabs) { tab in
-                        TabChip(
-                            tab: tab,
-                            localBrowser: model.localFiles[tab.id],
-                            isSelected: !model.showingTool && model.selectedTabID == tab.id,
-                            selectedBackgroundNamespace: selectedTabBackgroundNamespace,
-                            select: { Task { await model.selectTab(tab.id) } },
-                            close: { Task { await model.closeTab(tab.id) } }
-                        )
+                        let selected = model.selectedTabID == tab.id
+                        let settings = model.settingsTabs[tab.id] != nil
+                        Group {
+                            if settings || model.agentTabs[tab.id] != nil {
+                                ToolTabChip(
+                                    title: settings ? "設定" : "エージェント",
+                                    symbol: settings ? "gearshape.fill" : "terminal",
+                                    isSelected: selected,
+                                    selectedBackgroundNamespace: selectedTabBackgroundNamespace,
+                                    select: { Task { await model.selectTab(tab.id) } },
+                                    close: { Task { await model.closeTab(tab.id) } }
+                                )
+                            } else {
+                                TabChip(
+                                    tab: tab,
+                                    localBrowser: model.localFiles[tab.id],
+                                    favicon: model.favicon(for: tab),
+                                    isSelected: selected,
+                                    selectedBackgroundNamespace: selectedTabBackgroundNamespace,
+                                    select: { Task { await model.selectTab(tab.id) } },
+                                    close: { Task { await model.closeTab(tab.id) } }
+                                )
+                            }
+                        }
                         .padding(.top, 4)
                         .transition(tabLifecycleTransition)
-                        .zIndex(!model.showingTool && model.selectedTabID == tab.id ? 1 : 0)
-                    }
-
-                    if model.agentTab != nil {
-                        ToolTabChip(
-                            title: "エージェント", symbol: "terminal",
-                            isSelected: model.isAgentTabSelected,
-                            selectedBackgroundNamespace: selectedTabBackgroundNamespace,
-                            select: model.openAgentTab,
-                            close: model.closeAgentTab
-                        )
-                        .padding(.top, 4)
-                        .transition(tabLifecycleTransition)
-                        .zIndex(model.isAgentTabSelected ? 1 : 0)
-                    }
-                    if model.isSettingsTabOpen {
-                        ToolTabChip(
-                            title: "設定", symbol: "gearshape.fill",
-                            isSelected: model.isSettingsTabSelected,
-                            selectedBackgroundNamespace: selectedTabBackgroundNamespace,
-                            select: model.selectSettingsTab,
-                            close: model.closeSettingsTab
-                        )
-                        .padding(.top, 4)
-                        .transition(tabLifecycleTransition)
-                        .zIndex(model.isSettingsTabSelected ? 1 : 0)
+                        .zIndex(selected ? 1 : 0)
                     }
                 }
                 .animation(tabLifecycleAnimation, value: model.activeTabs.map(\.id))
-                .animation(tabLifecycleAnimation, value: model.agentTab != nil)
-                .animation(tabLifecycleAnimation, value: model.isSettingsTabOpen)
                 .animation(tabSelectionAnimation, value: selectedTabAnimationKey)
 
                 Button { Task { await model.newTab() } } label: {
@@ -235,8 +224,8 @@ struct BrowserShellView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 4)
                 .help("新しいタブ")
-                if model.activeProfile?.isEphemeral == false && model.agentTab == nil {
-                    Button(action: model.openAgentTab) {
+                if model.activeProfile?.isEphemeral == false {
+                    Button(action: { Task { await model.openAgentTab() } }) {
                         Image(systemName: "terminal").font(.system(size: 13, weight: .medium))
                             .frame(width: 30, height: 30).contentShape(Rectangle())
                     }
@@ -306,7 +295,7 @@ struct BrowserShellView: View {
                 }
                 if model.activeProfile?.isEphemeral != true || model.selectedLocalURL != nil {
                     Button {
-                        model.openSettingsTab(page: model.selectedLocalURL == nil ? nil : .files)
+                        Task { await model.openSettingsTab(page: model.selectedLocalURL == nil ? nil : .files) }
                     } label: {
                         Image(systemName: "gearshape")
                             .font(.system(size: 14, weight: .medium))
@@ -430,8 +419,7 @@ struct BrowserShellView: View {
     private var content: some View {
         if model.isAgentTabSelected, let workspace = model.agentTab, let sync = model.cloud {
             AgentTabView(workspace: workspace, sync: sync) {
-                model.providerSelection = workspace.provider
-                model.openSettingsTab(page: .providers)
+                Task { await model.openSettingsTab(page: .providers) }
             }
         } else if model.isSettingsTabSelected {
             GargantuaSettingsView()
@@ -477,15 +465,15 @@ struct BrowserShellView: View {
     }
 
     private var contentIdentity: BrowserContentIdentity {
-        if model.isAgentTabSelected, let profileID = model.activeProfileID { return .agents(profileID) }
-        if model.isSettingsTabSelected { return .settings }
-        if let selectedTabID = model.selectedTabID { return .tab(selectedTabID) }
+        if let id = model.selectedTabID {
+            if model.isAgentTabSelected { return .agents(id) }
+            if model.isSettingsTabSelected { return .settings(id) }
+            return .tab(id)
+        }
         return model.activeProfileID == nil ? .profileRequired : .loading
     }
 
     private var selectedTabAnimationKey: String {
-        if model.isAgentTabSelected { return "agents" }
-        if model.isSettingsTabSelected { return "settings" }
         return model.selectedTabID?.description ?? "none"
     }
 
@@ -603,6 +591,7 @@ private struct MediaPermissionView: View {
 private struct TabChip: View {
     let tab: BrowserTab
     let localBrowser: LocalFileBrowser?
+    let favicon: String?
     let isSelected: Bool
     let selectedBackgroundNamespace: Namespace.ID
     let select: () -> Void
@@ -611,9 +600,14 @@ private struct TabChip: View {
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 7) {
-                Image(systemName: symbol)
-                    .font(.caption)
-                    .foregroundStyle(isSelected ? .primary : .secondary)
+                if let favicon, let data = Data(base64Encoded: favicon), let image = NSImage(data: data) {
+                    Image(nsImage: image).resizable().scaledToFit().frame(width: 15, height: 15)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.caption)
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                }
                 Text(localBrowser?.url?.lastPathComponent ?? (tab.title.isEmpty ? (tab.url?.host ?? "新しいタブ") : tab.title))
                     .font(.caption)
                     .lineLimit(1)

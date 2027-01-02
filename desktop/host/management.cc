@@ -16,9 +16,11 @@ void SettingsDocument::Group(const std::string& id, const std::string& title,
   groups_->SetDictionary(groups_->GetSize(), group);
 }
 
-void SettingsDocument::Row(const std::string& title, const std::string& detail, std::vector<Dict> controls, bool current) {
+void SettingsDocument::Row(const std::string& title, const std::string& detail, std::vector<Dict> controls, bool current,
+                           Dict avatar) {
   auto row = Object();
   if (current) row->SetBool("current", true);
+  if (avatar) row->SetDictionary("avatar", avatar->Copy(false));
   row->SetString("title", title);
   row->SetString("detail", detail);
   auto list = CefListValue::Create();
@@ -90,15 +92,11 @@ SettingsDocument::Handler SettingsDocument::Resolve(const std::string& id) const
   return found == actions_.end() ? Handler{} : found->second;
 }
 
-void Window::ClearManagement() {
-  auto& view = management_;
+void Window::DropSettings(const std::string& id) {
+  auto found = settings_tabs_.find(id);
+  if (found == settings_tabs_.end()) return;
+  auto& view = found->second;
   if (view.providers && view.providers == provider_editor_.lock()) DismissEdit();
-  view.providers.reset();
-  view.document.reset();
-  view.history.clear();
-  view.position = 0;
-  view.rendered_page = 0;
-  view.list_state = nullptr;
-  view.rule_target.clear();
+  settings_tabs_.erase(found);
 }
 }  // namespace gargantua

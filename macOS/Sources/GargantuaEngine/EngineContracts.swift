@@ -577,6 +577,7 @@ public enum EngineEvent: Sendable {
     case navigationFinished(EngineNavigation, title: String?)
     case navigationFailed(EngineNavigation?, message: String)
     case titleChanged(String, navigationID: UUID?)
+    case faviconChanged
     case popupRequested(URL)
     case progressChanged(Double)
     case processTerminated(reason: String)

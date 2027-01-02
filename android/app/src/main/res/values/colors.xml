@@ -1,10 +1,10 @@
 <resources>
     <color name="launcher_background">#000000</color>
     <color name="home_mark">#000000</color>
-    <color name="page">#F4F5FA</color>
+    <color name="page">#FAF9F7</color>
     <color name="surface">#FFFFFF</color>
-    <color name="text">#182138</color>
-    <color name="muted">#586177</color>
-    <color name="accent">#385AC8</color>
+    <color name="text">#33302F</color>
+    <color name="muted">#635D59</color>
+    <color name="accent">#8B441B</color>
     <color name="private_accent">#7C3ACD</color>
 </resources>

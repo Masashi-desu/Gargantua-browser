@@ -23,6 +23,8 @@ extension Notification.Name {
 /// The overview is always at position zero. This history belongs to the
 /// settings tab, never to a renderer, a browser tab or the profile database.
 struct SettingsNavigation {
+    var sourceAgent: TabID?
+    var provider = AgentProvider.codex
     private var pages: [InternalSettingsPage] = []
     private var position = 0
     var page: InternalSettingsPage? { position == 0 ? nil : pages[position - 1] }
@@ -141,12 +143,6 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         case committing
     }
 
-    private enum PageSelection: Equatable {
-        case tab(TabID)
-        case agents
-        case settings
-    }
-
     private struct PendingEngineSwitch {
         let plan: EngineSwitchPlan
         let replacement: any RenderingEngineSession
@@ -163,24 +159,25 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     @Published private(set) var cloud: CloudSyncController?
     @Published private(set) var snapshot = BrowserStateSnapshot()
-    @Published var activeProfileID: ProfileID? {
-        didSet {
-            if usesDesktopUI && activeProfileID != oldValue {
-                settingsNavigation = SettingsNavigation()
-            }
-        }
-    }
+    @Published var activeProfileID: ProfileID?
     @Published var selectedTabID: TabID?
     @Published private(set) var tabPageTransitionDirection: TabPageTransitionDirection = .none
-    @Published private(set) var isSettingsTabOpen = false
-    @Published private var toolTab: PageSelection?
-    @Published private var agentTabs: [ProfileID: AgentWorkspace] = [:]
-    var isSettingsTabSelected: Bool { toolTab == .settings }
-    var isAgentTabSelected: Bool { toolTab == .agents }
-    var showingTool: Bool { toolTab != nil }
-    var agentTab: AgentWorkspace? { activeProfileID.flatMap { agentTabs[$0] } }
-    @Published var providerSelection = AgentProvider.codex
-    @Published private(set) var settingsNavigation = SettingsNavigation()
+    // The core owns tab identity and order. Internal content lives only for this tab's lifetime.
+    @Published private(set) var settingsTabs: [TabID: SettingsNavigation] = [:]
+    @Published private(set) var agentTabs: [TabID: AgentWorkspace] = [:]
+    var isSettingsTabSelected: Bool { selectedTabID.flatMap { settingsTabs[$0] } != nil }
+    var isAgentTabSelected: Bool { agentTab != nil }
+    var showingTool: Bool { isSettingsTabSelected || isAgentTabSelected }
+    var agentTab: AgentWorkspace? { selectedTabID.flatMap { agentTabs[$0] } }
+    var settingsWorkspace: AgentWorkspace? { settingsNavigation.sourceAgent.flatMap { agentTabs[$0] } }
+    var providerSelection: AgentProvider {
+        get { settingsNavigation.provider }
+        set { settingsNavigation.provider = newValue }
+    }
+    var settingsNavigation: SettingsNavigation {
+        get { selectedTabID.flatMap { settingsTabs[$0] } ?? SettingsNavigation() }
+        set { if let id = selectedTabID, settingsTabs[id] != nil { settingsTabs[id] = newValue } }
+    }
     var settingsPage: InternalSettingsPage { settingsNavigation.page ?? .profile }
     @Published var addressText = ""
     @Published private(set) var localFiles: [TabID: LocalFileBrowser] = [:]
@@ -492,7 +489,6 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                     historyPolicy: .record
                 )
                 try await ensureSession(for: tab.id)
-                showBrowserContent()
             }
         } catch {
             alertMessage = error.localizedDescription
@@ -600,7 +596,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             createdTabID = tab.id
         }
         do {
-            try await ensureSession(for: targetTabID)
+            try await prepareSelection(targetTabID)
             try await runtime.selectTab(targetTabID)
         } catch {
             if let createdTabID {
@@ -612,10 +608,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             throw error
         }
         snapshot = await runtime.snapshot()
-        if profile.isEphemeral { closeSettingsTab() }
         activeProfileID = profileID
         selectBrowserTabInUI(targetTabID)
-        showBrowserContent()
         showProfileChooser = false
         syncAddress()
         await refreshProfileIntegrations()
@@ -643,13 +637,16 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         } catch { alertMessage = error.localizedDescription }
     }
 
+    private func prepareSelection(_ id: TabID) async throws {
+        if settingsTabs[id] == nil && agentTabs[id] == nil { try await ensureSession(for: id) }
+    }
+
     func selectTab(_ tabID: TabID) async {
         guard let runtime else { return }
         do {
-            try await ensureSession(for: tabID)
+            try await prepareSelection(tabID)
             try await runtime.selectTab(tabID)
             selectBrowserTabInUI(tabID)
-            showBrowserContent()
             syncAddress()
         } catch { alertMessage = error.localizedDescription }
     }
@@ -678,83 +675,88 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 throw error
             }
             selectBrowserTabInUI(tab.id)
-            showBrowserContent()
             syncAddress()
         } catch { alertMessage = error.localizedDescription }
     }
 
-    func openAgentTab() {
+    private var tabOpeners: [TabID: TabID] = [:]
+
+    private func newInternalTab(in profile: BrowserProfile) async -> TabID? {
+        guard let runtime else { return nil }
+        do {
+            let opener = selectedTabID
+            let tab = try await runtime.openTab(profileID: profile.id, url: nil, engineID: profile.preferredEngine)
+            snapshot = await runtime.snapshot()
+            guard activeProfileID == profile.id, activeTabs.contains(where: { $0.id == tab.id }) else {
+                try? await runtime.closeTab(tab.id)
+                return nil
+            }
+            tabOpeners[tab.id] = opener
+            selectBrowserTabInUI(tab.id)
+            return tab.id
+        } catch {
+            alertMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func openAgentTab(provider: AgentProvider? = nil, inCurrentTab: Bool = false) async {
         guard let profile = activeProfile, !profile.isEphemeral, let cloud else {
             alertMessage = "エージェントは通常のプロフィールで利用できます。"
             return
         }
-        if agentTabs[profile.id] == nil {
-            agentTabs[profile.id] = AgentWorkspace(profile: profile.id, sync: cloud)
+        let target = inCurrentTab ? selectedTabID : await newInternalTab(in: profile)
+        guard let id = target else { return }
+        if agentTabs[id] == nil {
+            settingsTabs.removeValue(forKey: id)
+            localFiles.removeValue(forKey: id)
+            agentTabs[id] = AgentWorkspace(profile: profile.id, sync: cloud)
         }
-        preparePageTransition(to: .agents)
-        toolTab = .agents
+        if let provider { agentTabs[id]?.selectProvider(provider) }
         showProfileChooser = false
         syncAddress()
     }
 
-    func closeAgentTab() {
-        if isAgentTabSelected {
-            if let selectedTabID { preparePageTransition(to: .tab(selectedTabID)) }
-            toolTab = nil
-        }
-        if let activeProfileID { agentTabs.removeValue(forKey: activeProfileID) }
-        syncAddress()
-    }
-
-    func openSettingsTab(page: InternalSettingsPage? = nil) {
-        if activeProfile?.isEphemeral == true {
-            guard page == nil || page == .files else {
-                showProfileChooser = true
-                return
-            }
+    func openSettingsTab(page: InternalSettingsPage? = nil, inCurrentTab: Bool = false) async {
+        guard let profile = activeProfile else { showProfileChooser = true; return }
+        if profile.isEphemeral {
+            guard page == nil || page == .files else { showProfileChooser = true; return }
             guard usesDesktopUI else {
                 if selectedLocalURL != nil { showsPrivateFileSettings = true }
                 else { showProfileChooser = true }
                 return
             }
-            // The private tab has no profile pages or navigation history.
-            settingsNavigation = SettingsNavigation()
-        } else if usesDesktopUI {
-            showsAgentApproval = false
-            settingsNavigation.visit(page)
-        } else if let page {
-            settingsNavigation.visit(page)
-        } else if selectedLocalURL != nil && !showingTool {
-            settingsNavigation.visit(.files)
         }
-        preparePageTransition(to: .settings)
-        isSettingsTabOpen = true
-        toolTab = .settings
+        let source = isAgentTabSelected ? selectedTabID : nil
+        let provider = agentTab?.provider ?? .codex
+        let destination = !usesDesktopUI && selectedLocalURL != nil && page == nil ? .files : page
+        let reuse = inCurrentTab || (page != nil && isSettingsTabSelected)
+        let target = reuse ? selectedTabID : await newInternalTab(in: profile)
+        guard let id = target else { return }
+        if settingsTabs[id] == nil {
+            agentTabs.removeValue(forKey: id)
+            localFiles.removeValue(forKey: id)
+            var navigation = SettingsNavigation()
+            navigation.sourceAgent = source
+            navigation.provider = provider
+            settingsTabs[id] = navigation
+        }
+        if !profile.isEphemeral { settingsNavigation.visit(destination) }
+        showsAgentApproval = false
         showProfileChooser = false
         syncAddress()
     }
 
-    func selectSettingsTab() {
-        guard isSettingsTabOpen else { return }
-        preparePageTransition(to: .settings)
-        toolTab = .settings
-        syncAddress()
+    private func clearInternalContent(_ id: TabID) {
+        tabOpeners.removeValue(forKey: id)
+        settingsTabs.removeValue(forKey: id)
+        agentTabs.removeValue(forKey: id)
     }
 
     func selectSettingsPage(_ page: InternalSettingsPage?) {
         guard isSettingsTabSelected, activeProfile?.isEphemeral == false,
               settingsNavigation.page != page else { return }
         settingsNavigation.visit(page)
-        syncAddress()
-    }
-
-    func closeSettingsTab() {
-        if isSettingsTabSelected, let selectedTabID {
-            preparePageTransition(to: .tab(selectedTabID))
-        }
-        isSettingsTabOpen = false
-        if usesDesktopUI { settingsNavigation = SettingsNavigation() }
-        if isSettingsTabSelected { toolTab = nil }
         syncAddress()
     }
 
@@ -769,6 +771,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             let live = await runtime.snapshot()
             guard let tab = live.tabs.first(where: { $0.id == tabID }) else { return }
             let wasPrivate = live.profiles.contains { $0.id == tab.profileID && $0.isEphemeral }
+            let opener = tabOpeners[tabID]
             let tabOrderBeforeClose = activeTabs.map(\.id)
             if selectedTabID == tabID { showsPrivateFileSettings = false }
             localFiles.removeValue(forKey: tabID)
@@ -788,6 +791,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             lastFinishedNavigations.removeValue(forKey: tabID)
             engineEventTasks.removeValue(forKey: tabID)?.cancel()
             try await runtime.closeTab(tabID)
+            clearInternalContent(tabID)
             if let releasedDashboardProfileID {
                 await stopDashboardBrokerIfUnused(for: releasedDashboardProfileID)
             }
@@ -807,13 +811,10 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             guard activeProfileID == tab.profileID else { return }
             let remaining = activeTabs.filter { $0.id != tabID }
             if selectedTabID == tabID {
-                if let fallbackTabID = remaining.last?.id {
-                    if showingTool {
-                        selectedTabID = fallbackTabID
-                    } else {
-                        selectBrowserTabInUI(fallbackTabID, orderedTabIDs: tabOrderBeforeClose)
-                    }
-                    try await ensureSession(for: fallbackTabID)
+                if let fallbackTabID = remaining.first(where: { $0.id == opener })?.id ?? remaining.last?.id {
+                    selectBrowserTabInUI(fallbackTabID, orderedTabIDs: tabOrderBeforeClose)
+                    try await prepareSelection(fallbackTabID)
+                    try await runtime.selectTab(fallbackTabID)
                     syncAddress()
                 } else {
                     selectedTabID = nil
@@ -887,6 +888,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
               pendingSwitches[tabID] == nil, !engineSwitchOperationTabIDs.contains(tabID) else { return }
         var browser = localFiles[tabID] ?? LocalFileBrowser()
         browser.visit(url)
+        clearInternalContent(tabID)
         selectBrowserTabInUI(tabID)
         await showLocalFiles(browser, in: tabID)
     }
@@ -910,13 +912,13 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     private func navigateInternal(_ destination: GargantuaInternalDestination) async {
         switch destination {
         case .agents:
-            openAgentTab()
+            await openAgentTab(inCurrentTab: true)
         case .settingsHome:
             pendingInternalDestination = nil
-            openSettingsTab(page: usesDesktopUI ? nil : .profile)
+            await openSettingsTab(page: usesDesktopUI ? nil : .profile, inCurrentTab: true)
         case let .settings(page):
             pendingInternalDestination = nil
-            openSettingsTab(page: page)
+            await openSettingsTab(page: page, inCurrentTab: true)
 
         case .dashboard:
             guard runtime != nil else {
@@ -936,8 +938,8 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             pendingInternalDestination = nil
             if tab.url?.scheme?.lowercased() == "gargantua-dashboard" {
                 localFiles.removeValue(forKey: tab.id)
+                clearInternalContent(tab.id)
                 selectBrowserTabInUI(tab.id)
-                showBrowserContent()
                 syncAddress()
                 return
             }
@@ -999,16 +1001,11 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             historyPolicy: .record,
             replaySafety: .safeGET
         )
-        if targetProfileID == tab.profileID, targetEngineID == tab.engineID,
-           let session = sessions[tab.id],
-           (session.configuration.dashboard != nil)
-                == (url.scheme?.lowercased() == "gargantua-dashboard") {
-            try await session.navigate(request)
-            if localFiles[tab.id] != nil { localFiles.removeValue(forKey: tab.id) }
-            if selectedTabID == tab.id {
-                showBrowserContent()
-                if !isEditingAddress { syncAddress() }
-            }
+        if targetProfileID == tab.profileID, targetEngineID == tab.engineID {
+            try await navigateInTab(tab, request: request)
+            clearInternalContent(tab.id)
+            localFiles.removeValue(forKey: tab.id)
+            if selectedTabID == tab.id, !isEditingAddress { syncAddress() }
             return
         }
         guard !(await runtime.hasActiveDownload(tabID: tab.id)) else {
@@ -1046,10 +1043,52 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             syncAddress()
             throw error
         }
-        showBrowserContent()
         if targetProfileID == tab.profileID {
+            if let order = (await runtime.snapshot()).windows.first(where: { $0.id == tab.windowID })?.tabIDs,
+               order.contains(replacement.id), order.contains(tab.id) {
+                try? await runtime.reorderTab(replacement.id, before: tab.id, expectedOrder: order)
+            }
             try await closeReplacedTab(tab.id)
         }
+    }
+
+    private func navigateInTab(_ tab: BrowserTab, request: EngineNavigationRequest) async throws {
+        try await ensureSession(for: tab.id)
+        guard let source = sessions[tab.id], let runtime else { throw RenderingEngineError.sessionClosed }
+        let dashboard = request.url.scheme?.lowercased() == "gargantua-dashboard"
+        if (source.configuration.dashboard != nil) == dashboard {
+            try await source.navigate(request)
+            return
+        }
+
+        // The launcher and the web require separate engine surfaces. Keep the tab, its
+        // position and the core session binding while replacing the privileged surface.
+        guard !(await runtime.hasActiveDownload(tabID: tab.id)) else {
+            throw GargantuaRuntimeError.unavailable("ダウンロードの完了後に移動してください。")
+        }
+        var destination = tab
+        destination.url = request.url
+        let replacement = try await makeSession(for: destination, engineID: tab.engineID)
+        guard sessions[tab.id]?.sessionID == source.sessionID, pendingSwitches[tab.id] == nil,
+              !engineSwitchOperationTabIDs.contains(tab.id), sessionBridges[tab.id] != nil else {
+            await replacement.close()
+            throw RenderingEngineError.sessionClosed
+        }
+        replacement.eventHandler = eventHandler(tabID: tab.id, sessionID: replacement.sessionID, pendingPlanID: nil)
+        sessions[tab.id] = replacement
+        (replacement as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = dashboard
+        do {
+            try await replacement.navigate(request)
+        } catch {
+            if sessions[tab.id]?.sessionID == replacement.sessionID { sessions[tab.id] = source }
+            await replacement.close()
+            await stopDashboardBrokerIfUnused(for: tab.profileID)
+            throw error
+        }
+        cancelMediaPermissionRequests { $0.tabID == tab.id && $0.sessionID == source.sessionID }
+        (source as? any DashboardAPIEngineSession)?.isDashboardAPIEnabled = false
+        await source.close()
+        if !dashboard { await stopDashboardBrokerIfUnused(for: tab.profileID) }
     }
 
     /// Closes a source tab after a routed replacement is already live. It deliberately avoids the
@@ -1077,6 +1116,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         lastFinishedNavigations.removeValue(forKey: tabID)
         engineEventTasks.removeValue(forKey: tabID)?.cancel()
         try await runtime.closeTab(tabID)
+        clearInternalContent(tabID)
         snapshot = await runtime.snapshot()
         if let releasedDashboardProfileID {
             await stopDashboardBrokerIfUnused(for: releasedDashboardProfileID)
@@ -1361,7 +1401,6 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                     historyPolicy: .record
                 )
                 try await ensureSession(for: tab.id)
-                showBrowserContent()
             }
         } catch { alertMessage = error.localizedDescription }
     }
@@ -1421,7 +1460,6 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 historyPolicy: .record
             )
             try await ensureSession(for: tab.id)
-            showBrowserContent()
         } catch { alertMessage = error.localizedDescription }
     }
 
@@ -1456,8 +1494,15 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         }
     }
 
+    func favicon(for tab: BrowserTab) -> String? {
+        guard ["https", "http"].contains(tab.url?.scheme?.lowercased()),
+              let surface = session(for: tab.id) as? any MacEngineSurfaceProviding else { return nil }
+        return surface.faviconBase64
+    }
+
     func session(for tabID: TabID) -> (any RenderingEngineSession)? {
-        localFiles[tabID]?.url == nil ? sessions[tabID] : nil
+        guard settingsTabs[tabID] == nil, agentTabs[tabID] == nil, localFiles[tabID]?.url == nil else { return nil }
+        return sessions[tabID]
     }
 
     func setDashboardPermission(_ scope: PermissionScope, granted: Bool) async {
@@ -1668,7 +1713,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
         return "#" + digits.uppercased()
     }
 
-    private static func squareAvatarPNG(from image: NSImage) -> Data? {
+    static func squareAvatarPNG(from image: NSImage, maximumSide: Int = 512) -> Data? {
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             return nil
         }
@@ -1680,7 +1725,7 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             height: CGFloat(sourceSide)
         )
         guard let cropped = source.cropping(to: cropRect) else { return nil }
-        let targetSide = min(sourceSide, 512)
+        let targetSide = min(sourceSide, maximumSide)
         guard let context = CGContext(
             data: nil,
             width: targetSide,
@@ -2735,7 +2780,12 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
     }
 
     func profileDeletionDidFinish(_ profileID: ProfileID, succeeded: Bool) async {
-        if succeeded { agentTabs.removeValue(forKey: profileID) }
+        if succeeded, let runtime {
+            let live = Set((await runtime.snapshot()).tabs.map(\.id))
+            settingsTabs = settingsTabs.filter { live.contains($0.key) }
+            agentTabs = agentTabs.filter { live.contains($0.key) }
+            tabOpeners = tabOpeners.filter { live.contains($0.key) }
+        }
         deletingProfileIDs.remove(profileID)
     }
 
@@ -3422,6 +3472,9 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 alertMessage = "切替先のブラウザが読み込み中に終了しました。"
             }
 
+        case .faviconChanged:
+            if !pendingSwitch { objectWillChange.send() }
+
         case let .titleChanged(title, navigationID):
             guard !pendingSwitch, !title.isEmpty, let navigationID,
                   navigationID == (activeNavigationIDs[tabID] ?? lastFinishedNavigations[tabID]?.id) else { return }
@@ -3466,7 +3519,6 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
                 )
                 selectBrowserTabInUI(tab.id)
                 try await ensureSession(for: tab.id)
-                showBrowserContent()
             } catch { alertMessage = error.localizedDescription }
 
         default:
@@ -3539,7 +3591,6 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
             snapshot = await runtime.snapshot()
             activeProfileID = profileID
             selectBrowserTabInUI(tab.id)
-            showBrowserContent()
             showProfileChooser = false
             syncAddress()
             await refreshProfileIntegrations()
@@ -3968,79 +4019,31 @@ final class BrowserAppModel: ObservableObject, DashboardAPIHandling, RuntimePage
 
     private func selectBrowserTabInUI(_ tabID: TabID, orderedTabIDs: [TabID]? = nil) {
         showsPrivateFileSettings = false
-        preparePageTransition(to: .tab(tabID), orderedTabIDs: orderedTabIDs)
+        preparePageTransition(to: tabID, orderedTabIDs: orderedTabIDs)
         selectedTabID = tabID
-        toolTab = nil
     }
 
     private func clearSelectedTabInUI() {
         tabPageTransitionDirection = .none
         selectedTabID = nil
-        toolTab = nil
     }
 
     private func preparePageTransition(
-        to target: PageSelection,
+        to target: TabID,
         orderedTabIDs: [TabID]? = nil
     ) {
-        let current = toolTab ?? selectedTabID.map(PageSelection.tab)
-        guard let current, current != target else {
-            tabPageTransitionDirection = .none
-            return
-        }
-
-        let currentTabID: TabID?
-        switch current {
-        case let .tab(tabID): currentTabID = tabID
-        case .settings, .agents: currentTabID = selectedTabID
-        }
-        let targetTabID: TabID?
-        switch target {
-        case let .tab(tabID): targetTabID = tabID
-        case .settings, .agents: targetTabID = selectedTabID
-        }
-        let currentProfileID = currentTabID.flatMap { id in
-            snapshot.tabs.first(where: { $0.id == id })?.profileID
-        }
-        let targetProfileID = targetTabID.flatMap { id in
-            snapshot.tabs.first(where: { $0.id == id })?.profileID
-        }
-        if let currentProfileID, let targetProfileID, currentProfileID != targetProfileID {
-            tabPageTransitionDirection = .none
-            return
-        }
-
         var tabIDs = orderedTabIDs ?? activeTabs.map(\.id)
-        if case let .tab(targetTabID) = target, !tabIDs.contains(targetTabID) {
-            // A newly opened tab can arrive one runtime event after the selection request. Its
-            // durable order is append-only, so use that same destination while the snapshot lands.
-            tabIDs.append(targetTabID)
-        }
-
-        func position(of selection: PageSelection) -> Int? {
-            switch selection {
-            case let .tab(tabID):
-                tabIDs.firstIndex(of: tabID)
-            case .agents:
-                tabIDs.count
-            case .settings:
-                tabIDs.count + 1
-            }
-        }
-
-        guard let currentPosition = position(of: current),
-              let targetPosition = position(of: target) else {
-            // Profile changes do not have a meaningful horizontal relationship.
+        // New tabs may be selected before the runtime publishes their creation.
+        if !tabIDs.contains(target) { tabIDs.append(target) }
+        guard let current = selectedTabID, current != target,
+              let currentPosition = tabIDs.firstIndex(of: current),
+              let targetPosition = tabIDs.firstIndex(of: target) else {
             tabPageTransitionDirection = .none
             return
         }
         tabPageTransitionDirection = targetPosition < currentPosition
             ? .towardLeading
             : .towardTrailing
-    }
-
-    private func showBrowserContent() {
-        toolTab = nil
     }
 
     private func presentNextExternalSelection() {

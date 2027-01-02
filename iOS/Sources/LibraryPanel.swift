@@ -33,6 +33,8 @@ struct LibraryPanel: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color(.browserBackground))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -87,8 +89,8 @@ struct LibraryPanel: View {
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: profile.isEphemeral ? "hand.raised.fill" : "person.crop.circle.fill")
-                                .font(.title2).foregroundStyle(profile.isEphemeral ? Color.purple : Color.accentBlue)
-                            Text(profile.displayName(in: browser.snapshot.profiles)).foregroundStyle(.primary)
+                                .font(.title2).foregroundStyle(profile.isEphemeral ? Color.purple : Color.accentColor)
+                            Text(profile.displayName(in: browser.snapshot.profiles)).foregroundStyle(Color(.browserText))
                             Spacer()
                             if profile.id == browser.profileID { Image(systemName: "checkmark") }
                         }.frame(minHeight: 40)
@@ -127,7 +129,7 @@ struct LibraryPanel: View {
                     ForEach(browser.favorites) { item in
                         Button { browser.run { try await browser.navigate(item.url) } } label: {
                             LinkRow(title: item.title, url: item.url)
-                        }.foregroundStyle(.primary).swipeActions {
+                        }.foregroundStyle(Color(.browserText)).swipeActions {
                             Button("削除", role: .destructive) { browser.run { try await browser.removeFavorite(item.id) } }
                         }
                     }
@@ -139,7 +141,7 @@ struct LibraryPanel: View {
                         if let url = item.url {
                             Button { browser.run { try await browser.navigate(url) } } label: {
                                 LinkRow(title: item.title, url: url)
-                            }.foregroundStyle(.primary).swipeActions {
+                            }.foregroundStyle(Color(.browserText)).swipeActions {
                                 Button("削除", role: .destructive) { browser.run { try await browser.removeBookmark(item.id) } }
                             }
                         }
@@ -161,9 +163,9 @@ struct LibraryPanel: View {
                     VStack(alignment: .leading) {
                         LinkRow(title: item.title, url: item.url)
                         Text(item.visitedAt, format: .dateTime.month().day().hour().minute())
-                            .font(.caption2).foregroundStyle(.secondary).padding(.leading, 48)
+                            .font(.caption2).foregroundStyle(Color(.browserMuted)).padding(.leading, 48)
                     }
-                }.foregroundStyle(.primary)
+                }.foregroundStyle(Color(.browserText))
             }
             if !browser.visits.isEmpty {
                 Button("履歴を消去", role: .destructive) { clearHistory = true }
@@ -182,9 +184,9 @@ struct LibraryPanel: View {
             HStack {
                 Image(systemName: "doc").foregroundStyle(.secondary)
                 VStack(alignment: .leading) {
-                    Text(item.suggestedFilename ?? "ファイル").lineLimit(1)
+                    Text(item.suggestedFilename ?? "ファイル").foregroundStyle(Color(.browserText)).lineLimit(1)
                     Text(item.failureDescription ?? ByteCountFormatter.string(fromByteCount: item.receivedBytes, countStyle: .file))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Color(.browserMuted))
                 }
                 Spacer()
                 if let url = browser.file(item) {

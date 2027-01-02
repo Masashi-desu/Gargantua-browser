@@ -34,10 +34,12 @@ html[data-role="shell"] [data-selected="true"] [data-part="title"] {
   html[data-role="shell"] .tab[data-selected="true"] { background: var(--surface); }
   html[data-role="shell"] [data-ui="tabCollection"] { flex-direction: row; }
   html[data-role="shell"] .navigation { padding: 0 10px; }
+  html[data-role="shell"] .tabTools > div { margin-inline-start: 0; }
+  html[data-role="shell"] .tools > div:last-child { margin-inline-end: 0; }
 }
 
 @media (min-width: 960px) {
-  html[data-role="shell"] .workspace { grid-template-columns: 212px minmax(0, 1fr); }
+  html[data-role="shell"] .workspace { --collection-width: 212px; grid-template-columns: 212px minmax(0, 1fr); }
   html[data-role="shell"] .collection { padding: 12px; }
 }
 

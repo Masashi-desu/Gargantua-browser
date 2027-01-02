@@ -60,10 +60,9 @@ def exercise(executable: Path, home: Path, url: str):
         def native_rect(left, width=width, height=height):
             # The CEF parent and the embedded browser must have equal bounds.
             tree = subprocess.check_output(["xwininfo", "-id", window, "-tree"], text=True)
-            match = re.search(rf"({width - left}x(\d+))\+{left}\+(\d+)\s", tree)
-            if not match or int(match[2]) + int(match[3]) != height:
-                return None
-            return int(match[3]) if match[1] + "+0+0 " in tree else None
+            matches = re.finditer(rf"({width - left}x(\d+))\+{left}\+(\d+)\s", tree)
+            return max((int(m[3]) for m in matches if int(m[2]) + int(m[3]) == height
+                        and m[1] + "+0+0 " in tree), default=None)
 
         def confirm(title):
             dialog = wait_for(title, lambda: xdo("search", "--onlyvisible", "--name", title, check=False))
@@ -125,10 +124,19 @@ def exercise(executable: Path, home: Path, url: str):
             xdo("mousemove", "--window", window, str(x), str(y), "click", "1",
                 "mousemove", "--window", window, "85", "490")
 
-        # With two tabs the four targets are adjacent in the row below
-        # them. Dismissing the OS dialog must not allocate an empty tab.
+        # A collapsed collection returns the space to the live CEF child.
+        click_control(26, 24)
+        wait_for("hide collection", lambda: native_rect(0) == 48)
+        click_control(26, 24)
+        wait_for("restore collection", lambda: native_rect(sidebar) == 48)
+        assert order() == original
+
+        # Selecting a target alone must not open a dialog or create a tab.
+        click_control(sidebar - 58, 156)
+        time.sleep(0.3)
+        assert not xdo("search", "--onlyvisible", "--name", "フォルダを開く", check=False)
         def picker():
-            click_control(sidebar - 58, 156)
+            click_control(40, 156)
             dialog = wait_for("folder chooser", lambda: xdo(
                 "search", "--onlyvisible", "--name", "フォルダを開く", check=False))
             xdo("windowfocus", "--sync", dialog)
@@ -155,6 +163,9 @@ def exercise(executable: Path, home: Path, url: str):
         wait_for("close only folder tab", lambda: order() == original and "test-site" in windows().get(window, ""))
         time.sleep(0.25)
         click_control(sidebar - 26, 156)
+        time.sleep(0.25)
+        assert "test-site" in windows().get(window, "")
+        click_control(40, 156)
         wait_for("settings tab", lambda: "設定" in windows().get(window, ""))
         mode = home / "Designs" / profile / "appearance"
         assert not mode.exists()
@@ -174,47 +185,60 @@ def exercise(executable: Path, home: Path, url: str):
         check_address("gargantua://settings/profile")
         click_control(sidebar + 12, 90)
         check_address("gargantua://settings")
+        overview = windows()[window]
+        click_control(707, 263)
+        wait_for("design settings", lambda: windows().get(window) == overview + " · デザイン")
+        time.sleep(0.35)
         for x, name in [(690, "dark"), (946, "light"), (441, "system"), (690, "dark")]:
-            click_control(x, 265)
+            click_control(x, 302)
             wait_for("save " + name, lambda: mode.exists() and mode.read_text().strip() == name)
         assert design("get")["revision"]["current"] == "default"
+        click_control(378, 105)
+        wait_for("return from design", lambda: windows().get(window) == overview)
 
-        # Stay in one settings tab, including the provider editor. The list
-        # must keep its scroll position when a detail page is dismissed.
+        # Stay in one settings tab, including the provider editor.
         # A new embedded CEF child must not be created for any detail.
         def child_windows():
             tree = subprocess.check_output(["xwininfo", "-id", window, "-tree"], text=True)
             return re.findall(r"^\s+(0x[0-9a-f]+) \(has no name\):", tree, re.M)
 
         visits = rows(home, "history")
-        overview = windows()[window]
+        with_settings = order()
+        assert with_settings[:-1] == original
         time.sleep(0.35)
-        xdo("mousemove", "--window", window, "705", "510",
-            "click", "--repeat", "15", "--delay", "45", "5")
-        time.sleep(0.5)
         children_at_overview = child_windows()
         assert children_at_overview
-        click_control(400, 327)
-        wait_for("browser details", lambda: windows().get(window) == overview + " · ブラウザ")
+        # Selecting a scope filters the single column without changing the URL.
+        click_control(1031, 105)  # Global
+        check_address("gargantua://settings")
+        click_control(707, 320)
+        wait_for("file settings", lambda: windows().get(window) == overview + " · ローカルファイル")
         time.sleep(0.4)
         hidden = home / "ShowHiddenFiles"
-        click_control(1045, 457)
+        click_control(1045, 334)
         wait_for("enable hidden files", lambda: hidden.exists() and hidden.read_bytes() == b"1")
         time.sleep(0.3)
-        click_control(1045, 457)
+        click_control(1045, 334)
         wait_for("disable hidden files", lambda: hidden.read_bytes() == b"0")
         click_control(378, 105)
-        wait_for("return from browser details", lambda: windows().get(window) == overview)
+        wait_for("return from file settings", lambda: windows().get(window) == overview)
         time.sleep(0.25)
-        for x, y, title in [
-            (400, 459, "ブックマーク"), (500, 459, "お気に入り"), (576, 459, "履歴"),
-            (653, 459, "ダウンロード"), (768, 459, "クラウド同期"),
-            (900, 459, "エージェントハーネス"), (408, 506, "URL の振り分け")
+        # Returning from files keeps Global selected. Exercise both segments
+        # and finish on routing to test forward navigation below.
+        for y, title in [
+            (434, "クラウド同期"), (495, "エージェントハーネス"),
+            (206, "プロフィール"), (381, "閲覧エンジン"),
+            (495, "ブックマーク"), (556, "お気に入り"), (617, "履歴"),
+            (678, "ダウンロード"), (206, "URL の振り分け")
         ]:
-            click_control(x, y)
+            if title == "プロフィール":
+                click_control(918, 105)
+            if title == "URL の振り分け":
+                click_control(1031, 105)
+            click_control(707, y)
             wait_for(title, lambda: windows().get(window) == overview + " · " + title)
             time.sleep(0.7 if title == "エージェントハーネス" else 0.35)
-            assert list(windows()) == [window] and order() == original
+            assert list(windows()) == [window] and order() == with_settings
             assert child_windows() == children_at_overview
             if title == "クラウド同期":
                 click_control(400, 456)
@@ -223,7 +247,7 @@ def exercise(executable: Path, home: Path, url: str):
                 wait_for("back to sync", lambda: windows().get(window) == overview + " · " + title)
                 time.sleep(0.35)
             click_control(378, 105)
-            wait_for("back to management card", lambda: windows().get(window) == overview)
+            wait_for("back to settings overview", lambda: windows().get(window) == overview)
             time.sleep(0.2)
         key("alt+Right")
         wait_for("settings forward", lambda: "URL の振り分け" in windows().get(window, ""))
@@ -240,7 +264,7 @@ def exercise(executable: Path, home: Path, url: str):
         # Reopen directly into another section after closing the settings tab.
         key("ctrl+h")
         wait_for("fresh activity", lambda: windows().get(window) == overview + " · 履歴")
-        assert child_windows() == children_at_overview
+        assert order()[:-1] == original
         key("ctrl+j")
         wait_for("downloads shortcut", lambda: windows().get(window) == overview + " · ダウンロード")
         key("alt+Left")
@@ -251,7 +275,8 @@ def exercise(executable: Path, home: Path, url: str):
         wait_for("fresh settings", lambda: windows().get(window) == overview)
         key("alt+Right")
         time.sleep(0.3)
-        assert windows() == {window: overview} and order() == original and rows(home, "history") == visits
+        with_settings = order()
+        assert windows() == {window: overview} and with_settings[:-1] == original and rows(home, "history") == visits
         draft = design("draft")
         files = Path(draft["directory"])
         with (files / "shell/style.css").open("a") as f:
@@ -263,7 +288,8 @@ def exercise(executable: Path, home: Path, url: str):
 }
 .collection, [data-ui="tabCollection"] { flex-direction: column; align-items: stretch; }
 [data-ui="tabCollection"] { flex-direction: column-reverse; }
-.collection { padding: 10px; }
+.collection { --header-height: 0px; padding: 10px; }
+.tabTools { min-width: max-content; }
 """)
         for view in ("agent", "directory", "settings"):
             with (files / view / "style.css").open("a") as f:
@@ -300,7 +326,7 @@ def exercise(executable: Path, home: Path, url: str):
         xdo("mousemove", "--window", window, "62", "72", "mousedown", "1",
             "mousemove", "--window", window, "61", "84", "sleep", "0.12",
             "mousemove", "--window", window, "63", "116", "sleep", "0.12", "mouseup", "1")
-        wait_for("reversed drag reorder", lambda: order() == original[::-1])
+        wait_for("reversed drag reorder", lambda: order() == original[::-1] + with_settings[-1:])
         assert rows(home, "windows")[0]["selectedTabID"] == original[1]
         # Click into the embedded browser first. Its native key events do
         # not necessarily pass through the GTK menu's accelerator group.
@@ -313,30 +339,47 @@ def exercise(executable: Path, home: Path, url: str):
         time.sleep(0.4)
         click_control(1034, 105)
         wait_for("custom back button", lambda: windows().get(window) == overview)
-        navigate("gargantua://settings/browser")
-        wait_for("custom browser details", lambda: "ブラウザ" in windows().get(window, ""))
+        navigate("gargantua://settings/files")
+        wait_for("custom file settings", lambda: "ローカルファイル" in windows().get(window, ""))
         time.sleep(0.4)
-        click_control(1037, 461)
+        click_control(1037, 338)
         prompt = "この操作を実行しますか？"
         wait_for("protected setting", lambda: xdo("search", "--onlyvisible", "--name", prompt, check=False))
         key("Escape")
         time.sleep(0.3)
         assert hidden.read_bytes() == b"0"
         for expected in (b"1", b"0"):
-            click_control(1037, 461)
+            click_control(1037, 338)
             confirm(prompt)
             wait_for("confirmed setting", lambda: hidden.read_bytes() == expected)
             time.sleep(0.3)
-        # This layout spans both rows and settings is the third visible tab.
+        # The two settings tabs navigate independently. Close only the new one.
+        assert len(order()) == 4
+        key("ctrl+3")
+        wait_for("retained settings overview", lambda: windows().get(window) == overview)
+        key("ctrl+4")
+        wait_for("retained file settings", lambda: "ローカルファイル" in windows().get(window, ""))
+        key("ctrl+w")
+        wait_for("close one settings tab", lambda: len(order()) == 3)
+        # This layout spans both rows, with three tabs above the actions.
         time.sleep(0.3)
-        click_control(78, 147)
+        click_control(124, 147)
+        click_control(35, 147)
         wait_for("agent button", lambda: "エージェント" in windows().get(window, ""))
         agent_tabs = order()
         key("ctrl+comma")
-        wait_for("return to settings", lambda: "設定" in windows().get(window, ""))
+        wait_for("another settings tab", lambda: "設定" in windows().get(window, ""))
         key("ctrl+shift+j")
-        wait_for("existing agent tab", lambda: "エージェント" in windows().get(window, ""))
-        assert order() == agent_tabs
+        wait_for("another agent tab", lambda: "エージェント" in windows().get(window, ""))
+        both = order()
+        assert len(both) == len(agent_tabs) + 2 and both[:-2] == agent_tabs
+        navigate(url)
+        wait_for("agent to web", lambda: "test-site" in windows().get(window, ""))
+        assert order() == both and rows(home, "windows")[0]["selectedTabID"] == both[-1]
+        key("ctrl+4")
+        wait_for("first agent still open", lambda: "エージェント" in windows().get(window, ""))
+        key("ctrl+6")
+        wait_for("return to web", lambda: "test-site" in windows().get(window, ""))
         navigate(str(folder))
         wait_for("directory tab", lambda: folder.name in windows().get(window, ""))
         # The application owns the context menu. Its Copy action resolves

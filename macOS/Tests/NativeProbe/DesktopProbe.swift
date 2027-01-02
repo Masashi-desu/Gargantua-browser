@@ -35,7 +35,7 @@ struct DesktopProbe {
             DesktopUI.instance?.window?.performClose(nil)
         }
         guard let code = DesktopUI.runIfAvailable(hidden: true), code == 0, result == 0 else { exit(1) }
-        print("PASS: Tauri, AppKit buttons, default and custom HTML/CSS, WebKit, CEF, role isolation, system/light/dark, launcher, dual palettes, folder tab, agent, inline settings navigation and tab order")
+        print("PASS: Tauri, AppKit buttons, default and custom HTML/CSS, WebKit, CEF, tab favicons and fallback, role isolation, system/light/dark, launcher, dual palettes, folder tab, agent, inline settings navigation and tab order")
     }
 
     static func wait(_ label: String, _ condition: () async throws -> Bool) async throws {
@@ -87,18 +87,30 @@ struct DesktopProbe {
         let address = field.convert(field.bounds, to: parent)
         let content = page.convert(page.bounds, to: parent)
         let top = parent.isFlipped ? address.midY : parent.bounds.height - address.midY
+        let buttonsEnd = buttons.compactMap { window.standardWindowButton($0) }
+            .map { $0.convert($0.bounds, to: parent).maxX }.max() ?? 0
         guard abs(top - 24) < 2, abs(content.minX - 216) < 2,
               abs(content.width + content.minX - parent.bounds.width) < 2,
               parent.bounds.height - content.height == 48,
-              try await shell.evaluateJavaScript("""
+              try await shell.callAsyncJavaScript("""
+                  const panel = document.querySelector('.collection').getBoundingClientRect();
+                  const button = document.querySelector('[data-ui=toggleTabs] button[aria-expanded=true]');
+                  const toggle = button.getBoundingClientRect();
+                  const page = document.querySelector('[data-ui=content]').getBoundingClientRect();
+                  return panel.top === 0 && panel.bottom === innerHeight && panel.right === page.left &&
+                  toggle.left >= buttonsEnd && toggle.left - buttonsEnd <= 16 && toggle.bottom < page.top &&
+                  button.contains(document.elementFromPoint(toggle.left + toggle.width / 2, toggle.top + toggle.height / 2)) &&
                   document.querySelector('[role=tablist]').getAttribute('aria-orientation') === 'vertical' &&
                   document.querySelector('[data-ui=tabCollection]').getBoundingClientRect().top >= 48 &&
-                  document.querySelector('[data-ui=address]').getBoundingClientRect().x > 100 &&
-                  Array.from(document.querySelectorAll('.tabActions > [data-ui]'), n => n.dataset.ui).join() ===
+                  panel.right <= document.querySelector('[data-ui=back]').getBoundingClientRect().left &&
+                  document.querySelector('[data-ui=address]').clientWidth < innerWidth * 0.6 &&
+                  document.querySelector('[data-ui=openTab] button')?.textContent === '開く' &&
+                  document.querySelector('[data-ui=newTab] button[aria-pressed=true]')?.title === 'ブラウザ' &&
+                  Array.from(document.querySelectorAll('.targets > [data-ui]'), n => n.dataset.ui).join() ===
                     'newTab,agent,directory,settings' &&
                   !document.querySelector('.navigation [data-ui=settings],.navigation [data-ui=agent],.navigation [data-ui=directory]')
-                  """) as? Bool == true else {
-            throw Failure("Expected left tabs, one row above the page. Field \(address), content \(content)")
+                  """, arguments: ["buttonsEnd": buttonsEnd], in: nil, contentWorld: .page) as? Bool == true else {
+            throw Failure("Expected full-height tabs and toggle next to window buttons. Field \(address), content \(content)")
         }
         for kind in buttons {
             guard let button = window.standardWindowButton(kind), !button.isHidden else {
@@ -115,6 +127,64 @@ struct DesktopProbe {
                 throw Failure("Standard button covered. Button \(rect), field \(address)")
             }
         }
+    }
+
+    static func verifyTabVisibility(_ shell: WKWebView, page: NSView, window: NSWindow) async throws {
+        guard let toggleX = try await shell.evaluateJavaScript("""
+            document.querySelector('[data-ui=toggleTabs] button').getBoundingClientRect().left
+            """) as? Double else { throw Failure("Missing tab toggle position") }
+        for hidden in [true, false] {
+            guard try await invoke(shell, "shell_action", ["kind": "toggleTabs"]) == "ok" else {
+                throw Failure("Missing tab collection toggle")
+            }
+            try await wait("tab collection visibility") {
+                guard let parent = window.contentView else { return false }
+                let frame = page.convert(page.bounds, to: parent)
+                let inset: CGFloat = hidden ? 0 : 216
+                guard abs(frame.minX - inset) < 2, abs(frame.maxX - parent.bounds.width) < 2 else { return false }
+                return try await shell.callAsyncJavaScript("""
+                    const toggle = document.querySelector('[data-ui=toggleTabs] button');
+                    return toggle.clientWidth > 0 && toggle.getAttribute('aria-expanded') === String(!hidden) &&
+                      toggle.getBoundingClientRect().left === toggleX &&
+                      (document.querySelector('[role=tablist]').clientWidth === 0) === hidden &&
+                      (document.querySelector('[data-ui=openTab]').clientWidth === 0) === hidden;
+                    """, arguments: ["hidden": hidden, "toggleX": toggleX], in: nil, contentWorld: .page) as? Bool == true
+            }
+        }
+    }
+
+    static func verifyFavicon(_ shell: WKWebView, _ tab: TabID, present: Bool) async throws {
+        try await wait(present ? "page favicon in tab" : "fallback after navigating without favicon") {
+            try await shell.callAsyncJavaScript("""
+                const row = Array.from(document.querySelectorAll('[role=tablist] [data-part=item]'))
+                  .find(item => item.dataset.id === id);
+                const button = row?.querySelector('[role=tab]');
+                const title = button?.querySelector('[data-part=title]');
+                if (!title || title.textContent !== 'Native Probe' || button.getAttribute('aria-label') !== title.textContent) return false;
+                const icon = title.previousElementSibling;
+                if (!present) return icon?.localName === 'svg' && !button.querySelector('canvas');
+                if (icon?.dataset.part !== 'favicon' || icon.getAttribute('aria-hidden') !== 'true' ||
+                    icon.clientWidth < 12 || icon.clientHeight < 12 || button.querySelector('svg')) return false;
+                const pixels = icon.getContext('2d').getImageData(0,0,icon.width,icon.height).data;
+                return pixels.some((value,i) => i%4 === 3 && value > 0);
+                """, arguments: ["id": tab.description, "present": present], in: nil, contentWorld: .page) as? Bool == true
+        }
+    }
+
+    static func verifyTabMove(_ shell: WKWebView, order: [String], id: String, before: String) async throws {
+        func matches(_ ids: [String]) async throws -> Bool {
+            let result = try await shell.evaluateJavaScript("""
+                Array.from(document.querySelectorAll('[role=tablist] [data-part=item]'), row => row.dataset.id)
+                """)
+            return result as? [String] == ids
+        }
+        try await wait("tabs before moving \(id)") { try await matches(order) }
+        let move: [String: Any] = ["kind": "reorder", "id": id, "before": before, "order": order]
+        guard try await invoke(shell, "shell_action", move) == "ok" else { throw Failure("Move \(id)") }
+        var expected = order.filter { $0 != id }
+        expected.insert(id, at: expected.firstIndex(of: before) ?? expected.count)
+        try await wait("tabs after moving \(id)") { try await matches(expected) }
+        guard try await invoke(shell, "shell_action", move) != "ok" else { throw Failure("Accepted stale tab order") }
     }
 
     static func verifyCustomDesigns(_ settings: WKWebView, in window: NSWindow, root: String) async throws {
@@ -151,6 +221,8 @@ struct DesktopProbe {
                       grid-template-areas: "navigation navigation" "content tabs";
                       grid-template-columns: minmax(0, 1fr) 210px;
                     }
+                    .collection { grid-row-start: tabs-start; --header-height: 0px; }
+                    .tabTools { min-width: max-content; }
                     """ : try String(contentsOf: examples.appendingPathComponent("\(name).css"), encoding: .utf8)
                 try (standard + "\n" + css).write(to: stylesheet, atomically: true, encoding: .utf8)
             }
@@ -173,7 +245,7 @@ struct DesktopProbe {
                 try legacy.write(to: agentLayout, atomically: true, encoding: .utf8)
                 // Designs exported before subpage slots existed must remain navigable.
                 let layout = try String(contentsOf: settingsLayout, encoding: .utf8)
-                let old = layout.split(separator: "\n").filter { !$0.contains("data-ui=\"page") }
+                let old = layout.split(separator: "\n").filter { !$0.contains("data-ui=\"page") && !$0.contains("data-ui=\"profile\"") }
                 try old.joined(separator: "\n").write(to: settingsLayout, atomically: true, encoding: .utf8)
             }
             guard try await invoke(settings, "settings_action", ["kind": "preview"]) == "ok" else {
@@ -203,6 +275,7 @@ struct DesktopProbe {
                 for (mode, expected) in [("", true), ("unified", false), ("", true)] {
                     _ = try await sample.callAsyncJavaScript("""
                         document.querySelector('.workspace').style.gridTemplateAreas = '"tabs navigation" "tabs content"';
+                        document.querySelector('.collection').style.setProperty('--header-height', '0px');
                         document.documentElement.style.setProperty('--window-titlebar', mode);
                         window.dispatchEvent(new Event('resize'));
                         """, arguments: ["mode": mode], in: nil, contentWorld: .page)
@@ -218,6 +291,7 @@ struct DesktopProbe {
                 }
                 _ = try await sample.evaluateJavaScript("""
                     document.querySelector('.workspace').style.removeProperty('grid-template-areas')
+                    document.querySelector('.collection').style.removeProperty('--header-height')
                     """)
             }
             if name == "compact" {
@@ -272,9 +346,21 @@ struct DesktopProbe {
                 _ = try await toolbar.callAsyncJavaScript("""
                     const invoke = window.__TAURI__.core.invoke;
                     const {token} = await invoke('present');
-                    await invoke('review_action', {kind:'settingsPage',token});
+                    await invoke('review_action', {kind:'settings',token});
                     """, arguments: [:], in: nil, contentWorld: .page)
                 let page = try await view("settings", window, sample: true)
+                try await wait("scope selection in \(name)") {
+                    try await page.evaluateJavaScript("""
+                        document.querySelector('[data-part=scopePicker] input:checked')?.value === 'profile' &&
+                        document.querySelector('[data-part=scopePicker] [data-part=avatar]')?.clientWidth > 0 &&
+                        !document.querySelector('[data-part=destination][value=files]')
+                        """) as? Bool == true
+                }
+                _ = try await toolbar.callAsyncJavaScript("""
+                    const invoke = window.__TAURI__.core.invoke;
+                    const {token} = await invoke('present');
+                    await invoke('review_action', {kind:'settingsPage',token});
+                    """, arguments: [:], in: nil, contentWorld: .page)
                 try await wait("custom management markup or old layout fallback in \(name)") {
                     try await page.callAsyncJavaScript("""
                         const content = document.querySelector('[data-ui=pageContent]');
@@ -293,14 +379,60 @@ struct DesktopProbe {
         }
     }
 
+    static let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+    static func verifyAvatars(_ model: BrowserAppModel, shell: WKWebView, settings: WKWebView, root: String) async throws {
+        let file = URL(fileURLWithPath: root).appendingPathComponent("avatar.png")
+        try Data(base64Encoded: png)?.write(to: file)
+        await model.setActiveProfileAvatarImage(from: file)
+        try await wait("profile photo in header and settings") {
+            for screen in [shell, settings] {
+                guard try await screen.evaluateJavaScript("""
+                    document.querySelector('[data-ui=profile] [data-part=avatar] canvas')?.width === 1 &&
+                    document.querySelector('[data-ui=profile] [data-part=avatar]')?.clientWidth > 0
+                    """) as? Bool == true else { return false }
+            }
+            return true
+        }
+        await model.setActiveProfileAvatarColor("#195384")
+        try await wait("photo replaced by the selected color and initial") {
+            for screen in [shell, settings] {
+                guard try await screen.evaluateJavaScript("""
+                    (() => {
+                      const badge = document.querySelector('[data-ui=profile] [data-part=avatar]');
+                      return badge?.textContent === 'D' && !badge.querySelector('canvas') &&
+                        getComputedStyle(badge).backgroundColor === 'rgb(25, 83, 132)' &&
+                        badge.getAttribute('aria-hidden') === 'true';
+                    })()
+                    """) as? Bool == true else { return false }
+            }
+            return true
+        }
+    }
+
+    static func openDesign(_ settings: WKWebView) async throws {
+        guard try await invoke(settings, "settings_action", ["kind": "section", "id": "design"]) == "ok" else {
+            throw Failure("Cannot open design settings")
+        }
+        try await wait("design settings") {
+            try await settings.evaluateJavaScript("""
+                document.documentElement.dataset.page === 'design' &&
+                ['palette','designs','recovery'].every(id => document.querySelector('[data-ui=' + id + ']')?.clientWidth > 0) &&
+                document.querySelector('[data-group=theme]')?.clientWidth > 0 &&
+                document.querySelector('[data-ui=sections]').hidden
+                """) as? Bool == true
+        }
+    }
+
     static func verifyAppearance(
         _ settings: WKWebView, shell: WKWebView, in window: NSWindow, launcher: (any RenderingEngineSession)? = nil
     ) async throws {
         _ = try await launcher?.evaluateJavaScript("document.querySelector('#search-input').value = 'unsubmitted'")
+        try await openDesign(settings)
 
         let initial = try await settings.evaluateJavaScript("""
             document.documentElement.dataset.appearance === 'system' &&
-            document.querySelectorAll('input[type=color]').length === 6 &&
+            document.querySelectorAll('[data-ui=palette] input[type=color]').length === 6 &&
             document.querySelector('[data-appearance=system][aria-pressed=true]') !== null
             """)
         guard initial as? Bool == true else { throw Failure("System default or color controls missing") }
@@ -318,10 +450,13 @@ struct DesktopProbe {
                 for view in [settings, shell] {
                     guard try await view.callAsyncJavaScript("""
                         const html = document.documentElement;
+                        const style = getComputedStyle(html);
+                        const dark = expected === 'dark';
                         return html.dataset.appearance === mode && html.dataset.theme === expected &&
-                          getComputedStyle(html).colorScheme === expected &&
-                          getComputedStyle(html).getPropertyValue('--accent').trim() ===
-                            (expected === 'dark' ? '#77d4c1' : '#17665e');
+                          style.colorScheme === expected &&
+                          style.getPropertyValue('--accent').trim() === (dark ? '#efbf94' : '#8b441b') &&
+                          style.backgroundColor === (dark ? 'rgb(7, 8, 11)' : 'rgb(250, 249, 247)') &&
+                          style.color === (dark ? 'rgb(220, 219, 221)' : 'rgb(51, 48, 47)');
                         """, arguments: ["mode": mode, "expected": expected], in: nil, contentWorld: .page) as? Bool == true
                     else { return false }
                 }
@@ -329,8 +464,12 @@ struct DesktopProbe {
                 guard group?.appearance?.name == (expected == "dark" ? .darkAqua : .aqua) else { return false }
                 guard let launcher else { return true }
                 let color = try await launcher.evaluateJavaScript("getComputedStyle(document.body).backgroundColor")
+                let text = try await launcher.evaluateJavaScript("getComputedStyle(document.body).color")
+                let accent = try await launcher.evaluateJavaScript("getComputedStyle(document.querySelector('.search-mark')).color")
                 let query = try await launcher.evaluateJavaScript("document.querySelector('#search-input').value")
-                return color == .string(expected == "dark" ? "rgb(23, 27, 32)" : "rgb(242, 244, 244)")
+                return color == .string(expected == "dark" ? "rgb(7, 8, 11)" : "rgb(250, 249, 247)")
+                    && text == .string(expected == "dark" ? "rgb(220, 219, 221)" : "rgb(51, 48, 47)")
+                    && accent == .string(expected == "dark" ? "rgb(239, 191, 148)" : "rgb(139, 68, 27)")
                     && query == .string("unsubmitted")
             }
         }
@@ -372,10 +511,13 @@ struct DesktopProbe {
                 throw Failure("Preview style or capability leaked for \(role)")
             }
         }
+        try await choose("settingsDesign")
         try await choose("dark")
         let dark = try await view("settings", window, sample: true)
         try await wait("second palette in preview") {
             try await dark.evaluateJavaScript("""
+                document.documentElement.dataset.page === 'design' &&
+                document.querySelector('[data-ui=palette]')?.clientWidth > 0 &&
                 getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#99eedd' &&
                 document.querySelector('[data-palette=light] input')?.value === '#553388' &&
                 document.querySelector('[data-palette=dark] input')?.value === '#99eedd'
@@ -395,7 +537,7 @@ struct DesktopProbe {
             return try await settings.evaluateJavaScript("""
                 document.documentElement.dataset.appearance === 'system' &&
                 getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() ===
-                  (matchMedia('(prefers-color-scheme: dark)').matches ? '#77d4c1' : '#17665e')
+                  (matchMedia('(prefers-color-scheme: dark)').matches ? '#efbf94' : '#8b441b')
                 """) as? Bool == true
         }
     }
@@ -406,17 +548,19 @@ struct DesktopProbe {
               let host = parent.subviews.first(where: { $0 is NSHostingView<AnyView> }),
               let field = parent.subviews.compactMap({ $0 as? NSStackView }).first(where: { !$0.isHidden })?
                 .arrangedSubviews.compactMap({ $0 as? NSTextField }).first,
-              let tab = model.selectedTabID, let session = model.selectedSession?.sessionID else {
+              let settingsID = model.selectedTabID, let tab = model.activeTabs.first?.id,
+              let session = model.session(for: tab)?.sessionID else {
             throw Failure("Missing native host for management")
         }
         let visits = model.snapshot.history.map(\.id)
-        let pages: [InternalSettingsPage] = [
-            .browser, .bookmarks, .activity, .permissions, .sync, .providers, .extensions, .workspace, .routing
+        let profile: [[InternalSettingsPage]] = [
+            [.profile, .design, .launcher], [.browser, .permissions, .extensions],
+            [.bookmarks, .activity, .database], [.workspace]
         ]
-        let labels = try await settings.evaluateJavaScript("""
-            Array.from(document.querySelectorAll('[data-ui=sections] button'), b => b.title)
-            """)
-        guard labels as? [String] == pages.map(\.title),
+        let global: [[InternalSettingsPage]] = [[.routing], [.files], [.sync, .providers, .automation]]
+        func isGlobal(_ page: InternalSettingsPage) -> Bool { global.joined().contains(page) }
+        guard Set((profile + global).joined()) == Set(InternalSettingsPage.allCases),
+              try await invoke(settings, "settings_action", ["kind": "preview"]) != "ok",
               try await invoke(settings, "settings_action", ["kind": "section", "id": "unknown-section"]) != "ok" else {
             throw Failure("Management section allowlist")
         }
@@ -427,6 +571,8 @@ struct DesktopProbe {
             }
         }
         func atPage(_ page: InternalSettingsPage) async throws {
+            let shared = isGlobal(page)
+            let options = (shared ? global : profile).flatMap { $0 }.filter { $0 != page }.map(\.rawValue)
             try await wait("inline settings/\(page.rawValue)") {
                 guard !settings.isHidden, !shell.isHidden, host.frame.width == 1, window.attachedSheet == nil,
                       model.isSettingsTabSelected, model.settingsNavigation.page == page,
@@ -438,9 +584,15 @@ struct DesktopProbe {
                     return document.documentElement.dataset.page === page && prefs.page === page &&
                       document.querySelector('[data-ui=pageTitle] h1')?.textContent === title &&
                       document.querySelector('[data-ui=sections]').hidden && back?.clientWidth > 0 &&
+                      document.querySelector('[data-ui=preferences]').hidden &&
+                      document.documentElement.dataset.scope === scope &&
+                      (!!document.querySelector('[data-ui=pageSummary] [data-part=avatar]') === (scope === 'profile' && !!prefs.profileLabel)) &&
+                      document.querySelector('[data-ui=palette]').hidden === (page !== 'design') &&
+                      Array.from(document.querySelectorAll('[data-part=pagePicker] optgroup option'), o => o.value).join() === options.join() &&
                       document.querySelector('[data-ui=pageContent] [data-part=group]')?.clientWidth > 0 &&
                       prefs.groups.some(g => g.items?.length) && !!prefs.revision;
-                    """, arguments: ["page": page.rawValue, "title": page.title], in: nil, contentWorld: .page) as? Bool == true
+                    """, arguments: ["page": page.rawValue, "title": page.title, "options": options,
+                                     "scope": shared ? "global" : "profile"], in: nil, contentWorld: .page) as? Bool == true
                 else { return false }
                 return try await shell.evaluateJavaScript("""
                     document.documentElement.dataset.mode === 'settings' &&
@@ -491,11 +643,28 @@ struct DesktopProbe {
                     """, arguments: ["name": name], in: nil, contentWorld: .page) as? Bool == true
             }
         }
-        func atHome() async throws {
+        func atHome(after page: InternalSettingsPage = .profile) async throws {
+            let shared = isGlobal(page)
+            let labels = (shared ? global : profile).map { $0.map(\.title) }
             try await wait("settings overview") {
                 guard !settings.isHidden, !shell.isHidden, model.isSettingsTabSelected,
                       model.settingsNavigation.page == nil, field.stringValue == overview,
                       host.frame.width == 1, window.attachedSheet == nil else { return false }
+                guard try await settings.callAsyncJavaScript("""
+                    const picker = document.querySelector('[data-part=scopePicker]');
+                    const groups = Array.from(document.querySelectorAll('[data-part=category]'));
+                    return document.documentElement.dataset.page === 'overview' &&
+                    document.documentElement.dataset.scope === scope &&
+                    picker?.querySelectorAll('input[type=radio]').length === 2 &&
+                    picker.querySelector('input:checked')?.value === scope &&
+                    picker.querySelector('[data-part=avatar]')?.clientWidth > 0 &&
+                    ['palette','designs','recovery','pageContent'].every(id => document.querySelector('[data-ui=' + id + ']').hidden) &&
+                    JSON.stringify(groups.map(g => Array.from(g.querySelectorAll('button'), b => b.title))) === JSON.stringify(labels) &&
+                    groups.map(el => el.getBoundingClientRect())
+                      .every((rect,i,all) => !i || rect.top >= all[i-1].bottom) &&
+                    document.querySelector('#app').scrollWidth <= innerWidth + 1
+                    """, arguments: ["scope": shared ? "global" : "profile", "labels": labels],
+                    in: nil, contentWorld: .page) as? Bool == true else { return false }
                 return try await shell.evaluateJavaScript("""
                     document.documentElement.dataset.mode === 'settings' &&
                     document.querySelector('[data-ui=back] button:disabled') !== null
@@ -509,12 +678,13 @@ struct DesktopProbe {
         try await atPage(.profile)
         try await wait("profile controls in the settings tab") {
             try await settings.evaluateJavaScript("""
-                document.querySelector('[data-group=profiles] form select')?.options.length > 0
+                document.querySelector('[data-group=profiles] form select')?.options.length > 0 &&
+                document.querySelector('[data-group=profiles] [data-part=avatar]')?.textContent === 'D'
                 """) as? Bool == true
         }
         try await pressOverview()
         try await atHome()
-        for page in InternalSettingsPage.allCases.filter({ !pages.contains($0) }) + pages {
+        for page in InternalSettingsPage.allCases.filter({ $0 != .routing }) + [.routing] {
             guard try await invoke(settings, "settings_action", ["kind": "section", "id": page.rawValue]) == "ok" else {
                 throw Failure("Cannot open \(page)")
             }
@@ -541,7 +711,7 @@ struct DesktopProbe {
                 }
             }
             if page == .bookmarks { try await editBookmark() }
-            if page == .bookmarks || page == .permissions || page == .database {
+            if page == .bookmarks || page == .permissions || page == .database || page == .design {
                 let size = parent.bounds.size
                 window.setContentSize(NSSize(width: 722, height: 490))
                 try await wait("narrow management view") {
@@ -565,30 +735,44 @@ struct DesktopProbe {
                 try await verifyFrame(shell, page: settings, window: window)
             } else {
                 _ = try await invoke(shell, "shell_action", ["kind": "back"])
-                try await atHome()
+                try await atHome(after: page)
             }
         }
         _ = try await invoke(shell, "shell_action", ["kind": "forward"])
         try await atPage(.routing)
         _ = try await invoke(shell, "shell_action", ["kind": "select", "id": tab.description])
         try await wait("switch out of management") { !model.showingTool && model.selectedSession?.sessionID == session }
-        _ = try await invoke(shell, "shell_action", ["kind": "select", "id": "settings"])
+        _ = try await invoke(shell, "shell_action", ["kind": "select", "id": settingsID.description])
         try await atPage(.routing)
         await model.navigateAddress(overview + "/bookmarks")
         try await atPage(.bookmarks)
         _ = try await invoke(shell, "shell_action", ["kind": "back"])
         try await atPage(.routing)
         try await pressOverview()
-        try await atHome()
-        _ = try await invoke(settings, "settings_action", ["kind": "advanced"])
+        try await atHome(after: .routing)
+        await model.navigateAddress(overview + "/browser")
         try await atPage(.browser)
         await model.navigateAddress(overview)
         try await atHome()
-        model.closeSettingsTab()
-        model.openSettingsTab()
+        await model.navigateAddress(overview + "/files")
+        try await atPage(.files)
+        await model.openSettingsTab()
+        try await atHome()
+        guard let second = model.selectedTabID, second != settingsID, model.activeTabs.count == 3,
+              !model.settingsNavigation.canGoForward else { throw Failure("Settings tab was reused") }
+        await model.navigateAddress(overview + "/design")
+        await model.selectTab(settingsID)
+        guard model.settingsTabs[second]?.page == .design, model.settingsNavigation.page == .files else {
+            throw Failure("Settings pages shared navigation")
+        }
+        await model.closeTab(second)
+        try await atPage(.files)
+        await model.closeTab(settingsID)
+        try await wait("settings tab closed") { settings.isHidden }
+        await model.openSettingsTab()
         try await atHome()
         guard !model.settingsNavigation.canGoForward,
-              model.selectedTabID == tab, model.selectedSession?.sessionID == session,
+              model.selectedTabID != tab, model.session(for: tab)?.sessionID == session,
               model.snapshot.history.map(\.id) == visits, model.agentTab == nil else {
             throw Failure("Settings navigation escaped its tab")
         }
@@ -608,14 +792,17 @@ struct DesktopProbe {
         guard let launcher = model.selectedSession, let initialID = model.selectedTabID else {
             throw Failure("Missing launcher")
         }
-        model.openSettingsTab()
+        await model.openSettingsTab()
         let initialSettings = try await view("settings", window)
+        try await verifyAvatars(model, shell: shell, settings: initialSettings, root: root)
         try await verifyAppearance(initialSettings, shell: shell, in: window, launcher: launcher)
-        model.closeSettingsTab()
+        if let current = model.selectedTabID { await model.closeTab(current) }
         try await wait("return to launcher") { !model.showingTool && model.selectedTabID == initialID }
         await model.navigateAddress(address)
         try await wait("WebKit") { model.selectedTab?.url?.absoluteString == address && model.selectedTab?.loadingState == .complete }
         guard let id = model.selectedTabID, let session = model.selectedSession else { throw Failure("Missing session") }
+        guard id == initialID else { throw Failure("Leaving the launcher changed tab identity") }
+        try await verifyFavicon(shell, id, present: true)
         let sid = session.sessionID
         guard let surface = (session as? any MacEngineSurfaceProviding)?.nativeView else { throw Failure("No page") }
         try await wait("surface frame") {
@@ -625,21 +812,32 @@ struct DesktopProbe {
             return height.map { abs($0 - page.height) < 2 } == true
         }
         try await verifyFrame(shell, page: surface, window: window)
+        try await verifyTabVisibility(shell, page: surface, window: window)
         if let web = surface as? WKWebView,
            try await web.evaluateJavaScript("typeof window.__TAURI__") as? String != "undefined" {
             throw Failure("Browser page has access to UI commands")
         }
         guard try await invoke(shell, "shell_action", ["kind": "settings"]) == "ok" else { throw Failure("Settings action") }
         let settings = try await view("settings", window)
+        try await verifyTabVisibility(shell, page: settings, window: window)
         guard try await invoke(settings, "shell_action", ["kind": "newTab"]) != "ok" else {
             throw Failure("Settings acquired shell capability")
         }
         try await verifyManagement(settings, shell: shell, in: window, model: model)
+        try await openDesign(settings)
         try await verifyPreview(settings, in: window)
         try await verifyCustomDesigns(settings, in: window, root: root)
-        guard model.activeTabs.count == 1 else { throw Failure("Preview changed tabs") }
+        guard model.activeTabs.count == 2, let settingsID = model.selectedTabID else { throw Failure("Preview changed tabs") }
         _ = try await invoke(shell, "shell_action", ["kind": "agent"])
         let agent = try await view("agent", window)
+        guard let agentID = model.selectedTabID else { throw Failure("Missing agent") }
+        try await verifyTabMove(shell, order: [id, settingsID, agentID].map(\.description),
+                                id: agentID.description, before: id.description)
+        try await verifyTabMove(shell, order: [agentID, id, settingsID].map(\.description),
+                                id: settingsID.description, before: id.description)
+        guard model.selectedTabID == agentID, model.activeTabs.map(\.id) == [agentID, settingsID, id] else {
+            throw Failure("Moving a tool changed the active tab or its backing session")
+        }
         try await wait("available harnesses") {
             try await agent.evaluateJavaScript("""
                 (() => {
@@ -657,10 +855,65 @@ struct DesktopProbe {
         try await wait("harness selection") {
             try await agent.evaluateJavaScript("document.querySelector('[data-part=providerPicker]').value") as? String == other
         }
+        _ = try await agent.evaluateJavaScript("""
+            const field = document.querySelector('textarea');
+            field.value = 'first draft';
+            field.dispatchEvent(new Event('input'));
+            """)
+        await model.openAgentTab()
+        guard let otherAgent = model.selectedTabID, otherAgent != agentID else { throw Failure("Reused agent") }
+        try await wait("independent composer") {
+            try await agent.evaluateJavaScript("document.querySelector('textarea')?.value") as? String == ""
+        }
+        _ = try await agent.evaluateJavaScript("""
+            (() => {
+                const input = document.querySelector('textarea');
+                input.value = 'second draft';
+                input.dispatchEvent(new Event('input'));
+            })()
+            """)
+        await model.selectTab(agentID)
+        try await wait("retained agent state") {
+            try await agent.evaluateJavaScript("""
+                document.querySelector('textarea')?.value === 'first draft' &&
+                document.querySelector('[data-part=providerPicker]')?.value
+                """) as? String == other
+        }
+        await model.selectTab(otherAgent)
+        await model.navigateAddress(address)
+        try await wait("typed URL in agent tab") {
+            model.selectedTabID == otherAgent && !model.showingTool && model.selectedTab?.url?.absoluteString == address
+                && model.selectedTab?.loadingState == .complete && model.selectedSession?.sessionID != sid
+        }
+        try await verifyFavicon(shell, otherAgent, present: true)
+        await model.navigateAddress("gargantua://settings/files")
+        guard model.selectedTabID == otherAgent, model.settingsPage == .files else {
+            throw Failure("Typed settings address opened a different tab")
+        }
+        await model.navigateAddress(address + "?settings")
+        try await wait("typed URL in settings tab") {
+            model.selectedTabID == otherAgent && !model.showingTool && model.selectedTab?.url?.query == "settings"
+                && model.selectedTab?.loadingState == .complete && model.session(for: id)?.sessionID == sid
+        }
+        try await verifyFavicon(shell, otherAgent, present: false)
+        try await verifyFavicon(shell, id, present: true)
+        await model.navigateAddress("gargantua://agents")
+        try await wait("fresh agent after leaving the previous agent page") {
+            guard !agent.isHidden, model.selectedTabID == otherAgent else { return false }
+            return try await agent.evaluateJavaScript("document.querySelector('textarea')?.value") as? String == ""
+        }
+        await model.navigateAddress("gargantua://dashboard")
+        try await wait("launcher in former settings tab") {
+            model.selectedTabID == otherAgent && model.selectedTab?.url?.scheme == "gargantua-dashboard"
+                && model.selectedTab?.loadingState == .complete && !model.showingTool
+        }
+        await model.closeTab(otherAgent)
+        await model.closeTab(settingsID)
         let selectionResult = try await invoke(shell, "shell_action", ["kind": "select", "id": id.description])
         guard selectionResult == "ok" else { throw Failure("Tab selection failed: \(selectionResult)") }
         try await wait("restored web tab") { !model.showingTool }
         guard model.selectedSession?.sessionID == sid else { throw Failure("Agent replaced the browser session") }
+        await model.closeTab(agentID)
         let folder = URL(fileURLWithPath: root).appendingPathComponent("TestDirectory")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("<b>plain text</b>".utf8).write(to: folder.appendingPathComponent("<b>title.txt"))
@@ -682,7 +935,6 @@ struct DesktopProbe {
                 """) as? Bool == true
         }
         let image = folder.appendingPathComponent("test.png")
-        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
         try Data(base64Encoded: png)?.write(to: image)
         await model.openLocalItem(image, in: directoryID)
         try await wait("isolated raster preview") {
@@ -705,11 +957,8 @@ struct DesktopProbe {
                 """, arguments: [:], in: nil, contentWorld: .page)
             return value as? [String] == [second.description, id.description, second.description]
         }
-        let reordered = try await invoke(shell, "shell_action", [
-            "kind": "reorder", "id": second.description, "before": id.description,
-            "order": [id.description, second.description]
-        ])
-        guard reordered == "ok" else { throw Failure("Reorder failed: \(reordered)") }
+        try await verifyTabMove(shell, order: [id.description, second.description],
+                                id: second.description, before: id.description)
         try await wait("tab order") { model.activeTabs.first?.id == second && model.selectedTabID == second }
         await model.selectTab(id)
         guard let engine = model.availableEngines.first(where: { $0.id == .chromium }) else {
@@ -729,16 +978,28 @@ struct DesktopProbe {
             throw Failure("Switch must be bound to the engine ID")
         }
         try await wait("CEF") { model.selectedTab?.engineID == .chromium && model.selectedTab?.loadingState == .complete }
+        try await verifyFavicon(shell, id, present: true)
         let chromium = model.selectedSession?.sessionID
         guard try await model.selectedSession?.evaluateJavaScript("document.title") == .string("Native Probe"),
               try await model.selectedSession?.evaluateJavaScript("typeof window.__TAURI__") == .string("undefined") else {
             throw Failure("Chromium content or UI isolation")
         }
-        model.openSettingsTab()
+        await model.openSettingsTab()
         let overChromium = try await view("settings", window)
         _ = try await invoke(overChromium, "settings_action", ["kind": "section", "id": "activity"])
         try await wait("management over Chromium") {
             model.settingsNavigation.page == .activity && !overChromium.isHidden && window.attachedSheet == nil
+        }
+        guard let background = model.session(for: id), let noIcon = URL(string: address + "?background") else {
+            throw Failure("Missing background browser")
+        }
+        try await background.navigate(.init(url: noIcon, historyPolicy: .suppress))
+        try await wait("background Chromium navigation") {
+            model.activeTabs.contains { $0.id == id && $0.url == noIcon && $0.loadingState == .complete }
+        }
+        try await verifyFavicon(shell, id, present: false)
+        guard model.settingsNavigation.page == .activity, !overChromium.isHidden else {
+            throw Failure("Background navigation replaced the selected settings page")
         }
         await model.selectTab(id)
         try await wait("restored CEF tab") { model.selectedSession?.sessionID == chromium && !model.showingTool }
@@ -758,12 +1019,12 @@ struct DesktopProbe {
             model.selectedTab?.engineID == .chromium && model.selectedTab?.loadingState == .complete
         }
         guard let cefLauncher = model.selectedSession else { throw Failure("No Chromium launcher") }
-        model.openSettingsTab()
+        await model.openSettingsTab()
         let finalSettings = try await view("settings", window)
         // Chromium enforces the launcher's script policy, which excludes
         // general-purpose evaluation. Keep the live session across modes.
         try await verifyAppearance(finalSettings, shell: shell, in: window)
-        model.closeSettingsTab()
+        if let current = model.selectedTabID { await model.closeTab(current) }
         try await wait("retained Chromium launcher") {
             model.selectedSession?.sessionID == cefLauncher.sessionID && model.selectedTab?.loadingState == .complete
         }
@@ -772,21 +1033,22 @@ struct DesktopProbe {
         }
         await model.newPrivateTab()
         try await wait("private profile") { model.activeProfile?.isEphemeral == true }
-        model.openSettingsTab()
+        await model.openSettingsTab()
         let local = try await view("settings", window)
         try await wait("private local settings") {
             try await local.callAsyncJavaScript("""
                 const {data} = await window.__TAURI__.core.invoke('present');
-                return data.private === true && !data.profile && !data.preferences.sections &&
+                return data.private === true && !data.profile && !data.profileAvatar && !data.preferences.sections &&
+                       !document.querySelector('[data-part=scopePicker]') &&
                        document.querySelector('[data-ui=pageContent] input[type=checkbox]')?.clientWidth > 0 &&
                        document.querySelector('[data-ui=designs]').hidden;
                 """, arguments: [:], in: nil, contentWorld: .page) as? Bool == true
         }
         guard try await invoke(local, "settings_action", ["kind": "section", "id": "bookmarks"]) != "ok",
-              try await invoke(local, "settings_action", ["kind": "close", "id": "settings"]) == "ok" else {
+              try await invoke(local, "settings_action", ["kind": "close", "id": model.desktopSelection]) == "ok" else {
             throw Failure("Private settings scope")
         }
-        try await wait("private settings closed") { !model.isSettingsTabOpen }
+        try await wait("private settings closed") { !model.isSettingsTabSelected }
     }
 
     static func sessionIsUnstyled(_ model: BrowserAppModel, id: TabID) async throws -> Bool {

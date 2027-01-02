@@ -11,7 +11,7 @@ extension InternalSettingsPage {
         switch self {
         case .profile: "プロフィール"
         case .design: "デザイン"
-        case .browser: "ブラウザ"
+        case .browser: "閲覧エンジン"
         case .permissions: "権限"
         case .launcher: "ランチャー"
         case .bookmarks: "ブックマーク"
@@ -165,8 +165,7 @@ struct GargantuaSettingsView: View {
         case .providers:
             if let cloud = model.cloud, let profile = model.activeProfile, !profile.isEphemeral {
                 ProviderSettingsView(sync: cloud, profile: profile.id, selection: $model.providerSelection) { provider in
-                    model.openAgentTab()
-                    model.agentTab?.selectProvider(provider)
+                    Task { await model.openAgentTab(provider: provider) }
                 }
             } else {
                 ContentUnavailableView("通常のプロフィールで設定できます", systemImage: "cpu")

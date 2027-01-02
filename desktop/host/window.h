@@ -61,9 +61,7 @@ class Window final : public CefWindowDelegate,
   Dict ProfileMenu() const;
   void ActivateFallback();
   std::unique_ptr<CommonUI> common_;
-  bool showing_settings_ = false;
-  bool settings_open_ = false;
-  // These routes never allocate a browser tab or enter the profile's history.
+  // The core owns every tab ID. Internal navigation never enters web history.
   struct SettingsItem {
     enum class Role { Action, Link, Toggle, Separator };
     std::string title;
@@ -82,7 +80,16 @@ class Window final : public CefWindowDelegate,
     Dict list_state;
     std::string rule_target;
     std::shared_ptr<AgentTab> providers;
-  } management_;
+    std::string source_agent;
+    void Visit(int command);
+  };
+  std::map<std::string, Management> settings_tabs_;
+  bool ShowingSettings() const { return settings_tabs_.contains(selected_); }
+  Management& Settings() { return settings_tabs_.at(selected_); }
+  const Management& Settings() const { return settings_tabs_.at(selected_); }
+  void VisitSettings(int command);
+  void OpenProviderSettings();
+  void LeaveLocal(Ref<Page> page);
   void OpenSettings(int command = 0);
   bool SettingsAddress(const std::string& address);
   void SettingsStep(bool forward);
@@ -90,7 +97,7 @@ class Window final : public CefWindowDelegate,
   void RenderManagement();
   std::vector<SettingsItem> ManagementItems(int command, bool embedded);
   void DescribeManagement(SettingsDocument& doc, int command);
-  void ClearManagement();
+  void DropSettings(const std::string& id);
   bool quitting_ = false;
   void Notify(const std::string& message);
   void Apply(Dict state);
@@ -105,13 +112,14 @@ class Window final : public CefWindowDelegate,
   void AskExecutable(const std::string& path);
   void DropAgent(const std::string& id);
   void AskProject();
-  std::shared_ptr<AgentTab> agents_;
+  std::map<std::string, std::shared_ptr<AgentTab>> agent_tabs_;
+  std::shared_ptr<AgentTab> CurrentAgent() const;
+  std::shared_ptr<AgentTab> SourceAgent() const;
   Ref<CefRequestContext> agent_context_;
   Ref<CefPanel> composer_;
   Ref<CefTextfield> prompt_;
   Ref<CefLabelButton> send_;
   bool agent_ready_ = false;
-  bool agent_opening_ = false;
   void VisitLocal(const std::string& path, const std::string& cache = {});
   // tab ID -> native path and isolated view cache until the session binds.
   std::map<std::string, std::pair<std::string, std::string>> pending_folders_;

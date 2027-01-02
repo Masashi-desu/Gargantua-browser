@@ -19,9 +19,10 @@ path = "src/cli.rs"
 
 [features]
 default = ["host"]
-host = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:gtk", "dep:objc2"]
+host = ["dep:base64", "dep:tauri", "dep:tauri-build", "dep:rfd", "dep:gtk", "dep:objc2"]
 
 [dependencies]
+base64 = { version = "0.23", optional = true }
 tauri = { version = "2.13.1", default-features = false, features = ["unstable", "custom-protocol", "wry", "x11", "common-controls-v6"], optional = true }
 cssparser = "0.38"
 quick-xml = "0.42"

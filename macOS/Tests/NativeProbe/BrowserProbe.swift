@@ -67,7 +67,7 @@ struct BrowserProbe {
         guard let initial = model.selectedTabID, model.activeProfile?.isEphemeral == true else {
             throw Failure("First launch requires a regular profile")
         }
-        model.openAgentTab()
+        await model.openAgentTab()
         guard model.agentTab == nil, !model.isAgentTabSelected, model.alertMessage != nil else {
             throw Failure("Private browsing accepted the agent tab")
         }
@@ -82,7 +82,7 @@ struct BrowserProbe {
         model.addressText = URL(fileURLWithPath: home).deletingLastPathComponent().path
         await model.navigateAddress()
         guard model.selectedLocalURL != nil else { throw Failure("Private local view did not open") }
-        model.openSettingsTab()
+        await model.openSettingsTab()
         guard model.showsPrivateFileSettings, !model.isSettingsTabSelected, !model.showProfileChooser else {
             throw Failure("Private files should only expose the local display preference")
         }
@@ -182,22 +182,27 @@ struct BrowserProbe {
         let visit = model.snapshot.history[0].id
         await model.handleExternalInput(GargantuaInternalURL.agents)
         guard model.agentTab == nil else { throw Failure("A deep link opened an agent tab") }
-        await model.navigateAddress("gargantua://agents")
-        guard let workspace = model.agentTab, model.isAgentTabSelected, model.selectedTabID == tabID,
+        await model.openAgentTab()
+        guard let first = model.selectedTabID, first != tabID, let workspace = model.agentTab,
               model.addressText == "gargantua://agents" else { throw Failure("Agent tab did not open") }
-        workspace.selectProvider(.grok)
         workspace.selectProvider(.opencode)
+        await model.openAgentTab()
+        guard let second = model.selectedTabID, second != first, let other = model.agentTab,
+              other !== workspace, other.provider != workspace.provider else { throw Failure("Agent tab was reused") }
         await model.navigateAddress("gargantua://settings/providers")
-        guard !model.isAgentTabSelected, model.agentTab === workspace, model.settingsPage == .providers,
+        guard model.selectedTabID == second, model.isSettingsTabSelected, model.settingsPage == .providers,
               model.addressText == "gargantua://settings/providers" else {
-            throw Failure("Provider settings replaced the agent workspace or opened a web page")
+            throw Failure("Typed settings URL escaped the current tab")
         }
-        model.closeSettingsTab()
-        model.openAgentTab()
+        await model.navigateAddress("gargantua://agents")
+        guard model.selectedTabID == second, model.agentTab != nil, model.activeTabs.count == 3 else {
+            throw Failure("Typed agent URL escaped the current tab")
+        }
+        await model.closeTab(second)
         guard model.agentTab === workspace, workspace.provider == .opencode else {
-            throw Failure("Reopening the agent tab lost the selected provider")
+            throw Failure("Switching tabs lost the selected provider")
         }
-        model.closeAgentTab()
+        await model.closeTab(first)
         guard !model.showingTool, model.agentTab == nil, model.selectedTabID == tabID,
               model.snapshot.history.map(\.id) == [visit] else {
             throw Failure("Agent tab leaked into browser navigation")
@@ -362,12 +367,12 @@ struct BrowserProbe {
               model.selectedSession == nil, model.addressText == folder.path else {
             throw Failure("Local listing or visible address is incorrect")
         }
-        model.openSettingsTab()
+        await model.openSettingsTab()
         guard model.isSettingsTabSelected, model.settingsPage == .files,
               model.addressText == GargantuaInternalURL.settings(.files).absoluteString else {
             throw Failure("Missing file preferences in Settings")
         }
-        model.closeSettingsTab()
+        if let id = model.selectedTabID { await model.closeTab(id) }
         guard model.addressText == folder.path else { throw Failure("Lost local path when closing Settings") }
         await model.openLocalItem(entries[0].url, in: tabID)
         guard case let .directory(children) = model.localFiles[tabID]?.content,

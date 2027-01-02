@@ -15,6 +15,7 @@ final class DesktopSettings {
     let changed: @MainActor () -> Void
     private var page: InternalSettingsPage?
     private var profileID: ProfileID?
+    private var avatarImages: [ProfileID: (source: Data, thumbnail: String)] = [:]
     private var task: Task<Void, Never>?
     private var services: DesktopServiceSettings?
     private(set) var database: ProfileDatabaseOverview?
@@ -39,8 +40,14 @@ final class DesktopSettings {
         self.changed = changed
     }
 
+    func stop() {
+        task?.cancel()
+        services?.stop()
+    }
+
     func activate(_ next: InternalSettingsPage?) {
         guard page != next || profileID != model.activeProfileID else { return }
+        avatarImages = avatarImages.filter { $0.key == model.activeProfileID }
         task?.cancel()
         profileID = model.activeProfileID
         page = next
@@ -105,8 +112,27 @@ final class DesktopSettings {
         }
     }
 
+    // Snapshots are republished as tabs load. Resize a photo only when it changes.
+    func avatar(for profile: BrowserProfile) -> [String: String] {
+        let appearance = profile.appearance.avatar
+        var badge = ["colorHex": appearance.colorHex]
+        guard !profile.isEphemeral, appearance.kind == .image, let data = appearance.imageData else {
+            avatarImages[profile.id] = nil
+            return badge
+        }
+        if avatarImages[profile.id]?.source != data {
+            avatarImages[profile.id] = nil
+            if let image = NSImage(data: data),
+               let png = BrowserAppModel.squareAvatarPNG(from: image, maximumSide: 64) {
+                avatarImages[profile.id] = (data, png.base64EncodedString())
+            }
+        }
+        badge["imageData"] = avatarImages[profile.id]?.thumbnail
+        return badge
+    }
+
     func document(_ page: InternalSettingsPage, profile: BrowserProfile) -> DesktopSettingsDocument {
-        let doc = DesktopSettingsDocument(page: page.rawValue, summary: profile.displayName(in: model.profiles))
+        let doc = DesktopSettingsDocument(page: page.rawValue, summary: "")
         if !status.isEmpty {
             doc.group("status", status, icon: "recovery")
         }
@@ -139,10 +165,9 @@ final class DesktopSettings {
                     await model.openSharedTab(id, url: url)
                 }
             } else {
-                services?.providerSettings(doc, workspace: model.agentTab) { [model] provider in
+                services?.providerSettings(doc, workspace: model.settingsWorkspace) { [model] provider in
                     model.providerSelection = provider
-                    model.openAgentTab()
-                    model.agentTab?.selectProvider(provider)
+                    Task { await model.openAgentTab(provider: provider) }
                 }
             }
         }
@@ -170,7 +195,7 @@ final class DesktopSettings {
         doc.group("profiles", "プロフィールを切り替える", icon: "profile")
         for candidate in model.profiles where !candidate.isEphemeral {
             let active = profile.id == candidate.id
-            doc.row(candidate.displayName(in: model.profiles), key: candidate.id.description, controls: [
+            doc.row(candidate.displayName(in: model.profiles), key: candidate.id.description, avatar: self.avatar(for: candidate), controls: [
                 doc.button(active ? "使用中" : "開く", enabled: !active) { [model] in
                     try await model.activateProfile(candidate.id, offerIfUnavailable: true)
                 }
@@ -192,7 +217,7 @@ final class DesktopSettings {
             doc.button("プライベートで開く") { [model] in await model.newPrivateTab() }
         ])
         doc.group("removeProfile", "プロフィールの削除")
-        doc.row(profile.name, "この端末に保存されたプロフィールのデータが削除されます。", controls: [
+        doc.row(profile.name, "この端末に保存されたプロフィールのデータが削除されます。", avatar: self.avatar(for: profile), controls: [
             doc.button("削除", kind: "danger", confirm: "「\(profile.name)」とこの端末のデータを削除しますか？") { [model] in
                 await model.deleteActiveProfile()
             }
@@ -200,7 +225,7 @@ final class DesktopSettings {
     }
 
     private func design(_ doc: DesktopSettingsDocument, _ profile: BrowserProfile) {
-        doc.group("theme", "プロフィールのテーマ", "ライト・ナイトの配色とHTML/CSSは「設定」一覧で編集できます。", icon: "palette")
+        doc.group("theme", "プロフィールのテーマ", icon: "palette")
         let palettes = BrowserThemePalette.presets + [.blackHole]
         let colors = BrowserThemeColors(profile: profile).hexColors
         let selected = profile.appearance.theme.identifier

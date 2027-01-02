@@ -27,6 +27,16 @@ class ProbeSite(lifecycle.Site):
             pass
 
     def do_GET(self):
+        if self.path in ("/probe", "/site.png"):
+            png = self.path == "/site.png"
+            body = ((ROOT.parent / "desktop/assets/titlebar.png").read_bytes() if png else
+                    b'<!doctype html><title>Native Probe</title><link rel="shortcut icon" href="site.png">')
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png" if png else "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path in ("/probe/cancel", "/probe/timeout", "/probe/move"):
             if self.path in self.server.started:
                 (self.server.root / self.path.rsplit("/", 1)[1]).touch()

@@ -5,7 +5,7 @@ struct StartPage<Address: View>: View {
     @ObservedObject var browser: BrowserStore
     let regular: Bool
     @ViewBuilder let address: () -> Address
-    private var accent: Color { browser.isPrivate ? .purple : .accentBlue }
+    private var accent: Color { browser.isPrivate ? .purple : .accentColor }
 
     var body: some View {
         ScrollView {
@@ -23,13 +23,14 @@ struct StartPage<Address: View>: View {
                         Spacer()
                         Button("設定", systemImage: "gearshape") { browser.panel = .settings }
                             .labelStyle(.iconOnly).font(.title3).frame(minWidth: 44, minHeight: 44)
-                    }.foregroundStyle(.primary)
+                    }.foregroundStyle(Color(.browserText))
                 }
                 VStack(spacing: 6) {
                     Image(decorative: "GargantuaMark")
                         .renderingMode(.template).resizable().foregroundStyle(.primary)
                         .frame(width: 84, height: 84)
                     Text("Gargantua").font(.system(size: 32, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color(.browserText))
                     if browser.isPrivate {
                         Label("プライベートブラウズ", systemImage: "lock.fill").font(.subheadline).foregroundStyle(.purple)
                     }
@@ -42,7 +43,7 @@ struct StartPage<Address: View>: View {
                 }
                 if browser.isPrivate {
                     Label("最後のプライベートタブを閉じると、このプロフィールの閲覧履歴とサイトデータは消去されます。", systemImage: "hand.raised")
-                        .font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 8)
+                        .font(.subheadline).foregroundStyle(Color(.browserMuted)).padding(.vertical, 8)
                 }
                 if let id = browser.profileID, !browser.isPrivate {
                     MobileHome(browser: browser, profile: id).id(id.description + browser.homeRevision.uuidString)
@@ -59,7 +60,7 @@ struct StartPage<Address: View>: View {
                                     SiteInitial(url: url, size: 48)
                                     Text(bookmark.title).lineLimit(1).font(.caption)
                                 }.frame(maxWidth: .infinity)
-                            }.foregroundStyle(.primary)
+                            }.foregroundStyle(Color(.browserText))
                         }
                     }
                 }
@@ -69,10 +70,10 @@ struct StartPage<Address: View>: View {
                         ForEach(browser.visits.prefix(4)) { item in
                             Button { browser.run { try await browser.navigate(item.url) } } label: {
                                 LinkRow(title: item.title, url: item.url)
-                            }.foregroundStyle(.primary).padding(.horizontal, 14).padding(.vertical, 9)
+                            }.foregroundStyle(Color(.browserText)).padding(.horizontal, 14).padding(.vertical, 9)
                         }
                     }
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 19))
+                    .background(Color(.browserPanel), in: RoundedRectangle(cornerRadius: 19))
                 } else if !browser.isPrivate {
                     Button {
                         browser.run { try await browser.createProfile(name: "プライベート", isPrivate: true) }
@@ -83,21 +84,24 @@ struct StartPage<Address: View>: View {
                                 .background(.purple.opacity(0.11), in: Circle())
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("プライベートで開く").font(.subheadline.weight(.semibold))
-                                Text("履歴を端末に残さずに閲覧").font(.caption).foregroundStyle(.secondary)
+                                Text("履歴を端末に残さずに閲覧").font(.caption).foregroundStyle(Color(.browserMuted))
                             }
                             Spacer()
                             Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
                         }.padding(16)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 19))
-                    }.foregroundStyle(.primary).padding(.top, 12)
+                            .background(Color(.browserPanel), in: RoundedRectangle(cornerRadius: 19))
+                    }.foregroundStyle(Color(.browserText)).padding(.top, 12)
                 }
             }.frame(maxWidth: 620).padding(.horizontal, 22).padding(.vertical, 12)
                 .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
         .background {
-            LinearGradient(colors: [accent.opacity(0.09), .clear], startPoint: .topTrailing, endPoint: .center)
-                .background(Color(uiColor: .systemGroupedBackground)).ignoresSafeArea()
+            Color(.browserBackground).ignoresSafeArea()
+            if browser.isPrivate {
+                LinearGradient(colors: [accent.opacity(0.09), .clear], startPoint: .topTrailing, endPoint: .center)
+                    .ignoresSafeArea()
+            }
         }
     }
 
@@ -105,16 +109,16 @@ struct StartPage<Address: View>: View {
         Button { browser.panel = panel } label: {
             VStack(spacing: 10) {
                 Image(systemName: image).font(.title2).foregroundStyle(accent)
-                Text(title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75).foregroundStyle(.primary)
+                Text(title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity, minHeight: 88)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
-        }.foregroundStyle(.primary)
+            .background(Color(.browserPanel), in: RoundedRectangle(cornerRadius: 18))
+        }.foregroundStyle(Color(.browserText))
     }
 
     private func sectionTitle(_ title: String, panel: Panel) -> some View {
         HStack {
-            Text(title).font(.headline)
+            Text(title).font(.headline).foregroundStyle(Color(.browserText))
             Spacer()
             Button("すべて表示") { browser.panel = panel }.font(.subheadline)
         }.padding(.bottom, -8)
@@ -127,8 +131,8 @@ struct SiteInitial: View {
     var body: some View {
         Text(String((url.host ?? "G").prefix(1)).uppercased())
             .font(.system(size: size * 0.43, weight: .semibold, design: .rounded))
-            .frame(width: size, height: size).foregroundStyle(Color.accentBlue)
-            .background(Color.accentBlue.opacity(0.12), in: RoundedRectangle(cornerRadius: size * 0.29))
+            .frame(width: size, height: size).foregroundStyle(Color.accentColor)
+            .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: size * 0.29))
             .accessibilityHidden(true)
     }
 }
@@ -141,7 +145,7 @@ struct LinkRow: View {
             SiteInitial(url: url)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title.isEmpty ? url.host ?? url.absoluteString : title).font(.body).lineLimit(1)
-                Text(url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Text(url.absoluteString).font(.caption).foregroundStyle(Color(.browserMuted)).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
         }.contentShape(Rectangle())
@@ -176,10 +180,10 @@ struct TabRail: View {
                     }
                     Button("タブ一覧", systemImage: "square.on.square") { browser.panel = .tabs }
                 }
-            }.listStyle(.sidebar)
+            }.listStyle(.sidebar).scrollContentBackground(.hidden)
             Button("設定", systemImage: "gearshape") { browser.panel = .settings }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(20)
-        }.background(Color(uiColor: .secondarySystemBackground))
+        }.background(Color(.browserPanel))
     }
 }
 
@@ -199,13 +203,13 @@ struct TabRow: View {
                     else if let url = tab.url { SiteInitial(url: url, size: 28) }
                     else { Image(systemName: "globe").frame(width: 28) }
                     Text(agents ? "エージェント" : files?.title ?? (tab.title.isEmpty ? tab.url?.host ?? "新しいタブ" : tab.title))
-                        .foregroundStyle(.primary).lineLimit(1)
+                        .foregroundStyle(Color(.browserText)).lineLimit(1)
                     Spacer()
                 }.contentShape(Rectangle())
             }
             Button("閉じる", systemImage: "xmark") { browser.run { try await browser.close(tab.id) } }
                 .font(.subheadline).labelStyle(.iconOnly).foregroundStyle(.secondary).frame(width: 32, height: 36)
         }.buttonStyle(.borderless)
-            .listRowBackground(browser.selected?.id == tab.id ? Color.accentBlue.opacity(0.13) : Color.clear)
+            .listRowBackground(browser.selected?.id == tab.id ? Color.accentColor.opacity(0.13) : Color.clear)
     }
 }

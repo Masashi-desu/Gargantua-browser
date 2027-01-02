@@ -30,6 +30,8 @@ macOS は `GargantuaCEFBridge.mm` と `ChromiumEngineAdapter.swift` が CEF の�
 
 Windows と Linux は `desktop/supervisor` がプロフィールごとに `gargantua-host` を起動します。各ホストが C++ オブジェクト、メッセージループとウィンドウを持ちます。Rust の親プロセスは専用パイプで操作と結果を受け取ります。別プロセスに `NSView` やフレームのポインターを渡しません。
 
+各 PC 版で `OnFaviconURLChange` が通知する候補を優先し、サイトの `/favicon.ico` も試します。対象ブラウザの `DownloadImage` に `is_favicon` を指定して Cookie を送受信せずに取得し、サイズを制限した PNG をタブ一覧に渡します。遷移やタブの終了で未完了の取得結果を無効にします。
+
 ## 更新の判定
 
 ルートで `python3 tools/engines/check.py --upstream` を実行すると、macOS の 2 種類、Windows と Linux の 4 種類をそれぞれ揃えられる最新の安定版と固定版を比較します。公開一覧にある一部の CPU にしか届いていない版は別に表示します。`--stage .temp/engine-review` を付けると、レビュー用に各配布物の SHA-256 を含む候補だけを新しいディレクトリへ書き出します。受け入れはビルドと実際の起動試験を通してから決めます。

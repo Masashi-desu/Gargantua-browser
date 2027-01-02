@@ -449,6 +449,7 @@ private struct CEFBridgeEvent: Decodable {
     var error: String?
     var url: String?
     var title: String?
+    var favicon: String?
     var message: String?
     var progress: Double?
     var isRedirect: Bool?
@@ -475,6 +476,9 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
     public let engineID: RenderingEngineID = .chromium
     public let configuration: EngineSessionConfiguration
     public var eventHandler: EngineEventHandler?
+    public private(set) var faviconBase64: String? {
+        didSet { if oldValue != faviconBase64 { eventHandler?(.faviconChanged) } }
+    }
     public let nativeView: NSView?
     public weak var dashboardAPIHandler: (any DashboardAPIHandling)?
     public var isDashboardAPIEnabled = false
@@ -721,6 +725,7 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
                 eventHandler?(.navigationStarted(logicalNavigation(navigation)))
             }
         case "navigationCommitted":
+            faviconBase64 = nil
             guard var navigation = activeNavigation ?? pendingNavigation else { return }
             if let url = event.url.flatMap(URL.init(string:)) { navigation.url = url }
             activeNavigation = navigation
@@ -733,10 +738,14 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
             pendingNavigation = nil
             eventHandler?(.navigationFinished(logicalNavigation(navigation), title: event.title))
         case "navigationFailed":
+            faviconBase64 = nil
             var navigation = activeNavigation ?? pendingNavigation
             if let url = event.url.flatMap(URL.init(string:)) { navigation?.url = url }
             pendingNavigation = nil
             eventHandler?(.navigationFailed(navigation.map(logicalNavigation), message: event.message ?? "Chromium でページを開けませんでした"))
+        case "faviconChanged":
+            guard configuration.dashboard == nil, let png = event.favicon else { return }
+            faviconBase64 = png.isEmpty ? nil : png
         case "titleChanged":
             if let title = event.title {
                 eventHandler?(.titleChanged(title, navigationID: activeNavigation?.id))
@@ -752,6 +761,7 @@ public final class ChromiumEngineSession: RenderingEngineSession, MacEngineSurfa
         case "downloadState":
             updateDownload(event)
         case "processTerminated":
+            faviconBase64 = nil
             invalidatePermissions()
             eventHandler?(.processTerminated(reason: event.message ?? "Chromium のタブが終了しました"))
         case "response":

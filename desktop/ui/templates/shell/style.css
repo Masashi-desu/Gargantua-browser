@@ -3,11 +3,14 @@
 :where(:root) { --window-titlebar: auto; }
 
 .workspace {
+  --header-height: 48px;
+  --collection-width: clamp(176px, 18vw, 248px);
   display: grid;
   height: 100%;
+  background: var(--card);
   grid-template-areas: "navigation navigation" "tabs content";
-  grid-template-rows: 48px minmax(0, 1fr);
-  grid-template-columns: clamp(176px, 18vw, 248px) minmax(0, 1fr);
+  grid-template-rows: var(--header-height) minmax(0, 1fr);
+  grid-template-columns: var(--collection-width) minmax(0, 1fr);
 }
 
 .collection {
@@ -16,8 +19,13 @@
   flex-direction: column;
   gap: 6px;
   padding: 10px 9px;
+  background: var(--surface);
   border-inline-end: 1px solid var(--line);
 }
+
+/* Keep the header clear even when a theme changes the panel padding. */
+:where([data-tab-orientation="vertical"]) .collection { grid-row-start: 1; }
+.collection > [aria-orientation="vertical"] { margin-block-start: var(--header-height); }
 
 [data-ui="tabCollection"] {
   flex: 0 1 auto;
@@ -33,20 +41,49 @@
   flex: none;
   align-items: center;
   justify-content: space-between;
-  gap: 1px;
+  gap: 4px;
 }
 
 .tabActions > div { flex: none; }
+
+.targets {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.targets button {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  border-radius: 7px;
+}
 
 .navigation {
   grid-area: navigation;
   display: flex;
   align-items: center;
   gap: 3px;
-  padding: 0 calc(10px + var(--window-right)) 0 calc(10px + var(--window-left));
-  background: var(--card);
-  border-bottom: 1px solid var(--line);
+  padding: 0 10px;
 }
+
+.tabTools, .tools, .browsing {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.tabTools, .tools { flex: 1 0 0; min-width: max-content; }
+:where([data-tab-orientation="vertical"]) .tabTools { min-width: var(--collection-width); }
+.tabTools > div { margin-inline-start: var(--window-controls-left); }
+.tools { justify-content: flex-end; }
+.tools > div:last-child { margin-inline-end: var(--window-right); }
+.browsing { flex: 0 1 min(60vw, 740px); min-width: 237px; }
+.browsing > div:not([data-ui="address"]) { flex: none; }
 
 [data-ui="address"] {
   flex: 1;
@@ -60,9 +97,22 @@
 [data-ui="content"] {
   grid-area: content;
   background: var(--card);
+  box-shadow: 0 -1px var(--line);
 }
 
 @media (max-width: 840px) {
   [data-ui="engine"] select { max-width: 92px; }
-  .navigation { gap: 0; }
+  .navigation, .browsing, .tools { gap: 0; }
+  .browsing { min-width: 228px; }
+}
+
+html[data-role="shell"][data-tabs-hidden="true"] .collection { display: none; }
+html[data-role="shell"][data-tabs-hidden="true"] .navigation { padding: 0 10px; }
+html[data-role="shell"][data-tabs-hidden="true"] .tabTools { min-width: max-content; }
+html[data-role="shell"][data-tabs-hidden="true"] .tabTools > div { margin-inline-start: var(--window-controls-left); }
+html[data-role="shell"][data-tabs-hidden="true"] .tools > div:last-child { margin-inline-end: var(--window-right); }
+html[data-role="shell"][data-tabs-hidden="true"] .workspace {
+  grid-template-areas: "navigation" "content";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--header-height) minmax(0, 1fr);
 }

@@ -1,10 +1,32 @@
 //! Settings owns only the color declarations it generated in palette.css.
-use crate::{Design, Result};
+use crate::{Design, Result, store::DEFAULT_PALETTE};
 
 const COLOR_MARK: &str = "\n/* Gargantua: 配色 */\n";
 // Older profiles may have saved more CSS after the color block. Only
 // recognize the boundary. Never interpret or rewrite the following rules.
 const LEGACY_BOUNDARY: &str = "\n/* Gargantua: タブとウインドウ */\n";
+
+// Settings saves the entire template before its generated overrides. Both
+// previous versions must match exactly, including comments and whitespace.
+const PREVIOUS_PALETTE: &str = r#"/* 4画面の共通色です。各画面の style.css でも上書きできます。 */
+:root {
+  --accent: #17665e;
+  --surface: #f2f4f4;
+  --text: #1c2a31;
+}
+
+:root[data-theme="dark"] {
+  --accent: #77d4c1;
+  --surface: #171b20;
+  --text: #e9eef1;
+}
+"#;
+
+fn previous_palette_with_brand_accents() -> String {
+    PREVIOUS_PALETTE
+        .replace("#17665e", "#8b441b")
+        .replace("#77d4c1", "#efbf94")
+}
 
 pub(crate) fn valid_colors(value: &str) -> bool {
     let mut count = 0;
@@ -47,7 +69,17 @@ fn around_colors(source: &str) -> Option<(&str, &str)> {
         .filter_map(|s| s.strip_suffix(';'))
         .filter(|s| s.starts_with('#'))
         .collect::<Vec<_>>();
-    (valid_colors(&colors.join(" ")) && color_rules(&colors) == rules).then_some((before, after))
+    if !valid_colors(&colors.join(" ")) || color_rules(&colors) != rules {
+        return None;
+    }
+    // Only rebase an untouched template when replacing or clearing its overrides.
+    if after.is_empty()
+        && before != DEFAULT_PALETTE
+        && (before == PREVIOUS_PALETTE || before == previous_palette_with_brand_accents())
+    {
+        return Some((DEFAULT_PALETTE, ""));
+    }
+    Some((before, after))
 }
 
 // An ordinary color change in Settings should not prompt for every switch.
@@ -82,6 +114,29 @@ mod tests {
 
     const LIGHT: &str = "#112233 #fafafa #080808";
     const BOTH: &str = "#224466 #f9f9f9 #010101 #b5dfff #161616 #fefefe";
+
+    #[test]
+    fn previous_standard_colors_keep_their_overrides_until_cleared() {
+        let mut design = Design::default();
+        let rules = color_rules(&BOTH.split_whitespace().collect::<Vec<_>>());
+        for previous in [PREVIOUS_PALETTE, &previous_palette_with_brand_accents()] {
+            design.palette = format!("{previous}{COLOR_MARK}{rules}");
+            assert!(!custom_settings(&design));
+            recolor(&mut design, Some(BOTH)).unwrap();
+            assert_eq!(
+                design.palette,
+                format!("{DEFAULT_PALETTE}{COLOR_MARK}{rules}")
+            );
+            recolor(&mut design, None).unwrap();
+            assert_eq!(design, Design::default());
+        }
+
+        let edited = format!("{PREVIOUS_PALETTE}button {{ padding: 4px; }}");
+        design.palette = format!("{edited}{COLOR_MARK}{rules}");
+        assert!(custom_settings(&design));
+        recolor(&mut design, None).unwrap();
+        assert_eq!(design.palette, edited);
+    }
 
     #[test]
     fn generated_colors_do_not_count_as_a_custom_settings_layout() {

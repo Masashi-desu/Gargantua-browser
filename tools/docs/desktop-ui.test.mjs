@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
+import { dark, light } from './diagrams.mjs'
 
 const root = new URL('../../', import.meta.url)
 const read = file => readFileSync(new URL(file, root), 'utf8')
@@ -52,17 +53,35 @@ test('each UI document has a restricted bridge, including the inert preview and 
   }
 })
 
-test('the management card documents the settings routes offered by each desktop host', () => {
-  const rows = source.split('| 管理カードの項目 | macOS | Windows・Linux |\n')[1]
+test('the settings overview documents each host route once in the correct scope and category', () => {
+  const rows = source.split('| 対象 | 分類 | 項目 | macOS | Windows・Linux |\n')[1]
     .split('\n\n')[0].split('\n').slice(1)
-  const routes = column => rows.flatMap(row => [...row.split('|')[column].matchAll(/`\/(\w+)`/g)]
-    .map(match => match[1])).sort()
-  const mac = read('macOS/Sources/GargantuaApp/DesktopSnapshot.swift')
-    .split('static let management: [Self] = [')[1].split(']')[0]
+  const mac = read('macOS/Sources/GargantuaCore/GargantuaInternalURL.swift')
+    .split('public enum InternalSettingsPage:')[1].split('}')[0]
+  assert.match(read('macOS/Sources/GargantuaApp/DesktopSnapshot.swift'), /"sections": InternalSettingsPage\.allCases\.map/)
   const desktop = read('desktop/host/window.cc').split('kSettingsSections[] = {')[1].split('};')[0]
   const listed = [...desktop.matchAll(/\{"([^"]+)",[^}]+\}/g)].filter(match => !match[0].includes('false'))
-  assert.deepEqual(routes(2), [...mac.matchAll(/\.(\w+)/g)].map(match => match[1]).sort())
-  assert.deepEqual(routes(3), listed.map(match => match[1]).sort())
+  const script = read('desktop/ui/web/ui.js')
+  const menu = script.split('const settingsCategories = [')[1].split('\n  ];')[0]
+  const global = new Set([...script.split('const globalSettings = new Set([')[1].split(']')[0]
+    .matchAll(/'(\w+)'/g)].map(match => match[1]))
+  const entries = [...menu.matchAll(/\['\w+','([^']+)',\[([\s\S]*?)\]\]/g)].flatMap(([,category,items]) =>
+    [...items.matchAll(/\['(\w+)',/g)].map(([,id]) => [category,id]))
+  const scoped = ['プロフィール', 'グローバル'].flatMap(scope => entries
+    .filter(([,id]) => global.has(id) === (scope === 'グローバル'))
+    .map(([category,id]) => [scope,category,id]))
+  assert.deepEqual([...global].sort(), ['automation','files','providers','routing','sync'])
+  const verify = (routes, column) => {
+    const documented = rows.flatMap(row => {
+      const cells = row.split('|')
+      const id = cells[column].match(/`\/(\w+)`/)?.[1]
+      return id ? [[cells[1].trim(), cells[2].trim(), id]] : []
+    })
+    assert.deepEqual(documented.map(([,,id]) => id).sort(), [...routes].sort())
+    assert.deepEqual(scoped.filter(([,,id]) => routes.includes(id)), documented)
+  }
+  verify([...mac.matchAll(/case (\w+)/g)].map(match => match[1]), 4)
+  verify(listed.map(match => match[1]), 5)
 })
 
 test('the CLI, sample and both hosts describe the same editable settings pages', () => {
@@ -77,7 +96,7 @@ test('the CLI, sample and both hosts describe the same editable settings pages',
     assert.ok(cli.includes('"' + part + '"'), 'CLI and MCP part ' + part)
     assert.ok(script.includes("'" + part + "'"), 'renderer part ' + part)
   }
-  for (const key of ['data-page', 'data-group', 'data-control', 'aria-checked']) {
+  for (const key of ['data-page', 'data-scope', 'data-group', 'data-control', 'aria-checked']) {
     assert.ok(source.includes(key) && cli.includes('"' + key + '"'), key)
   }
   const pageSlots = script.split('const pageSlots = [')[1].split(']')[0]
@@ -122,17 +141,25 @@ test('the standard desktop shell can be customized without choosing a layout', (
   assert.ok(read('desktop/ui/examples/compact.css').includes('(min-width: 1100px)'))
 })
 
-test('the standard template groups all four tab actions outside navigation', () => {
+test('the standard template separates tab visibility, opening and the four targets', () => {
   const html = read(templates + 'shell/layout.html')
   const slotsIn = fragment => [...fragment.matchAll(/data-ui="(\w+)"/g)].map(match => match[1])
   const actions = ['newTab', 'agent', 'directory', 'settings']
   const group = html.match(/<div class="tabActions">([\s\S]*?)<\/section>/)[1]
-  assert.deepEqual(slotsIn(group), actions)
+  assert.deepEqual(slotsIn(group), ['openTab', ...actions])
   const nav = html.match(/<nav class="navigation">([\s\S]*?)<\/nav>/)[1]
-  assert.ok(slotsIn(nav).includes('address'))
-  assert.ok(!slotsIn(nav).some(id => actions.includes(id)))
+  assert.deepEqual(slotsIn(nav), ['toggleTabs','back','forward','reload','address','engine','profile'])
+  const css = read(templates + 'shell/style.css')
+  assert.ok(css.includes('[data-tabs-hidden="true"]'))
+  for (const state of ['data-tabs-hidden', 'data-tab-orientation']) {
+    assert.ok(css.includes(state))
+    assert.ok(read('desktop/ui/src/cli.rs').includes('"' + state + '"'))
+    assert.ok(source.includes(state))
+  }
+  assert.ok(css.includes('var(--window-controls-left)'))
+  assert.ok(source.includes('`--window-controls-left`'))
   const snippet = source.match(/<section class="collection">([\s\S]*?)<\/section>/)[1]
-  assert.deepEqual(slotsIn(snippet), ['tabCollection', ...actions])
+  assert.deepEqual(slotsIn(snippet), ['tabCollection','openTab', ...actions])
 })
 
 test('the three mode choices and both editable palettes match the documented defaults', () => {
@@ -149,6 +176,40 @@ test('the three mode choices and both editable palettes match the documented def
   const dual = source.split('### 表示モードと配色')[1].split('## デザインを変更する')[0]
   assert.deepEqual(colors(dual), standard)
   for (const theme of ['light', 'dark']) assert.ok(dual.includes(':root[data-theme="' + theme + '"]'))
+})
+
+test('desktop and mobile default palettes match the documentation in both modes', () => {
+  const mobile = [
+    ['brand', 'accent', 'AccentColor'],
+    ['paper', 'page', 'BrowserBackground'],
+    ['text', 'text', 'BrowserText'],
+    ['muted', 'muted', 'BrowserMuted'],
+    ['panel', 'surface', 'BrowserPanel']
+  ]
+  for (const [mode, palette] of [['light', light], ['dark', dark]]) {
+    const night = mode === 'dark'
+    for (const file of [templates + 'palette.css', 'desktop/ui/web/base.css']) {
+      const selector = night ? ':root[data-theme="dark"]' : ':root'
+      const rules = read(file).split(selector + ' {')[1].split('}')[0]
+      const colors = Object.fromEntries([...rules.matchAll(/--(accent|surface|text):\s*(#[\da-f]{6});/g)]
+        .map(([, name, value]) => [name, value]))
+      assert.deepEqual(colors, { accent: palette.brand, surface: palette.paper, text: palette.text }, file + ' ' + mode)
+    }
+    const values = 'android/app/src/main/res/' + (night ? 'values-night/' : 'values/')
+    const styles = read(values + 'styles.xml')
+    assert.match(styles, /name="android:colorAccent">@color\/accent</)
+    assert.match(styles, /name="android:windowBackground">@color\/page</)
+    const android = Object.fromEntries([...read(values + 'colors.xml').matchAll(/<color name="(\w+)">(#[\da-f]{6})</gi)]
+      .map(([, name, value]) => [name, value.toLowerCase()]))
+    for (const [token, resource, asset] of mobile) {
+      assert.equal(android[resource], palette[token], 'Android ' + mode + ' ' + resource)
+
+      const ios = JSON.parse(read('iOS/Sources/Assets.xcassets/' + asset + '.colorset/Contents.json'))
+      const { color } = ios.colors.find(entry => (entry.appearances?.some(a => a.value === 'dark') ?? false) === night)
+      const rgb = ['red', 'green', 'blue'].map(channel => Number(color.components[channel]))
+      assert.deepEqual(rgb, palette[token].slice(1).match(/../g).map(hex => parseInt(hex, 16)), 'iOS ' + mode + ' ' + asset)
+    }
+  }
 })
 
 test('host capabilities and stable IDs drive actions regardless of styling', () => {

@@ -3,12 +3,6 @@ import GargantuaCore
 import GargantuaFiles
 import GargantuaSync
 
-extension InternalSettingsPage {
-    static let management: [Self] = [
-        .browser, .bookmarks, .activity, .permissions, .sync, .providers, .extensions, .workspace, .routing
-    ]
-}
-
 /// An item is addressed only within the host's current listing. A full path
 /// or a file URL supplied by a webview is never resolved.
 struct DesktopDirectory {
@@ -97,8 +91,6 @@ extension BrowserAppModel {
     }
 
     var desktopSelection: String {
-        if isAgentTabSelected { return "agent" }
-        if isSettingsTabSelected { return "settings" }
         return selectedTabID?.description ?? ""
     }
 
@@ -110,28 +102,32 @@ extension BrowserAppModel {
     }
 
     private var desktopTabs: [[String: String]] {
-        var tabs = activeTabs.map { tab in
-            let folder = localFiles[tab.id]?.url
-            let title = folder?.lastPathComponent ?? (tab.title.isEmpty ? tab.url?.host ?? "新しいタブ" : tab.title)
-            return ["id": tab.id.description, "window": tab.windowID.description,
-                    "title": String(title.prefix(512)), "kind": folder == nil ? "browser" : "directory"]
+        activeTabs.map { tab in
+            let title: String
+            let kind: String
+            if let navigation = settingsTabs[tab.id] {
+                title = navigation.page.map { "設定 · " + $0.title } ?? "設定"
+                kind = "settings"
+            } else if agentTabs[tab.id] != nil {
+                title = "エージェント"
+                kind = "agent"
+            } else {
+                let folder = localFiles[tab.id]?.url
+                title = folder?.lastPathComponent ?? (tab.title.isEmpty ? tab.url?.host ?? "新しいタブ" : tab.title)
+                kind = folder == nil ? "browser" : "directory"
+            }
+            var item = ["id": tab.id.description, "window": tab.windowID.description,
+                        "title": String(title.prefix(512)), "kind": kind]
+            if kind == "browser" { item["favicon"] = favicon(for: tab) }
+            return item
         }
-        if agentTab != nil { tabs.append(["id": "agent", "title": "エージェント", "kind": "agent"]) }
-        if isSettingsTabOpen {
-            let title = settingsNavigation.page.map { "設定 · " + $0.title } ?? "設定"
-            tabs.append(["id": "settings", "title": title, "kind": "settings"])
-        }
-        return tabs
     }
 
     private var desktopPreferences: [String: Any] {
         if activeProfile?.isEphemeral == true {
             return ["localOnly": true, "showHidden": UserDefaults.standard.bool(forKey: LocalFileBrowser.hiddenFilesKey)]
         }
-        let more = InternalSettingsPage.allCases.filter { !InternalSettingsPage.management.contains($0) }
-        return ["showHidden": UserDefaults.standard.bool(forKey: LocalFileBrowser.hiddenFilesKey),
-                "sections": InternalSettingsPage.management.map { ["id": $0.rawValue, "title": $0.title] },
-                "more": more.map { ["id": $0.rawValue, "title": $0.title] }]
+        return ["sections": InternalSettingsPage.allCases.map { ["id": $0.rawValue, "title": $0.title] }]
     }
 
     func desktopSnapshot() -> [String: Any] {

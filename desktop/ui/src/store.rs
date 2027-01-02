@@ -80,6 +80,8 @@ pub struct Design {
     pub palette: String,
 }
 
+pub(crate) const DEFAULT_PALETTE: &str = include_str!("../templates/palette.css");
+
 macro_rules! screen {
     ($name:literal) => {
         Theme {
@@ -97,7 +99,7 @@ impl Default for Design {
                 screen!("directory"),
                 screen!("settings"),
             ],
-            palette: include_str!("../templates/palette.css").to_owned(),
+            palette: DEFAULT_PALETTE.to_owned(),
         }
     }
 }

@@ -29,7 +29,10 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
     private var observeModel: AnyCancellable?
     private var observeAgent: AnyCancellable?
     private let prompts = DesktopProtectedSheets()
-    private lazy var settings = DesktopSettings(model: model, prompts: prompts) { [weak self] in self?.scheduleUpdate() }
+    private lazy var avatars = DesktopSettings(model: model, prompts: prompts) {}
+    private var settingsViews: [TabID: DesktopSettings] = [:]
+    private var settingsID: TabID?
+    private var settings: DesktopSettings? { settingsID.flatMap { settingsViews[$0] } }
     private var activeDocument: DesktopSettingsDocument?
     private var rasterTask: Task<Void, Never>?
     private var rasterRevision: String?
@@ -359,11 +362,30 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
             rasterBytes = nil
         }
         let page = snapshot["mode"] as? String == "settings" ? model.settingsNavigation.page : nil
-        settings.activate(page)
+        let id = model.isSettingsTabSelected ? model.selectedTabID : nil
+        if settingsID != id {
+            prompts.close()
+            activeDocument = nil
+            settingsID = id
+        }
+        for key in settingsViews.keys where model.settingsTabs[key] == nil {
+            settingsViews.removeValue(forKey: key)?.stop()
+        }
+        if let id, settingsViews[id] == nil {
+            settingsViews[id] = DesktopSettings(model: model, prompts: prompts) { [weak self] in
+                self?.scheduleUpdate()
+            }
+        }
+        settings?.activate(page)
+        if let profile = model.activeProfile, !profile.isEphemeral {
+            snapshot["profileAvatar"] = avatars.avatar(for: profile)
+        }
         if let page, let profile = model.activeProfile, !profile.isEphemeral {
+            guard let settings else { return }
             let document = settings.document(page, profile: profile)
             var preferences = snapshot["settings"] as? [String: Any] ?? [:]
             preferences["title"] = page.title
+            if document.summary.isEmpty { preferences["profileLabel"] = profile.displayName(in: model.profiles) }
             preferences.merge(document.display(previous: activeDocument)) { _, updated in updated }
             snapshot["settings"] = preferences
             activeDocument = document
@@ -383,7 +405,7 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
     private func perform(_ kind: String, _ event: [String: Any]) async {
         guard !shuttingDown, model.activeProfileID?.description == event["profile"] as? String,
               model.desktopSelection == event["selected"] as? String else { return }
-        if ["setting", "section", "overview", "advanced", "toggleHidden"].contains(kind) {
+        if ["setting", "section", "overview", "toggleHidden"].contains(kind) {
             guard model.isSettingsTabSelected, model.activeProfile?.isEphemeral == false || kind == "toggleHidden",
                   model.settingsNavigation.page?.rawValue == event["page"] as? String else { return }
         }
@@ -395,29 +417,25 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
         case "newTab": await model.newTab()
         case "private": await model.newPrivateTab()
         case "profile":
-            if model.activeProfile?.isEphemeral == false { model.openSettingsTab(page: .profile) }
+            if model.activeProfile?.isEphemeral == false { await model.openSettingsTab(page: .profile) }
             else { model.showProfileChooser = true }
         case "bookmark":
             if !model.showingTool { await model.toggleBookmark() }
         case "activity", "downloads":
             if model.activeProfile?.isEphemeral == false {
-                model.openSettingsTab(page: .activity)
+                await model.openSettingsTab(page: .activity)
             }
         case "developerTools":
             guard !model.showingTool, model.selectedLocalURL == nil, let tab = model.selectedTabID else { return }
             do { try await model.openDeveloperTools(tabID: tab) }
             catch { model.alertMessage = error.localizedDescription }
         case "address": window?.makeFirstResponder(address); address.selectText(nil)
-        case "agent": model.openAgentTab()
-        case "settings": model.openSettingsTab()
+        case "agent": await model.openAgentTab()
+        case "settings": await model.openSettingsTab()
         case "select":
-            if id == "settings" { model.selectSettingsTab() }
-            else if id == "agent" { model.openAgentTab() }
-            else if let tab { await model.selectTab(tab.id) }
+            if let tab { await model.selectTab(tab.id) }
         case "close":
-            if id == "settings" { model.closeSettingsTab() }
-            else if id == "agent" { model.closeAgentTab() }
-            else if let tab { await model.closeTab(tab.id) }
+            if let tab { await model.closeTab(tab.id) }
         case "reorder":
             guard let tab, let ids = event["order"] as? [String] else { return }
             let owner = model.activeTabs.filter { $0.windowID == tab.windowID }
@@ -429,7 +447,7 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
         case "back": await model.goBack()
         case "forward": await model.goForward()
         case "reload":
-            if model.isSettingsTabSelected { settings.reload() }
+            if model.isSettingsTabSelected { settings?.reload() }
             else if model.isAgentTabSelected { await workspace?.loadDesktop() }
             else if !model.showingTool {
                 if model.selectedLocalURL == nil, model.selectedTab?.loadingState == .loading {
@@ -484,11 +502,8 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
         case "setting":
             do { try await activeDocument?.perform(event) }
             catch { model.alertMessage = error.localizedDescription }
-        case "advanced":
-            if model.settingsNavigation.page == nil { model.selectSettingsPage(.browser) }
         case "manageAgent":
-            if let workspace { model.providerSelection = workspace.provider }
-            model.openSettingsTab(page: .providers)
+            await model.openSettingsTab(page: .providers)
         case "refreshAgent": await workspace?.loadDesktop()
         case "conversation": await workspace?.chooseDesktopConversation(id)
         case "chooseProvider": await workspace?.chooseDesktopProvider(id, session: session)
@@ -496,7 +511,7 @@ final class DesktopUI: NSObject, NSTextFieldDelegate {
         case "loadEarlier": await workspace?.loadEarlierDesktop(session: session)
         case "chooseModel": workspace?.chooseDesktopModel(id, session: session)
         case "newConversation":
-            if workspace?.beginDesktopConversation() != true { model.openSettingsTab(page: .providers) }
+            if workspace?.beginDesktopConversation() != true { await model.openSettingsTab(page: .providers) }
         case "send":
             if let text = event["value"] as? String { await workspace?.submitDesktop(text, session: session) }
         case "stop": await workspace?.stopDesktop(session: session)
